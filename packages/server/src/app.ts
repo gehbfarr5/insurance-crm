@@ -147,6 +147,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     workCalendarName: opts.googleSync?.workCalendarName ?? process.env.GOOGLE_WORK_CALENDAR_NAME,
     birthdayCalendarName: opts.googleSync?.birthdayCalendarName ?? process.env.GOOGLE_BIRTHDAY_CALENDAR_NAME,
     clientGroupName: opts.googleSync?.clientGroupName ?? process.env.GOOGLE_CLIENT_GROUP_NAME,
+    contactLookupWithinGroup: opts.googleSync?.contactLookupWithinGroup,
+    taskListNames: opts.googleSync?.taskListNames,
     fetchImpl: opts.googleSync?.fetchImpl,
   }, googleWriteGuard);
 

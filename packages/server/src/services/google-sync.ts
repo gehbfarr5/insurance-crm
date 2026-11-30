@@ -3,6 +3,7 @@ import {
   type Customer,
   type Followup,
   MUSE_REMINDER_LISTS,
+  type MuseReminderCategory,
   V14_CALENDAR_NAMES,
   V14_CLIENT_GROUP_NAME,
   type V14AttendeeStatus,
@@ -48,6 +49,8 @@ export interface GoogleSyncOptions {
   workCalendarName?: string;
   birthdayCalendarName?: string;
   clientGroupName?: string;
+  contactLookupWithinGroup?: boolean;
+  taskListNames?: Readonly<Record<MuseReminderCategory, string>>;
   fetchImpl?: typeof fetch;
 }
 
@@ -80,6 +83,7 @@ interface CalendarWriteInput {
 interface GooglePerson {
   resourceName: string;
   etag?: string;
+  metadata?: { sources?: Array<{ type: string; id: string; etag?: string }> };
   names?: Array<{ displayName?: string; familyName?: string; givenName?: string }>;
   phoneNumbers?: Array<{ value?: string; type?: string }>;
   biographies?: Array<{ value?: string; contentType?: string }>;
@@ -93,7 +97,10 @@ interface GoogleContactGroup {
   name: string;
   groupType?: string;
   memberCount?: number;
+  memberResourceNames?: string[];
 }
+
+const GOOGLE_CONTACT_FIELDS = 'names,phoneNumbers,biographies,birthdays,addresses,memberships,metadata';
 
 export interface GoogleCalendarInfo {
   id: string;
@@ -124,7 +131,7 @@ interface GoogleTaskItem {
   id: string;
   title?: string;
   notes?: string;
-  due?: string;
+  due?: string | null;
   status?: 'needsAction' | 'completed';
   deleted?: boolean;
   updated?: string;
@@ -167,6 +174,12 @@ function googleTaskDue(dueAt: string) {
   return `${taskDueDate.format(new Date(dueAt))}T00:00:00.000Z`;
 }
 
+function googleTaskMatches(task: GoogleTaskItem, expected: Pick<GoogleTaskItem, 'title' | 'notes' | 'status' | 'due'>) {
+  // Google Tasks stores the due date without the time of day.
+  return !task.deleted && task.title === expected.title && (task.notes ?? '') === (expected.notes ?? '') &&
+    task.status === expected.status && task.due?.slice(0, 10) === expected.due?.slice(0, 10);
+}
+
 function calendarTimeMatches(expected: unknown, actual: GoogleCalendarEvent['start']) {
   if (expected === undefined) return true;
   const value = expected as NonNullable<GoogleCalendarEvent['start']>;
@@ -203,6 +216,8 @@ export class GoogleSyncService {
   private readonly workCalendarName: string;
   private readonly birthdayCalendarName: string;
   private readonly clientGroupName: string;
+  private readonly contactLookupWithinGroup: boolean;
+  private readonly taskListNames: Readonly<Record<MuseReminderCategory, string>>;
   private readonly fetchFn: typeof fetch;
 
   private cachedAccessToken: string | null = null;
@@ -227,6 +242,8 @@ export class GoogleSyncService {
     this.workCalendarName = opts.workCalendarName?.trim() || V14_CALENDAR_NAMES.work;
     this.birthdayCalendarName = opts.birthdayCalendarName?.trim() || V14_CALENDAR_NAMES.birthday;
     this.clientGroupName = opts.clientGroupName?.trim() || V14_CLIENT_GROUP_NAME;
+    this.contactLookupWithinGroup = opts.contactLookupWithinGroup === true;
+    this.taskListNames = opts.taskListNames ?? MUSE_REMINDER_LISTS;
     this.fetchFn = opts.fetchImpl ?? fetch;
   }
 
@@ -329,6 +346,9 @@ export class GoogleSyncService {
     }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
+      if (res.status === 400 && url.includes(':updateContact?') && /"(?:failedPrecondition|FAILED_PRECONDITION)"/.test(txt)) {
+        throw new ConflictError('Google 联系人来源 ETag 已变化，请重新读回后核对');
+      }
       throw new GoogleApiError(res.status, `Google API HTTP ${res.status} (${url.split('?')[0]}): ${txt.slice(0, 200)}`);
     }
     if (res.status === 204) {
@@ -354,7 +374,7 @@ export class GoogleSyncService {
         client_contact_group: this.clientGroupName,
         work_calendar: this.workCalendarName,
         birthday_calendar: this.birthdayCalendarName,
-        task_lists: Object.values(MUSE_REMINDER_LISTS),
+        task_lists: Object.values(this.taskListNames),
       },
     };
     if (!this.isConfigured) {
@@ -370,7 +390,7 @@ export class GoogleSyncService {
       const clientGroup = groups.find((g) => g.name === this.clientGroupName) ?? null;
       const workCal = calendars.find((c) => c.summary === this.workCalendarName) ?? null;
       const birthdayCal = calendars.find((c) => c.summary === this.birthdayCalendarName) ?? null;
-      const matchedLists = Object.values(MUSE_REMINDER_LISTS).map((name) => {
+      const matchedLists = Object.values(this.taskListNames).map((name) => {
         const hit = taskLists.find((l) => l.title === name);
         return { name, found: Boolean(hit), id: hit?.id ?? null };
       });
@@ -407,9 +427,8 @@ export class GoogleSyncService {
   private async listAllGoogleContacts(): Promise<GooglePerson[]> {
     const out: GooglePerson[] = [];
     let pageToken: string | undefined;
-    const fields = 'names,phoneNumbers,biographies,birthdays,addresses,memberships,metadata';
     for (let page = 0; page < 20; page++) {
-      const qs = new URLSearchParams({ personFields: fields, pageSize: '1000' });
+      const qs = new URLSearchParams({ personFields: GOOGLE_CONTACT_FIELDS, pageSize: '1000' });
       if (pageToken) qs.set('pageToken', pageToken);
       const { data } = await this.googleJson<{ connections?: GooglePerson[]; nextPageToken?: string }>(
         `https://people.googleapis.com/v1/people/me/connections?${qs.toString()}`,
@@ -419,6 +438,24 @@ export class GoogleSyncService {
       pageToken = data.nextPageToken;
     }
     return out;
+  }
+
+  private async listGoogleContactGroupMembers(group: GoogleContactGroup): Promise<GooglePerson[]> {
+    const { data } = await this.googleJson<GoogleContactGroup>(
+      `https://people.googleapis.com/v1/${group.resourceName}?maxMembers=1000`,
+    );
+    const members = new Set(data.memberResourceNames ?? []);
+    if (data.resourceName !== group.resourceName || (data.memberCount ?? 0) !== members.size) {
+      throw new Error('Google 联系人标签成员读回不完整');
+    }
+    const contacts: GooglePerson[] = [];
+    for (const resourceName of members) {
+      const { data: person } = await this.googleJson<GooglePerson>(
+        `https://people.googleapis.com/v1/${resourceName}?personFields=${GOOGLE_CONTACT_FIELDS}`,
+      );
+      contacts.push(person);
+    }
+    return contacts;
   }
 
   private async buildV14CustomerNoteBundle(customer: Customer) {
@@ -460,7 +497,16 @@ export class GoogleSyncService {
       customers = res.customers;
     }
 
-    const remoteContacts = this.isConfigured ? await this.listAllGoogleContacts().catch(() => null) : null;
+    let remoteContacts: GooglePerson[] | null = null;
+    if (this.isConfigured) {
+      if (this.contactLookupWithinGroup) {
+        const group = (await this.listContactGroups()).find((entry) => entry.name === this.clientGroupName);
+        if (!group) throw new ValidationError(`Google 通讯录未找到原生标签组「${this.clientGroupName}」`);
+        remoteContacts = await this.listGoogleContactGroupMembers(group);
+      } else {
+        remoteContacts = await this.listAllGoogleContacts().catch(() => null);
+      }
+    }
     const links = await this.store.listExternalLinks();
     const linkByCustomer = new Map(
       links.filter((l) => l.system === 'google_contact').map((l) => [l.customer_id, l]),
@@ -546,9 +592,8 @@ export class GoogleSyncService {
       .map((p) => normalizePhone(p ?? ''))
       .filter(Boolean);
 
-    const [groups, remoteContacts, links] = await Promise.all([
+    const [groups, links] = await Promise.all([
       this.listContactGroups(),
-      this.listAllGoogleContacts(),
       this.store.listExternalLinks(customerId),
     ]);
 
@@ -558,6 +603,10 @@ export class GoogleSyncService {
         `Google 通讯录未找到原生标签组「${this.clientGroupName}」（按 v1.4 §1.3 规范，未确认前不自动新建分组）`,
       );
     }
+
+    const remoteContacts = this.contactLookupWithinGroup
+      ? await this.listGoogleContactGroupMembers(clientGroup)
+      : await this.listAllGoogleContacts();
 
     const existingLink = links.find((l) => l.system === 'google_contact');
     let targetPerson: GooglePerson | undefined = existingLink
@@ -622,7 +671,10 @@ export class GoogleSyncService {
       personBody.addresses = [{ formattedValue: c.address.trim(), type: 'home' }];
     }
 
-    const fields = 'names,phoneNumbers,biographies,birthdays,addresses,memberships,metadata';
+    const contactSource = targetPerson?.metadata?.sources?.find((source) => source.type === 'CONTACT');
+    if (targetPerson && (!contactSource?.id || !contactSource.etag)) {
+      throw new ConflictError('未读到可更新的 Google 联系人来源 ETag');
+    }
     const operation = targetPerson ? 'update' : 'create';
     return write(`google_contact_${operation}:${customerId}`, async (dispatch) => {
       let written: GooglePerson;
@@ -637,16 +689,16 @@ export class GoogleSyncService {
           ...(c.address?.trim() ? ['addresses'] : []),
         ].join(',');
         const res = await dispatch(() => this.googleJson<GooglePerson>(
-          `https://people.googleapis.com/v1/${resourceName}:updateContact?updatePersonFields=${updateFields}&personFields=${fields}`,
+          `https://people.googleapis.com/v1/${resourceName}:updateContact?updatePersonFields=${updateFields}&personFields=${GOOGLE_CONTACT_FIELDS}`,
           {
             method: 'PATCH',
-            body: JSON.stringify({ ...personBody, etag }),
+            body: JSON.stringify({ ...personBody, etag, metadata: { sources: [contactSource] } }),
           },
         ));
         written = res.data;
       } else {
         const res = await dispatch(() => this.googleJson<GooglePerson>(
-          `https://people.googleapis.com/v1/people:createContact?personFields=${fields}`,
+          `https://people.googleapis.com/v1/people:createContact?personFields=${GOOGLE_CONTACT_FIELDS}`,
           {
             method: 'POST',
             body: JSON.stringify(personBody),
@@ -1036,10 +1088,7 @@ export class GoogleSyncService {
     const { data } = await this.googleJson<GoogleTaskItem>(
       `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(task.id)}`,
     );
-    // Google Tasks stores the due date, without the time of day.
-    if (data.id !== task.id || data.deleted || data.title !== expected.title ||
-        (data.notes ?? '') !== (expected.notes ?? '') || data.status !== expected.status ||
-        (expected.due && data.due?.slice(0, 10) !== expected.due.slice(0, 10))) {
+    if (data.id !== task.id || !googleTaskMatches(data, expected)) {
       throw new Error('Google Tasks 写后读回不一致');
     }
     return data;
@@ -1062,16 +1111,16 @@ export class GoogleSyncService {
     if (followupId && followups.length === 0) throw new NotFoundError('未找到指定的 CRM 待办');
 
     const listByTitle = new Map(taskLists.map((l) => [l.title, l]));
-    const workList = listByTitle.get(MUSE_REMINDER_LISTS.work);
+    const workList = listByTitle.get(this.taskListNames.work);
     if (!workList) {
       throw new ValidationError(
-        `Google Tasks 缺少目标列表「${MUSE_REMINDER_LISTS.work}」（按 v1.4 §4.2 规则，未确认前绝不自动新建列表）`,
+        `Google Tasks 缺少目标列表「${this.taskListNames.work}」（按 v1.4 §4.2 规则，未确认前绝不自动新建列表）`,
       );
     }
 
     // Load remote tasks per matched v1.0 list (including completed & deleted to honor never-recreate!)
     const remoteByListId = new Map<string, Map<string, GoogleTaskItem>>();
-    for (const listName of Object.values(MUSE_REMINDER_LISTS)) {
+    for (const listName of Object.values(this.taskListNames)) {
       const tl = listByTitle.get(listName);
       if (!tl) continue;
       const items = new Map<string, GoogleTaskItem>();
@@ -1099,6 +1148,7 @@ export class GoogleSyncService {
 
     const customerCache = new Map<string, Customer>();
     let pushed = 0;
+    let recovered = 0;
     let updated = 0;
     let pulledCompleted = 0;
     let skippedUserDeleted = 0;
@@ -1117,7 +1167,7 @@ export class GoogleSyncService {
       }
 
       const category = routeReminderCategory(fu.title, undefined, true);
-      const targetList = listByTitle.get(MUSE_REMINDER_LISTS[category]) ?? workList;
+      const targetList = listByTitle.get(this.taskListNames[category]) ?? workList;
       const remoteTasks = remoteByListId.get(targetList.id) ?? new Map<string, GoogleTaskItem>();
       const existingLink = linkByFollowupId.get(fu.id);
 
@@ -1131,12 +1181,32 @@ export class GoogleSyncService {
         continue;
       }
 
+      const marker = `FollowupID: ${fu.id}`;
       const taskNotes = [
         `来源: CRM Google 双线同步 (${targetList.title})`,
         `客户: ${stripNameCategoryPrefix(cust.name)}`,
-        `FollowupID: ${fu.id}`,
+        marker,
         ...(fu.notes?.trim() ? [`备注: ${fu.notes.trim()}`] : []),
       ].join('\n');
+      const expected = {
+        title: cleanTitle,
+        notes: taskNotes,
+        status: fu.status === 'done' ? 'completed' : 'needsAction',
+        due: fu.due_at ? googleTaskDue(fu.due_at) : null,
+      } as const;
+      const taskHash = (status: GoogleTaskItem['status']) =>
+        sha256Short(`${cleanTitle}|${taskNotes}|${fu.due_at ?? ''}|${status}`);
+      const saveTaskLink = (task: GoogleTaskItem) => this.store.upsertExternalLink({
+        customer_id: fu.customer_id,
+        system: 'google_task',
+        external_id: task.id,
+        secondary_key: fu.id,
+        remote_etag: task.etag ?? null,
+        last_synced_hash: taskHash(task.status),
+        last_synced_payload: { list_id: targetList.id, title: cleanTitle, status: task.status },
+        sync_status: 'linked',
+        last_synced_at: new Date().toISOString(),
+      });
 
       // Existing linked task: pull completion or honor user deletion!
       if (existingLink) {
@@ -1194,36 +1264,28 @@ export class GoogleSyncService {
           continue;
         }
 
-        const desiredStatus = fu.status === 'done' ? 'completed' : 'needsAction';
-        const desiredHash = sha256Short(`${cleanTitle}|${taskNotes}|${fu.due_at ?? ''}|${desiredStatus}`);
-        if (existingLink.last_synced_hash !== desiredHash) {
+        if (existingLink.last_synced_hash !== taskHash(expected.status)) {
+          if (googleTaskMatches(remote, expected)) {
+            await saveTaskLink(remote);
+            continue;
+          }
+          const etag = remote.etag;
+          if (!etag || (existingLink.remote_etag && existingLink.remote_etag !== etag)) {
+            errors.push(`Google Tasks 版本已变更或缺少 ETag，请先核对远端任务 (${fu.id})`);
+            continue;
+          }
           try {
             await write(`google_task_update:${fu.id}`, async (dispatch) => {
-              const expected = {
-                title: cleanTitle,
-                notes: taskNotes,
-                status: desiredStatus,
-                ...(fu.due_at ? { due: googleTaskDue(fu.due_at) } : {}),
-              } as const;
               const { data: patched } = await dispatch(() => this.googleJson<GoogleTaskItem>(
                 `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(targetList.id)}/tasks/${encodeURIComponent(existingLink.external_id)}`,
                 {
                   method: 'PATCH',
+                  headers: { 'if-match': etag },
                   body: JSON.stringify({ id: existingLink.external_id, ...expected }),
                 },
               ));
               const verified = await this.verifyGoogleTask(targetList.id, patched, expected);
-              await this.store.upsertExternalLink({
-                customer_id: fu.customer_id,
-                system: 'google_task',
-                external_id: patched.id,
-                secondary_key: fu.id,
-                remote_etag: verified.etag ?? null,
-                last_synced_hash: desiredHash,
-                last_synced_payload: { list_id: targetList.id, title: cleanTitle, status: desiredStatus },
-                sync_status: 'linked',
-                last_synced_at: new Date().toISOString(),
-              });
+              await saveTaskLink(verified);
             });
             updated++;
           } catch (err) {
@@ -1236,15 +1298,36 @@ export class GoogleSyncService {
 
       // New open followup -> push to Google Tasks
       if (fu.status !== 'open') continue;
-      const desiredHash = sha256Short(`${cleanTitle}|${taskNotes}|${fu.due_at ?? ''}|needsAction`);
+      const markerMatches = [...remoteByListId].flatMap(([listId, tasks]) =>
+        [...tasks.values()]
+          .filter((task) => task.notes?.split(/\r?\n/).includes(marker))
+          .map((task) => ({ listId, task })),
+      );
+      if (markerMatches.length) {
+        const match = markerMatches[0]!;
+        const remote = match.task;
+        if (markerMatches.length !== 1 || match.listId !== targetList.id ||
+            (remote.status !== 'needsAction' && remote.status !== 'completed') ||
+            !googleTaskMatches(remote, { ...expected, status: remote.status })) {
+          errors.push(`Google Tasks 已有待办标记，但任务位置或内容不一致 (${fu.id})`);
+          continue;
+        }
+        recovered++;
+        if (remote.status === 'completed') {
+          await this.store.upsertFollowup({
+            id: fu.id,
+            customer_id: fu.customer_id,
+            title: fu.title,
+            status: 'done',
+            expected_version: fu.version,
+          }, actor);
+          pulledCompleted++;
+        }
+        await saveTaskLink(remote);
+        continue;
+      }
       try {
         await write(`google_task_create:${fu.id}`, async (dispatch) => {
-          const expected = {
-            title: cleanTitle,
-            notes: taskNotes,
-            status: 'needsAction',
-            ...(fu.due_at ? { due: googleTaskDue(fu.due_at) } : {}),
-          } as const;
           const { data: created } = await dispatch(() => this.googleJson<GoogleTaskItem>(
             `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(targetList.id)}/tasks`,
             {
@@ -1253,17 +1336,7 @@ export class GoogleSyncService {
             },
           ));
           const verified = await this.verifyGoogleTask(targetList.id, created, expected);
-          await this.store.upsertExternalLink({
-            customer_id: fu.customer_id,
-            system: 'google_task',
-            external_id: created.id,
-            secondary_key: fu.id,
-            remote_etag: verified.etag ?? null,
-            last_synced_hash: desiredHash,
-            last_synced_payload: { list_id: targetList.id, title: cleanTitle, status: 'needsAction' },
-            sync_status: 'linked',
-            last_synced_at: new Date().toISOString(),
-          });
+          await saveTaskLink(verified);
         });
         pushed++;
       } catch (err) {
@@ -1274,6 +1347,7 @@ export class GoogleSyncService {
 
     return {
       pushed,
+      recovered,
       updated,
       pulled_completed: pulledCompleted,
       skipped_user_deleted: skippedUserDeleted,

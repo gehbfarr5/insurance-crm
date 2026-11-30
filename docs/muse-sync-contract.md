@@ -157,6 +157,18 @@
 
 - 生产 CRM 在派发每次 Google 写请求前写入 PostgreSQL 记录。同一通道串行执行。写后读回和 CRM 本地关联均确认后才关闭记录。进程退出或读回缺失时，`crm_google_status` 给出待对账操作的 `operationId`。
 - 人工先核对该笔操作及 CRM 关联，再用两次独立、晚于操作时间的 Google 读回对账。人工身份通过 `POST /api/v1/google/guard/reconcile` 提交 `channel`、`operation_id`、`first_read` 和 `second_read`。每份读回包含脱敏的 `receipt_id`、`observed_at` 和 `applied`。读回不一致时继续停写。两次都确认已落库时，沿用已落库的对象和 CRM 关联。
-- 合成试点使用 `crm_google_tasks_sync` 的 `followup_id` 参数，只处理指定的 CRM 待办。Google Tasks 的 API 按日期同步，精确提醒时间以 CRM 记录为准。
+- People API 更新使用 `metadata.sources` 中 `CONTACT` 来源的 ETag。Google 返回过期版本时，CRM 报冲突并保留远端内容。
+- `crm_google_tasks_sync` 可用 `followup_id` 只处理指定待办。Tasks 通过 `If-Match` 保证按所读版本更新。上次同步以来远端也发生变化时，先核对双方内容。已落库但缺少 CRM 关联时，仅在目标列表找到唯一 `FollowupID` 且内容一致的任务才能补建关联。Google Tasks 按日期同步，精确提醒时间以 CRM 记录为准。
 - 新建日历事件时，可在 MCP 提供 UUID 格式的 `request_id`。重试沿用同一编号和内容，已存在的同一事件直接读回；同一编号对应不同内容时返回冲突。
 - 回退到没有持久停写记录的版本时，先关闭三个 Google 写入开关，保留 PostgreSQL 中的尝试和审计记录。
+
+#### 2026-11-30 联系人与 Tasks 试点验收
+
+使用独立 Google OAuth 客户端、专用合成联系人标签、四个合成 Tasks 列表和本机 PostgreSQL 16.16。
+
+| 通道 | 结果 | 真实 API 验收 |
+| --- | --- | --- |
+| 联系人 | PASS | 新建和更新同一联系人，读回姓名、号码、生日、备注和标签。People 拒绝过期的来源 ETag，更新保留远端备注。模拟写入成功后读回中断，本机应用重启后仍停写。经两次独立读回对账后，按精确号码匹配原联系人并补建 CRM 关联。 |
+| Tasks | PASS | 四个列表路由、创建和改期、清除日期、重复同步无新增、完成回传、删除后不重建。Google 对过期 `If-Match` 返回 HTTP 412，后续同步保留远端修改。模拟创建成功后读回中断，经重启和两次独立读回对账后，补建 CRM 关联且远端仍只有一条。 |
+
+本机 `pnpm build` 及 56 项测试通过。原始脱敏回执保存在本机私有试点记录中。试点代码保留在候选分支，首尔生产的三个 Google 写入开关保持关闭。

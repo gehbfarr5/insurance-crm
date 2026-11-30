@@ -48,6 +48,7 @@ function createMockGoogleFetch(state: MockGoogleState): typeof fetch {
         ...payload,
         resourceName: id,
         etag: `etag-${state.nextId}`,
+        metadata: { sources: [{ type: 'CONTACT', id, etag: `source-${state.nextId}` }] },
         names: [{ ...names[0], displayName }],
       };
       state.contacts.set(id, stored);
@@ -60,8 +61,10 @@ function createMockGoogleFetch(state: MockGoogleState): typeof fetch {
       const existing = state.contacts.get(resourceName);
       if (!existing) return jsonResp({ error: 'not found' }, 404);
       const payload = JSON.parse(bodyText) as Record<string, unknown>;
-      if (payload.etag !== existing.etag) {
-        return jsonResp({ error: 'etag mismatch' }, 412);
+      const source = (payload.metadata as { sources?: unknown[] } | undefined)?.sources?.[0];
+      const existingSource = (existing.metadata as { sources: unknown[] }).sources[0];
+      if (JSON.stringify(source) !== JSON.stringify(existingSource)) {
+        return jsonResp({ error: { status: 'FAILED_PRECONDITION' } }, 400);
       }
       const names = (payload.names as Array<{ familyName?: string; givenName?: string }>) ?? [];
       const displayName = `${names[0]?.familyName ?? ''}${names[0]?.givenName ?? ''}`;
@@ -70,6 +73,7 @@ function createMockGoogleFetch(state: MockGoogleState): typeof fetch {
         ...payload,
         resourceName,
         etag: `etag-${++state.nextId}`,
+        metadata: { sources: [{ type: 'CONTACT', id: resourceName, etag: `source-${state.nextId}` }] },
         names: [{ ...names[0], displayName }],
       };
       state.contacts.set(resourceName, updated);
@@ -155,6 +159,9 @@ function createMockGoogleFetch(state: MockGoogleState): typeof fetch {
       if (method === 'PATCH' && taskId) {
         const existing = state.tasks.get(taskId);
         if (!existing) return jsonResp({ error: 'not found' }, 404);
+        if (new Headers(init?.headers).get('if-match') !== existing.etag) {
+          return jsonResp({ error: { status: 'FAILED_PRECONDITION' } }, 412);
+        }
         const payload = JSON.parse(bodyText) as Record<string, unknown>;
         const saved = { ...existing, ...payload, etag: `t-etag-${++state.nextId}` };
         state.tasks.set(taskId, saved);
@@ -278,6 +285,14 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     expect(result.group).toBe('客户');
     expect(result.readback_verified).toBe(true);
     expect(result.note).toContain('身份证号：52010219880512122X');
+    const updateRes = await handle.app.inject({
+      method: 'POST',
+      url: '/api/v1/google/contacts/sync',
+      headers: { authorization: 'Bearer muse-key' },
+      payload: { customer_id: customerId },
+    });
+    expect(updateRes.statusCode).toBe(200);
+    expect(updateRes.json()).toMatchObject({ action: 'updated', resource_name: result.resource_name, readback_verified: true });
   });
 
   it('creates/updates a v1.4 platform event with ETag guard, attendee status, and companion reminders', async () => {
@@ -423,6 +438,22 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
       due: '2026-12-07T00:00:00.000Z',
     });
 
+    const [task] = state.tasks.values();
+    await handle.store.upsertFollowup({
+      id: followup.id, customer_id: followup.customer_id, title: '测试清除到期日',
+      due_at: null, expected_version: followup.version,
+    }, { actorId: 'test', actorType: 'agent' });
+    const resync = () => handle.app.inject({
+      method: 'POST', url: '/api/v1/google/tasks/sync', headers: { authorization: 'Bearer agy-key' },
+      payload: { followup_id: followup.id },
+    });
+    state.tasks.set(task!.id as string, { ...task, etag: 'remote-edited', title: 'Google 修改的标题' });
+    expect((await resync()).json()).toMatchObject({ updated: 0, errors: [expect.stringContaining('ETag')] });
+    expect(state.tasks.get(task!.id as string)?.title).toBe('Google 修改的标题');
+    state.tasks.set(task!.id as string, task!);
+    expect((await resync()).json()).toMatchObject({ updated: 1, errors: [] });
+    expect(state.tasks.get(task!.id as string)).toMatchObject({ due: null });
+
     const firstSync = await handle.app.inject({
       method: 'POST',
       url: '/crm-mcp',
@@ -456,6 +487,34 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     expect(r2.pulled_completed).toBe(1);
     expect(r2.pushed).toBe(0);
     expect(state.tasks.size).toBe(countBefore); // NEVER recreated!
+  });
+
+  it('relinks an exact Google task whose create was committed without a CRM link', async () => {
+    const [existing] = await handle.store.listFollowups();
+    const followup = await handle.store.upsertFollowup({
+      customer_id: existing!.customer_id,
+      title: '合成未知结果任务',
+    }, { actorId: 'test', actorType: 'agent' });
+    const { customer } = await handle.store.getCustomer360(followup.customer_id);
+    const name = customer.name.replace(/^\[[^\]]+\]\s*/, '');
+    const list = state.taskLists.find((item) => item.title === '工作待办 Work')!;
+    const task = {
+      id: 'recovered-task', _listId: list.id, title: `${name} ${followup.title}`, status: 'needsAction',
+      notes: `来源: CRM Google 双线同步 (${list.title})\n客户: ${name}\nFollowupID: ${followup.id}`,
+    };
+    const originalTaskCount = state.tasks.size;
+    state.tasks.set(task.id, task);
+    const post = () => handle.app.inject({
+      method: 'POST', url: '/api/v1/google/tasks/sync', headers: { authorization: 'Bearer agy-key' },
+      payload: { followup_id: followup.id },
+    });
+    const conflictingTask = { ...task, id: 'conflicting-task' };
+    state.tasks.set(conflictingTask.id, conflictingTask);
+    expect((await post()).json()).toMatchObject({ pushed: 0, recovered: 0, errors: [expect.stringContaining(followup.id)] });
+    state.tasks.delete(conflictingTask.id);
+    expect((await post()).json()).toMatchObject({ pushed: 0, recovered: 1, errors: [] });
+    expect((await post()).json()).toMatchObject({ pushed: 0, updated: 0, recovered: 0, errors: [] });
+    expect(state.tasks.size).toBe(originalTaskCount + 1);
   });
 
   it('halts contacts writes on UNKNOWN timeout and unlocks only after 2-readback reconciliation', async () => {
