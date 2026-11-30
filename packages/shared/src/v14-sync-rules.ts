@@ -684,6 +684,11 @@ export interface WriteGuardRecord {
   reason: string | null;
 }
 
+export function getWriteGuardReconciliationVerdict(firstApplied: boolean, secondApplied: boolean) {
+  if (firstApplied !== secondApplied) return 'INCONSISTENT_STAY_HALTED';
+  return firstApplied ? 'ALREADY_APPLIED' : 'VERIFIED_NOT_APPLIED';
+}
+
 export class WriteGuardHaltedError extends Error {
   readonly code = 'WRITE_GUARD_UNKNOWN_HALTED';
   constructor(
@@ -740,14 +745,10 @@ export class V14WriteGuard {
     firstReadApplied: boolean,
     secondReadApplied: boolean,
   ): { verdict: 'VERIFIED_NOT_APPLIED' | 'ALREADY_APPLIED' | 'INCONSISTENT_STAY_HALTED'; state: WriteGuardRecord } {
-    if (!firstReadApplied && !secondReadApplied) {
+    const verdict = getWriteGuardReconciliationVerdict(firstReadApplied, secondReadApplied);
+    if (verdict !== 'INCONSISTENT_STAY_HALTED') {
       this.states[channel] = { status: 'READY', haltedAt: null, operation: null, reason: null };
-      return { verdict: 'VERIFIED_NOT_APPLIED', state: { ...this.states[channel] } };
     }
-    if (firstReadApplied && secondReadApplied) {
-      this.states[channel] = { status: 'READY', haltedAt: null, operation: null, reason: null };
-      return { verdict: 'ALREADY_APPLIED', state: { ...this.states[channel] } };
-    }
-    return { verdict: 'INCONSISTENT_STAY_HALTED', state: { ...this.states[channel] } };
+    return { verdict, state: { ...this.states[channel] } };
   }
 }

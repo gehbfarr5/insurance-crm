@@ -6,10 +6,12 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { IdVault } from './crypto/id-vault.js';
 import { createDbClient } from './db/client.js';
+import { migrateCrmDatabase } from './db/migrate.js';
 import { registerApiRoutes } from './routes/api.js';
 import { registerMcpRoute } from './routes/mcp.js';
 import { type CardDavTransport, DirectIcloudCardDavClient } from './services/carddav-client.js';
 import { type GoogleSyncOptions, GoogleSyncService } from './services/google-sync.js';
+import { GoogleWriteGuard, PostgresWriteJournal } from './services/google-write-guard.js';
 import {
   HttpIcloudMcpTransport,
   type IcloudMcpTransport,
@@ -68,6 +70,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   const keyMap = parseAgentKeyMap(opts.agentKeys);
 
   let store: CrmStore;
+  let googleWriteGuard: GoogleWriteGuard | undefined;
   let pgPoolEnd: (() => Promise<void>) | undefined;
 
   if (storage === 'postgres') {
@@ -76,20 +79,14 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
       throw new Error('DATABASE_URL is required when CRM_STORAGE=postgres');
     }
     const { pool, db } = createDbClient(connStr);
-    // Idempotent dual-track CHECK constraint migration for Google Workspace links/conflicts
-    await pool
-      .query(
-        `ALTER TABLE external_links DROP CONSTRAINT IF EXISTS external_links_system_check;
-         ALTER TABLE external_links ADD CONSTRAINT external_links_system_check
-           CHECK (system IN ('icloud_contact', 'kjgx_app', 'legacy_macserver', 'google_contact', 'google_calendar_event', 'google_task'));
-         ALTER TABLE sync_conflicts DROP CONSTRAINT IF EXISTS sync_conflicts_source_system_check;
-         ALTER TABLE sync_conflicts ADD CONSTRAINT sync_conflicts_source_system_check
-           CHECK (source_system IN ('icloud_contact', 'icloud_reminder', 'kjgx_app', 'google_contact', 'google_calendar', 'google_task'));`,
-      )
-      .catch(() => {
-        // Ignore if tables do not exist yet in isolated test harness
-      });
+    try {
+      await migrateCrmDatabase(pool);
+    } catch (error) {
+      await pool.end();
+      throw error;
+    }
     store = new PostgresStore(db, vault);
+    googleWriteGuard = new GoogleWriteGuard(new PostgresWriteJournal(pool));
     pgPoolEnd = () => pool.end();
   } else {
     store = new InMemoryDemoStore(vault);
@@ -151,7 +148,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     birthdayCalendarName: opts.googleSync?.birthdayCalendarName ?? process.env.GOOGLE_BIRTHDAY_CALENDAR_NAME,
     clientGroupName: opts.googleSync?.clientGroupName ?? process.env.GOOGLE_CLIENT_GROUP_NAME,
     fetchImpl: opts.googleSync?.fetchImpl,
-  });
+  }, googleWriteGuard);
 
   const kjgxService = new KjgxWritebackService(store, opts.expectedBundleHash ?? process.env.KJGX_EXPECTED_BUNDLE_HASH ?? '');
   await kjgxService.hydrateFromStore();

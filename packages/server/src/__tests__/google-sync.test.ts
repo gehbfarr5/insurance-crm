@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
 
 interface MockGoogleState {
@@ -9,6 +9,7 @@ interface MockGoogleState {
   taskLists: Array<{ id: string; title: string }>;
   tasks: Map<string, Record<string, unknown>>;
   failNextContactWriteTimeout: boolean;
+  failNextContactReadback: boolean;
   nextId: number;
 }
 
@@ -77,6 +78,10 @@ function createMockGoogleFetch(state: MockGoogleState): typeof fetch {
 
     const getContactMatch = url.match(/https:\/\/people\.googleapis\.com\/v1\/(people\/[^:?]+)\?/);
     if (getContactMatch && method === 'GET') {
+      if (state.failNextContactReadback) {
+        state.failNextContactReadback = false;
+        return jsonResp({ error: 'not found' }, 404);
+      }
       const rec = state.contacts.get(getContactMatch[1]!);
       return rec ? jsonResp(rec) : jsonResp({ error: 'not found' }, 404);
     }
@@ -128,7 +133,15 @@ function createMockGoogleFetch(state: MockGoogleState): typeof fetch {
       const taskId = tasksMatch[2] ? decodeURIComponent(tasksMatch[2]) : null;
       if (method === 'GET' && !taskId) {
         const items = Array.from(state.tasks.values()).filter((t) => t._listId === listId);
+        if (items.length > 1) {
+          if (new URL(url).searchParams.has('pageToken')) return jsonResp({ items: items.slice(1) });
+          return jsonResp({ items: items.slice(0, 1), nextPageToken: 'second-page' });
+        }
         return jsonResp({ items });
+      }
+      if (method === 'GET' && taskId) {
+        const task = state.tasks.get(taskId);
+        return task ? jsonResp(task) : jsonResp({ error: 'not found' }, 404);
       }
       if (method === 'POST') {
         const payload = JSON.parse(bodyText) as Record<string, unknown>;
@@ -168,6 +181,7 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     ],
     tasks: new Map(),
     failNextContactWriteTimeout: false,
+    failNextContactReadback: false,
     nextId: 100,
   };
 
@@ -177,7 +191,7 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     handle = await buildApp({
       storage: 'memory',
       authMode: 'bearer',
-      agentKeys: { antigravity: 'agy-key', muse: 'muse-key' },
+      agentKeys: { antigravity: 'agy-key', muse: 'muse-key', human_web: 'human-key' },
       googleSync: {
         clientId: 'mock-client-id',
         clientSecret: 'mock-client-secret',
@@ -360,6 +374,26 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
   });
 
   it('syncs followups to Google Tasks and NEVER recreates a user-deleted task', async () => {
+    const [existing] = (await handle.store.listFollowups()).filter((item) => item.status === 'open');
+    const followup = await handle.store.upsertFollowup({
+      customer_id: existing!.customer_id,
+      title: '测试早间待办',
+      due_at: '2026-12-07T06:30:00+08:00',
+    }, { actorId: 'test', actorType: 'agent' });
+    const targeted = await handle.app.inject({
+      method: 'POST',
+      url: '/api/v1/google/tasks/sync',
+      headers: { authorization: 'Bearer agy-key' },
+      payload: { followup_id: followup.id },
+    });
+    expect(targeted.statusCode).toBe(200);
+    expect(targeted.json().pushed).toBe(1);
+    expect(state.tasks.size).toBe(1);
+    expect([...state.tasks.values()][0]).toMatchObject({
+      notes: expect.stringContaining(`FollowupID: ${followup.id}`),
+      due: '2026-12-07T00:00:00.000Z',
+    });
+
     const firstSync = await handle.app.inject({
       method: 'POST',
       url: '/crm-mcp',
@@ -424,12 +458,33 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     expect(blockedRes.statusCode).toBe(503);
     expect(blockedRes.json().error).toBe('WRITE_GUARD_UNKNOWN_HALTED');
 
-    // Reconcile with two consistent negative readbacks -> VERIFIED_NOT_APPLIED -> unlocked!
-    const recRes = await handle.app.inject({
+    const status = await handle.app.inject({
+      method: 'GET',
+      url: '/api/v1/google/status',
+      headers: { authorization: 'Bearer agy-key' },
+    });
+    const { operationId, haltedAt } = status.json().write_guard.contacts;
+    expect(operationId).toEqual(expect.any(String));
+    const started = Date.parse(haltedAt);
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(started + 2));
+    const payload = {
+      channel: 'contacts',
+      operation_id: operationId,
+      first_read: { receipt_id: 'read-one', observed_at: new Date(started + 1).toISOString(), applied: false },
+      second_read: { receipt_id: 'read-two', observed_at: new Date(started + 2).toISOString(), applied: false },
+    };
+    const agentAttempt = await handle.app.inject({
       method: 'POST',
       url: '/api/v1/google/guard/reconcile',
       headers: { authorization: 'Bearer agy-key' },
-      payload: { channel: 'contacts', first_read_applied: false, second_read_applied: false },
+      payload,
+    });
+    expect(agentAttempt.statusCode).toBe(403);
+    const recRes = await handle.app.inject({
+      method: 'POST',
+      url: '/api/v1/google/guard/reconcile',
+      headers: { authorization: 'Bearer human-key' },
+      payload,
     });
     expect(recRes.statusCode).toBe(200);
     expect(recRes.json().verdict).toBe('VERIFIED_NOT_APPLIED');
@@ -442,5 +497,28 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     });
     expect(retryOk.statusCode).toBe(200);
     expect(retryOk.json().action).toBe('created');
+  });
+
+  it('keeps the contacts channel halted when Google accepts a write but readback fails', async () => {
+    const customer = await handle.app.inject({
+      method: 'POST',
+      url: '/api/v1/customers',
+      headers: { authorization: 'Bearer agy-key' },
+      payload: { name: '读回测试客户', primary_phone: '13885100098' },
+    });
+    state.failNextContactReadback = true;
+    const count = state.contacts.size;
+    const request = {
+      method: 'POST' as const,
+      url: '/api/v1/google/contacts/sync',
+      headers: { authorization: 'Bearer agy-key' },
+      payload: { customer_id: customer.json().id },
+    };
+    const uncertain = await handle.app.inject(request);
+    expect(uncertain.statusCode).toBe(503);
+    expect(uncertain.json().error).toBe('GOOGLE_WRITE_UNKNOWN');
+    expect(state.contacts.size).toBe(count + 1);
+    expect((await handle.app.inject(request)).json().error).toBe('WRITE_GUARD_UNKNOWN_HALTED');
+    expect(state.contacts.size).toBe(count + 1);
   });
 });

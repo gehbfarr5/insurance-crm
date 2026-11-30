@@ -7,7 +7,6 @@ import {
   V14_CLIENT_GROUP_NAME,
   type V14AttendeeStatus,
   type V14BusinessType,
-  V14WriteGuard,
   type WriteGuardChannel,
   appendV14CalendarLog,
   assertSafeLockscreenTitle,
@@ -25,24 +24,16 @@ import {
   upsertV14GroupEventAttendee,
   verifyV14ContactReadback,
 } from '@insurance-crm/shared';
+import { GoogleWriteGuard, type GoogleReadbackEvidence, type GuardedWrite } from './google-write-guard.js';
 import { type ActorContext, ConflictError, type CrmStore, NotFoundError, ValidationError } from './store.js';
+
+export { GoogleWriteUnknownError } from './google-write-guard.js';
 
 export class GoogleWriteLockedError extends Error {
   readonly code = 'GOOGLE_WRITE_LOCKED';
   constructor(channel: string) {
     super(`Google ${channel} 写入闸门未开启（当前仅允许只读预览，不修改 Google 远端数据）`);
     this.name = 'GoogleWriteLockedError';
-  }
-}
-
-export class GoogleWriteUnknownError extends Error {
-  readonly code = 'GOOGLE_WRITE_UNKNOWN';
-  constructor(
-    public readonly channel: WriteGuardChannel,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'GoogleWriteUnknownError';
   }
 }
 
@@ -58,6 +49,31 @@ export interface GoogleSyncOptions {
   birthdayCalendarName?: string;
   clientGroupName?: string;
   fetchImpl?: typeof fetch;
+}
+
+interface CalendarWriteInput {
+  mode: 'platform_event' | 'one_on_one' | 'birthday';
+  eventId?: string;
+  expectedEtag?: string;
+  cancelled?: boolean;
+  startIso?: string;
+  endIso?: string;
+  location?: string;
+  activityName?: string;
+  entryRequirement?: string;
+  attendees?: Array<{ name: string; phone?: string | null; status: V14AttendeeStatus }>;
+  businessType?: V14BusinessType;
+  summaryText?: string;
+  customerId?: string;
+  customerName?: string;
+  customerPhone?: string;
+  colleagueName?: string;
+  purpose?: string;
+  nextSteps?: string[];
+  logDate?: string;
+  logFact?: string;
+  solarBirthdayDate?: string;
+  createCompanionReminders?: boolean;
 }
 
 interface GooglePerson {
@@ -139,11 +155,33 @@ function sha256Short(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
 }
 
-function isUncertainWriteError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
-  if (err instanceof TypeError) return true;
-  return /ETIMEDOUT|ECONNRESET|ECONNREFUSED|network|fetch failed|HTTP 5\d\d/i.test(err.message);
+const taskDueDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+function googleTaskDue(dueAt: string) {
+  return `${taskDueDate.format(new Date(dueAt))}T00:00:00.000Z`;
+}
+
+function calendarTimeMatches(expected: unknown, actual: GoogleCalendarEvent['start']) {
+  if (expected === undefined) return true;
+  const value = expected as NonNullable<GoogleCalendarEvent['start']>;
+  if (value.date !== undefined) return value.date === actual?.date;
+  return Boolean(value.dateTime && actual?.dateTime && Date.parse(value.dateTime) === Date.parse(actual.dateTime));
+}
+
+class GoogleApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+function isConfirmedRejection(error: unknown): boolean {
+  return error instanceof ConflictError ||
+    (error instanceof GoogleApiError && [400, 401, 403, 404, 410, 422].includes(error.status));
 }
 
 export class GoogleSyncService {
@@ -158,7 +196,6 @@ export class GoogleSyncService {
   private readonly birthdayCalendarName: string;
   private readonly clientGroupName: string;
   private readonly fetchFn: typeof fetch;
-  private readonly writeGuard = new V14WriteGuard();
 
   private cachedAccessToken: string | null = null;
   private cachedAccessTokenExpiresAt = 0;
@@ -166,6 +203,7 @@ export class GoogleSyncService {
   constructor(
     private readonly store: CrmStore,
     opts: GoogleSyncOptions = {},
+    private readonly writeGuard = new GoogleWriteGuard(),
   ) {
     const clean = (v?: string) => {
       const s = v?.trim() ?? '';
@@ -206,10 +244,27 @@ export class GoogleSyncService {
 
   reconcileWriteGuard(
     channel: WriteGuardChannel,
-    firstReadApplied: boolean,
-    secondReadApplied: boolean,
+    operationId: string,
+    first: GoogleReadbackEvidence,
+    second: GoogleReadbackEvidence,
+    actor: ActorContext,
   ) {
-    return this.writeGuard.reconcileTwoReadbacks(channel, firstReadApplied, secondReadApplied);
+    const firstObserved = Date.parse(first.observedAt);
+    const secondObserved = Date.parse(second.observedAt);
+    if (first.receiptId === second.receiptId || !Number.isFinite(firstObserved) ||
+        !Number.isFinite(secondObserved) || firstObserved >= secondObserved || secondObserved > Date.now()) {
+      throw new ValidationError('需要两次带独立编号、时间递增的读回记录');
+    }
+    return this.writeGuard.reconcile(channel, operationId, first, second, (verdict) => this.store.appendAudit({
+      actor_type: actor.actorType,
+      actor_id: actor.actorId,
+      entity_type: 'google_write_guard',
+      entity_id: null,
+      action: 'google_write_reconciled',
+      before_state: null,
+      after_state: { verdict },
+      metadata: { channel, operation_id: operationId, first, second },
+    }));
   }
 
   private async getAccessToken(): Promise<string> {
@@ -266,7 +321,7 @@ export class GoogleSyncService {
     }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      throw new Error(`Google API HTTP ${res.status} (${url.split('?')[0]}): ${txt.slice(0, 200)}`);
+      throw new GoogleApiError(res.status, `Google API HTTP ${res.status} (${url.split('?')[0]}): ${txt.slice(0, 200)}`);
     }
     if (res.status === 204) {
       return { status: 204, data: {} as T };
@@ -286,7 +341,7 @@ export class GoogleSyncService {
         calendar: this.calendarWriteEnabled,
         tasks: this.tasksWriteEnabled,
       },
-      write_guard: this.writeGuard.getSnapshot(),
+      write_guard: await this.writeGuard.getSnapshot(),
       expected_targets: {
         client_contact_group: this.clientGroupName,
         work_calendar: this.workCalendarName,
@@ -466,8 +521,16 @@ export class GoogleSyncService {
     if (!this.contactsWriteEnabled) {
       throw new GoogleWriteLockedError('Contacts');
     }
-    this.writeGuard.assertReady('contacts');
+    return this.writeGuard.run('contacts', isConfirmedRejection, (write) =>
+      this.writeContact(customerId, actor, opts, write));
+  }
 
+  private async writeContact(
+    customerId: string,
+    actor: ActorContext,
+    opts: { createMissing?: boolean },
+    write: GuardedWrite,
+  ) {
     const detail = await this.store.getCustomer360(customerId);
     const c = detail.customer;
     const bundle = await this.buildV14CustomerNoteBundle(c);
@@ -552,11 +615,11 @@ export class GoogleSyncService {
     }
 
     const fields = 'names,phoneNumbers,biographies,birthdays,addresses,memberships,metadata';
-    let written: GooglePerson;
-    let action: 'created' | 'updated';
-    try {
+    const operation = targetPerson ? 'update' : 'create';
+    return write(`google_contact_${operation}:${customerId}`, async (dispatch) => {
+      let written: GooglePerson;
       if (targetPerson) {
-        action = 'updated';
+        const { resourceName, etag } = targetPerson;
         const updateFields = [
           'names',
           'phoneNumbers',
@@ -565,90 +628,89 @@ export class GoogleSyncService {
           ...(birthdayObj ? ['birthdays'] : []),
           ...(c.address?.trim() ? ['addresses'] : []),
         ].join(',');
-        const res = await this.googleJson<GooglePerson>(
-          `https://people.googleapis.com/v1/${targetPerson.resourceName}:updateContact?updatePersonFields=${updateFields}&personFields=${fields}`,
+        const res = await dispatch(() => this.googleJson<GooglePerson>(
+          `https://people.googleapis.com/v1/${resourceName}:updateContact?updatePersonFields=${updateFields}&personFields=${fields}`,
           {
             method: 'PATCH',
-            body: JSON.stringify({ ...personBody, etag: targetPerson.etag }),
+            body: JSON.stringify({ ...personBody, etag }),
           },
-        );
+        ));
         written = res.data;
       } else {
-        action = 'created';
-        const res = await this.googleJson<GooglePerson>(
+        const res = await dispatch(() => this.googleJson<GooglePerson>(
           `https://people.googleapis.com/v1/people:createContact?personFields=${fields}`,
           {
             method: 'POST',
             body: JSON.stringify(personBody),
           },
-        );
+        ));
         written = res.data;
       }
-    } catch (err) {
-      if (isUncertainWriteError(err)) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.writeGuard.markUnknown('contacts', `google_contact_${targetPerson ? 'update' : 'create'}`, msg);
-        throw new GoogleWriteUnknownError('contacts', `Google 联系人写入超时/中断，已触发 UNKNOWN 停写：${msg}`);
+      const action = targetPerson ? 'updated' : 'created';
+      // Mandatory v1.4 §1.5 three-field readback check (Name + Phone + Note)
+      if (!written.resourceName) throw new Error('Google 联系人回执缺少资源编号');
+      const { data: readback } = await this.googleJson<GooglePerson>(
+        `https://people.googleapis.com/v1/${written.resourceName}?personFields=names,phoneNumbers,biographies,memberships,metadata`,
+      );
+      const readName =
+        readback.names?.[0]?.displayName ??
+        `${readback.names?.[0]?.familyName ?? ''}${readback.names?.[0]?.givenName ?? ''}`.trim();
+      const readPhones = (readback.phoneNumbers ?? []).map((p) => p.value ?? '').filter(Boolean);
+      const readNote = readback.biographies?.[0]?.value ?? '';
+      const verification = verifyV14ContactReadback(
+        { name: cleanName, phone: uniquePhones[0] ?? null, note: merged.note },
+        { name: readName, phones: readPhones, note: readNote },
+      );
+      const inGroup = readback.memberships?.some(
+        (member) => member.contactGroupMembership?.contactGroupResourceName === clientGroup.resourceName,
+      );
+      if (written.resourceName !== readback.resourceName || !verification.ok || !inGroup) {
+        throw new Error('Google 联系人写后读回不一致');
       }
-      throw err;
-    }
 
-    // Mandatory v1.4 §1.5 three-field readback check (Name + Phone + Note)
-    const { data: readback } = await this.googleJson<GooglePerson>(
-      `https://people.googleapis.com/v1/${written.resourceName}?personFields=names,phoneNumbers,biographies,metadata`,
-    );
-    const readName =
-      readback.names?.[0]?.displayName ??
-      `${readback.names?.[0]?.familyName ?? ''}${readback.names?.[0]?.givenName ?? ''}`.trim();
-    const readPhones = (readback.phoneNumbers ?? []).map((p) => p.value ?? '').filter(Boolean);
-    const readNote = readback.biographies?.[0]?.value ?? '';
-    const verification = verifyV14ContactReadback(
-      { name: cleanName, phone: uniquePhones[0] ?? null, note: merged.note },
-      { name: readName, phones: readPhones, note: readNote },
-    );
+      await this.store.upsertExternalLink({
+        customer_id: c.id,
+        system: 'google_contact',
+        external_id: written.resourceName,
+        secondary_key: clientGroup.resourceName,
+        remote_etag: readback.etag ?? written.etag ?? null,
+        last_synced_hash: sha256Short(merged.note),
+        last_synced_payload: {
+          name: cleanName,
+          phones: uniquePhones,
+          group: this.clientGroupName,
+          note_hash: sha256Short(merged.note),
+        },
+        sync_status: 'linked',
+        last_synced_at: new Date().toISOString(),
+      });
 
-    await this.store.upsertExternalLink({
-      customer_id: c.id,
-      system: 'google_contact',
-      external_id: written.resourceName,
-      secondary_key: clientGroup.resourceName,
-      remote_etag: readback.etag ?? written.etag ?? null,
-      last_synced_hash: sha256Short(merged.note),
-      last_synced_payload: {
-        name: cleanName,
-        phones: uniquePhones,
-        group: this.clientGroupName,
-        note_hash: sha256Short(merged.note),
-      },
-      sync_status: verification.ok ? 'linked' : 'error',
-      last_synced_at: new Date().toISOString(),
-    });
+      await this.store.appendAudit({
+        actor_type: actor.actorType,
+        actor_id: actor.actorId,
+        entity_type: 'customer',
+        entity_id: c.id,
+        action: `google_contact_${action}`,
+        before_state: existingNote ? { note_hash: sha256Short(existingNote) } : null,
+        after_state: {
+          resource_name: written.resourceName,
+          readback_ok: verification.ok,
+          mismatches: verification.mismatches,
+        },
+        metadata: { group: this.clientGroupName },
+      });
 
-    await this.store.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'customer',
-      entity_id: c.id,
-      action: `google_contact_${action}`,
-      before_state: existingNote ? { note_hash: sha256Short(existingNote) } : null,
-      after_state: {
+      return {
+        action,
+        customer_id: c.id,
         resource_name: written.resourceName,
-        readback_ok: verification.ok,
-        mismatches: verification.mismatches,
-      },
-      metadata: { group: this.clientGroupName },
+        etag: readback.etag ?? written.etag ?? null,
+        group: this.clientGroupName,
+        readback_verified: verification.ok,
+        readback_mismatches: verification.mismatches,
+        note: merged.note,
+      };
     });
-
-    return {
-      action,
-      customer_id: c.id,
-      resource_name: written.resourceName,
-      etag: readback.etag ?? written.etag ?? null,
-      group: this.clientGroupName,
-      readback_verified: verification.ok,
-      readback_mismatches: verification.mismatches,
-      note: merged.note,
-    };
   }
 
   // ==================== Calendar (Calendar API v3) ====================
@@ -704,43 +766,17 @@ export class GoogleSyncService {
   }
 
   async upsertCalendarEvent(
-    input: {
-      mode: 'platform_event' | 'one_on_one' | 'birthday';
-      eventId?: string;
-      expectedEtag?: string;
-      cancelled?: boolean;
-      // Platform event / 1-on-1 timing
-      startIso?: string;
-      endIso?: string;
-      location?: string;
-      // Platform event fields
-      activityName?: string;
-      entryRequirement?: string;
-      attendees?: Array<{ name: string; phone?: string | null; status: V14AttendeeStatus }>;
-      // 1-on-1 fields
-      businessType?: V14BusinessType;
-      summaryText?: string;
-      customerId?: string;
-      customerName?: string;
-      customerPhone?: string;
-      colleagueName?: string;
-      purpose?: string;
-      nextSteps?: string[];
-      // Log append
-      logDate?: string;
-      logFact?: string;
-      // Birthday fields
-      solarBirthdayDate?: string; // YYYY-MM-DD
-      // Companion reminders
-      createCompanionReminders?: boolean;
-    },
+    input: CalendarWriteInput,
     actor: ActorContext,
   ) {
     if (!this.calendarWriteEnabled) {
       throw new GoogleWriteLockedError('Calendar');
     }
-    this.writeGuard.assertReady('calendar');
+    return this.writeGuard.run('calendar', isConfirmedRejection, (write) =>
+      this.writeCalendarEvent(input, actor, write));
+  }
 
+  private async writeCalendarEvent(input: CalendarWriteInput, actor: ActorContext, write: GuardedWrite) {
     const isBirthday = input.mode === 'birthday';
     const cal = await this.resolveCalendarByName(isBirthday ? this.birthdayCalendarName : this.workCalendarName);
 
@@ -862,92 +898,93 @@ export class GoogleSyncService {
 
     assertSafeLockscreenTitle(title);
 
-    let saved: GoogleCalendarEvent;
-    try {
+    const operation = input.eventId ? `google_calendar_update:${input.eventId}` : 'google_calendar_create';
+    return write(operation, async (dispatch) => {
+      let saved: GoogleCalendarEvent;
       if (input.eventId) {
-        const res = await this.googleJson<GoogleCalendarEvent>(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(input.eventId)}`,
+        const eventId = input.eventId;
+        const res = await dispatch(() => this.googleJson<GoogleCalendarEvent>(
+          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(eventId)}`,
           {
             method: 'PATCH',
             headers: { 'If-Match': input.expectedEtag! },
             body: JSON.stringify(bodyPayload),
           },
-        );
+        ));
         saved = res.data;
       } else {
-        const res = await this.googleJson<GoogleCalendarEvent>(
+        const res = await dispatch(() => this.googleJson<GoogleCalendarEvent>(
           `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events`,
           {
             method: 'POST',
             body: JSON.stringify(bodyPayload),
           },
-        );
+        ));
         saved = res.data;
       }
-    } catch (err) {
-      if (isUncertainWriteError(err)) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.writeGuard.markUnknown('calendar', `google_calendar_${input.eventId ? 'update' : 'create'}`, msg);
-        throw new GoogleWriteUnknownError('calendar', `Google 日历写入超时/中断，已触发 UNKNOWN 停写：${msg}`);
+      // Mandatory readback verification
+      if (!saved.id) throw new Error('Google 日历回执缺少事件编号');
+      const { data: readback } = await this.googleJson<GoogleCalendarEvent>(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(saved.id)}`,
+      );
+      if (readback.id !== saved.id || readback.summary !== title ||
+          (typeof bodyPayload.description === 'string' && readback.description !== bodyPayload.description) ||
+          (typeof bodyPayload.location === 'string' && readback.location !== bodyPayload.location) ||
+          !calendarTimeMatches(bodyPayload.start, readback.start) || !calendarTimeMatches(bodyPayload.end, readback.end)) {
+        throw new Error('Google 日历写后读回不一致');
       }
-      throw err;
-    }
 
-    // Mandatory readback verification
-    const { data: readback } = await this.googleJson<GoogleCalendarEvent>(
-      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(saved.id)}`,
-    );
-
-    const createdFollowups: Followup[] = [];
-    if (
-      input.createCompanionReminders &&
-      !isBirthday &&
-      input.customerId &&
-      input.customerName &&
-      (input.startIso || readback.start?.dateTime)
-    ) {
-      const startRef = input.startIso ?? readback.start!.dateTime!;
-      const specs = buildV14CompanionReminders(input.customerName, startRef);
-      for (const spec of specs) {
-        const fu = await this.store.upsertFollowup(
-          {
-            customer_id: input.customerId,
-            title: spec.title,
-            action_type: 'visit',
-            due_at: spec.due_at,
-            priority: spec.priority,
-            notes: `来源: 日历伴生提醒 | 日历事件: ${readback.summary ?? title} (${readback.id})`,
-          },
-          actor,
-        );
-        createdFollowups.push(fu);
+      const createdFollowups: Followup[] = [];
+      if (
+        input.createCompanionReminders &&
+        !isBirthday &&
+        input.customerId &&
+        input.customerName &&
+        (input.startIso || readback.start?.dateTime)
+      ) {
+        const startRef = input.startIso ?? readback.start!.dateTime!;
+        const specs = buildV14CompanionReminders(input.customerName, startRef);
+        for (const spec of specs) {
+          const fu = await this.store.upsertFollowup(
+            {
+              customer_id: input.customerId,
+              title: spec.title,
+              action_type: 'visit',
+              due_at: spec.due_at,
+              priority: spec.priority,
+              notes: `来源: 日历伴生提醒 | 日历事件: ${readback.summary ?? title} (${readback.id})`,
+            },
+            actor,
+          );
+          createdFollowups.push(fu);
+        }
       }
-    }
 
-    await this.store.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'calendar_event',
-      entity_id: input.customerId ?? null,
-      action: input.eventId ? 'google_calendar_updated' : 'google_calendar_created',
-      before_state: existingEvent ? { etag: existingEvent.etag, summary: existingEvent.summary } : null,
-      after_state: {
+      await this.store.appendAudit({
+        actor_type: actor.actorType,
+        actor_id: actor.actorId,
+        entity_type: 'calendar_event',
+        entity_id: input.customerId ?? null,
+        action: input.eventId ? 'google_calendar_updated' : 'google_calendar_created',
+        before_state: existingEvent ? { etag: existingEvent.etag, summary: existingEvent.summary } : null,
+        after_state: {
+          calendar_id: cal.id,
+          event_id: readback.id,
+          etag: readback.etag,
+          summary: readback.summary,
+          companion_followups: createdFollowups.length,
+        },
+        metadata: { mode: input.mode },
+      });
+
+      return {
         calendar_id: cal.id,
-        event_id: readback.id,
-        etag: readback.etag,
-        summary: readback.summary,
-        companion_followups: createdFollowups.length,
-      },
-      metadata: { mode: input.mode },
+        calendar_name: cal.summary,
+        event: readback,
+        readback_verified: true,
+        companion_followups: createdFollowups,
+      };
     });
-
-    return {
-      calendar_id: cal.id,
-      calendar_name: cal.summary,
-      event: readback,
-      readback_verified: readback.summary === title,
-      companion_followups: createdFollowups,
-    };
   }
 
   // ==================== Tasks (Google Tasks API v1) ====================
@@ -959,17 +996,39 @@ export class GoogleSyncService {
     return data.items ?? [];
   }
 
-  async syncFollowupsToGoogleTasks(actor: ActorContext) {
+  private async verifyGoogleTask(
+    listId: string,
+    task: GoogleTaskItem,
+    expected: Pick<GoogleTaskItem, 'title' | 'notes' | 'status' | 'due'>,
+  ): Promise<GoogleTaskItem> {
+    if (!task.id) throw new Error('Google Tasks 写入回执缺少任务 ID');
+    const { data } = await this.googleJson<GoogleTaskItem>(
+      `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(listId)}/tasks/${encodeURIComponent(task.id)}`,
+    );
+    // Google Tasks stores the due date, without the time of day.
+    if (data.id !== task.id || data.deleted || data.title !== expected.title ||
+        (data.notes ?? '') !== (expected.notes ?? '') || data.status !== expected.status ||
+        (expected.due && data.due?.slice(0, 10) !== expected.due.slice(0, 10))) {
+      throw new Error('Google Tasks 写后读回不一致');
+    }
+    return data;
+  }
+
+  async syncFollowupsToGoogleTasks(actor: ActorContext, followupId?: string) {
     if (!this.tasksWriteEnabled) {
       throw new GoogleWriteLockedError('Tasks');
     }
-    this.writeGuard.assertReady('tasks');
+    return this.writeGuard.run('tasks', isConfirmedRejection, (write) => this.writeGoogleTasks(actor, write, followupId));
+  }
 
+  private async writeGoogleTasks(actor: ActorContext, write: GuardedWrite, followupId?: string) {
     const [taskLists, allFollowups, allLinks] = await Promise.all([
       this.listTaskLists(),
       this.store.listFollowups(),
       this.store.listExternalLinks(),
     ]);
+    const followups = followupId ? allFollowups.filter((followup) => followup.id === followupId) : allFollowups;
+    if (followupId && followups.length === 0) throw new NotFoundError('未找到指定的 CRM 待办');
 
     const listByTitle = new Map(taskLists.map((l) => [l.title, l]));
     const workList = listByTitle.get(MUSE_REMINDER_LISTS.work);
@@ -984,10 +1043,20 @@ export class GoogleSyncService {
     for (const listName of Object.values(MUSE_REMINDER_LISTS)) {
       const tl = listByTitle.get(listName);
       if (!tl) continue;
-      const { data } = await this.googleJson<{ items?: GoogleTaskItem[] }>(
-        `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(tl.id)}/tasks?showCompleted=true&showHidden=true&showDeleted=true&maxResults=100`,
-      );
-      remoteByListId.set(tl.id, new Map((data.items ?? []).map((t) => [t.id, t])));
+      const items = new Map<string, GoogleTaskItem>();
+      const query = new URLSearchParams({ showCompleted: 'true', showHidden: 'true', showDeleted: 'true', maxResults: '100' });
+      const visited = new Set<string>();
+      while (true) {
+        const { data } = await this.googleJson<{ items?: GoogleTaskItem[]; nextPageToken?: string }>(
+          `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(tl.id)}/tasks?${query}`,
+        );
+        for (const task of data.items ?? []) items.set(task.id, task);
+        if (!data.nextPageToken) break;
+        if (visited.has(data.nextPageToken)) throw new Error('Google Tasks 返回了重复的分页令牌');
+        visited.add(data.nextPageToken);
+        query.set('pageToken', data.nextPageToken);
+      }
+      remoteByListId.set(tl.id, items);
     }
 
     // Track followup->google_task mapping inside external_links (system='google_task', secondary_key=followup.id)
@@ -1004,7 +1073,7 @@ export class GoogleSyncService {
     let skippedUserDeleted = 0;
     const errors: string[] = [];
 
-    for (const fu of allFollowups) {
+    for (const fu of followups) {
       let cust = customerCache.get(fu.customer_id);
       if (!cust) {
         try {
@@ -1040,6 +1109,11 @@ export class GoogleSyncService {
 
       // Existing linked task: pull completion or honor user deletion!
       if (existingLink) {
+        if (typeof existingLink.last_synced_payload?.list_id === 'string' &&
+            existingLink.last_synced_payload.list_id !== targetList.id) {
+          errors.push(`Google Tasks 列表已变更，请先核对原任务位置 (${fu.id})`);
+          continue;
+        }
         if (existingLink.sync_status === 'unlinked') {
           skippedUserDeleted++;
           continue;
@@ -1093,37 +1167,36 @@ export class GoogleSyncService {
         const desiredHash = sha256Short(`${cleanTitle}|${taskNotes}|${fu.due_at ?? ''}|${desiredStatus}`);
         if (existingLink.last_synced_hash !== desiredHash) {
           try {
-            const { data: patched } = await this.googleJson<GoogleTaskItem>(
-              `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(targetList.id)}/tasks/${encodeURIComponent(existingLink.external_id)}`,
-              {
-                method: 'PATCH',
-                body: JSON.stringify({
-                  id: existingLink.external_id,
-                  title: cleanTitle,
-                  notes: taskNotes,
-                  status: desiredStatus,
-                  ...(fu.due_at ? { due: new Date(fu.due_at).toISOString() } : {}),
-                }),
-              },
-            );
-            await this.store.upsertExternalLink({
-              customer_id: fu.customer_id,
-              system: 'google_task',
-              external_id: patched.id,
-              secondary_key: fu.id,
-              remote_etag: patched.etag ?? null,
-              last_synced_hash: desiredHash,
-              last_synced_payload: { list_id: targetList.id, title: cleanTitle, status: desiredStatus },
-              sync_status: 'linked',
-              last_synced_at: new Date().toISOString(),
+            await write(`google_task_update:${fu.id}`, async (dispatch) => {
+              const expected = {
+                title: cleanTitle,
+                notes: taskNotes,
+                status: desiredStatus,
+                ...(fu.due_at ? { due: googleTaskDue(fu.due_at) } : {}),
+              } as const;
+              const { data: patched } = await dispatch(() => this.googleJson<GoogleTaskItem>(
+                `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(targetList.id)}/tasks/${encodeURIComponent(existingLink.external_id)}`,
+                {
+                  method: 'PATCH',
+                  body: JSON.stringify({ id: existingLink.external_id, ...expected }),
+                },
+              ));
+              const verified = await this.verifyGoogleTask(targetList.id, patched, expected);
+              await this.store.upsertExternalLink({
+                customer_id: fu.customer_id,
+                system: 'google_task',
+                external_id: patched.id,
+                secondary_key: fu.id,
+                remote_etag: verified.etag ?? null,
+                last_synced_hash: desiredHash,
+                last_synced_payload: { list_id: targetList.id, title: cleanTitle, status: desiredStatus },
+                sync_status: 'linked',
+                last_synced_at: new Date().toISOString(),
+              });
             });
             updated++;
           } catch (err) {
-            if (isUncertainWriteError(err)) {
-              const msg = err instanceof Error ? err.message : String(err);
-              this.writeGuard.markUnknown('tasks', `google_task_update:${fu.id}`, msg);
-              throw new GoogleWriteUnknownError('tasks', `Google Tasks 更新超时/中断，已触发 UNKNOWN 停写：${msg}`);
-            }
+            if (!isConfirmedRejection(err)) throw err;
             errors.push(`${fu.id}: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
@@ -1134,36 +1207,36 @@ export class GoogleSyncService {
       if (fu.status !== 'open') continue;
       const desiredHash = sha256Short(`${cleanTitle}|${taskNotes}|${fu.due_at ?? ''}|needsAction`);
       try {
-        const { data: created } = await this.googleJson<GoogleTaskItem>(
-          `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(targetList.id)}/tasks`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              title: cleanTitle,
-              notes: taskNotes,
-              status: 'needsAction',
-              ...(fu.due_at ? { due: new Date(fu.due_at).toISOString() } : {}),
-            }),
-          },
-        );
-        await this.store.upsertExternalLink({
-          customer_id: fu.customer_id,
-          system: 'google_task',
-          external_id: created.id,
-          secondary_key: fu.id,
-          remote_etag: created.etag ?? null,
-          last_synced_hash: desiredHash,
-          last_synced_payload: { list_id: targetList.id, title: cleanTitle, status: 'needsAction' },
-          sync_status: 'linked',
-          last_synced_at: new Date().toISOString(),
+        await write(`google_task_create:${fu.id}`, async (dispatch) => {
+          const expected = {
+            title: cleanTitle,
+            notes: taskNotes,
+            status: 'needsAction',
+            ...(fu.due_at ? { due: googleTaskDue(fu.due_at) } : {}),
+          } as const;
+          const { data: created } = await dispatch(() => this.googleJson<GoogleTaskItem>(
+            `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(targetList.id)}/tasks`,
+            {
+              method: 'POST',
+              body: JSON.stringify(expected),
+            },
+          ));
+          const verified = await this.verifyGoogleTask(targetList.id, created, expected);
+          await this.store.upsertExternalLink({
+            customer_id: fu.customer_id,
+            system: 'google_task',
+            external_id: created.id,
+            secondary_key: fu.id,
+            remote_etag: verified.etag ?? null,
+            last_synced_hash: desiredHash,
+            last_synced_payload: { list_id: targetList.id, title: cleanTitle, status: 'needsAction' },
+            sync_status: 'linked',
+            last_synced_at: new Date().toISOString(),
+          });
         });
         pushed++;
       } catch (err) {
-        if (isUncertainWriteError(err)) {
-          const msg = err instanceof Error ? err.message : String(err);
-          this.writeGuard.markUnknown('tasks', `google_task_create:${fu.id}`, msg);
-          throw new GoogleWriteUnknownError('tasks', `Google Tasks 写入超时/中断，已触发 UNKNOWN 停写：${msg}`);
-        }
+        if (!isConfirmedRejection(err)) throw err;
         errors.push(`${fu.id}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }

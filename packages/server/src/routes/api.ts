@@ -709,7 +709,8 @@ export function registerApiRoutes(
 
     v1.post('/google/tasks/sync', async (req, reply) => {
       try {
-        return await googleSync.syncFollowupsToGoogleTasks(actorOf(req));
+        const body = z.object({ followup_id: z.string().uuid().optional() }).parse(req.body ?? {});
+        return await googleSync.syncFollowupsToGoogleTasks(actorOf(req), body.followup_id);
       } catch (err) {
         return handleRouteError(err, reply);
       }
@@ -717,17 +718,33 @@ export function registerApiRoutes(
 
     v1.post('/google/guard/reconcile', async (req, reply) => {
       try {
+        const actor = actorOf(req);
+        if (actor.actorType !== 'human') {
+          return reply.code(403).send({ error: 'FORBIDDEN', message: 'Google 停写对账需要人工操作' });
+        }
+        const readbackSchema = z.object({
+          receipt_id: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
+          observed_at: z.string().datetime({ offset: true }),
+          applied: z.boolean(),
+        }).transform((receipt) => ({
+          receiptId: receipt.receipt_id,
+          observedAt: receipt.observed_at,
+          applied: receipt.applied,
+        }));
         const body = z
           .object({
             channel: z.enum(['contacts', 'calendar', 'tasks']),
-            first_read_applied: z.boolean(),
-            second_read_applied: z.boolean(),
+            operation_id: z.string().uuid(),
+            first_read: readbackSchema,
+            second_read: readbackSchema,
           })
           .parse(req.body);
-        return googleSync.reconcileWriteGuard(
+        return await googleSync.reconcileWriteGuard(
           body.channel,
-          body.first_read_applied,
-          body.second_read_applied,
+          body.operation_id,
+          body.first_read,
+          body.second_read,
+          actor,
         );
       } catch (err) {
         return handleRouteError(err, reply);

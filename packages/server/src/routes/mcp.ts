@@ -339,8 +339,8 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
   {
     name: 'crm_google_tasks_sync',
     description:
-      'Bidirectional sync between CRM followups and Google Tasks v1.0 four lists (工作待办 Work etc.), pulling completions and strictly never recreating user-deleted reminders.',
-    inputSchema: { type: 'object', properties: {} },
+      'Bidirectional sync between CRM followups and Google Tasks v1.0 four lists. Pass followup_id for a single CRM followup. User-deleted tasks are never recreated.',
+    inputSchema: { type: 'object', properties: { followup_id: { type: 'string', format: 'uuid' } } },
   },
 ];
 
@@ -628,7 +628,10 @@ export function registerMcpRoute(
             );
             break;
           case 'crm_google_tasks_sync':
-            data = await googleSync.syncFollowupsToGoogleTasks(actor);
+            data = await googleSync.syncFollowupsToGoogleTasks(
+              actor,
+              z.string().uuid().optional().parse(args.followup_id),
+            );
             break;
           default:
             return {
