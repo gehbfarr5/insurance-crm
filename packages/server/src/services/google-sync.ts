@@ -26,6 +26,7 @@ import {
   verifyV14ContactReadback,
 } from '@insurance-crm/shared';
 import { GoogleWriteGuard, type GoogleReadbackEvidence, type GuardedWrite } from './google-write-guard.js';
+import { type GoogleWritePilot, GoogleWritePilotDeniedError } from './google-write-pilot.js';
 import { type ActorContext, ConflictError, type CrmStore, NotFoundError, ValidationError } from './store.js';
 
 export { GoogleWriteUnknownError } from './google-write-guard.js';
@@ -51,6 +52,7 @@ export interface GoogleSyncOptions {
   clientGroupName?: string;
   contactLookupWithinGroup?: boolean;
   taskListNames?: Readonly<Record<MuseReminderCategory, string>>;
+  writePilot?: GoogleWritePilot;
   fetchImpl?: typeof fetch;
 }
 
@@ -218,6 +220,7 @@ export class GoogleSyncService {
   private readonly clientGroupName: string;
   private readonly contactLookupWithinGroup: boolean;
   private readonly taskListNames: Readonly<Record<MuseReminderCategory, string>>;
+  private readonly writePilot?: GoogleWritePilot;
   private readonly fetchFn: typeof fetch;
 
   private cachedAccessToken: string | null = null;
@@ -244,6 +247,7 @@ export class GoogleSyncService {
     this.clientGroupName = opts.clientGroupName?.trim() || V14_CLIENT_GROUP_NAME;
     this.contactLookupWithinGroup = opts.contactLookupWithinGroup === true;
     this.taskListNames = opts.taskListNames ?? MUSE_REMINDER_LISTS;
+    this.writePilot = opts.writePilot;
     this.fetchFn = opts.fetchImpl ?? fetch;
   }
 
@@ -575,6 +579,10 @@ export class GoogleSyncService {
     if (!this.contactsWriteEnabled) {
       throw new GoogleWriteLockedError('Contacts');
     }
+    if (this.writePilot &&
+        (actor.actorId !== this.writePilot.actorId || this.writePilot.contacts?.customerId !== customerId)) {
+      throw new GoogleWritePilotDeniedError();
+    }
     return this.writeGuard.run('contacts', isConfirmedRejection, (write) =>
       this.writeContact(customerId, actor, opts, write));
   }
@@ -587,7 +595,6 @@ export class GoogleSyncService {
   ) {
     const detail = await this.store.getCustomer360(customerId);
     const c = detail.customer;
-    const bundle = await this.buildV14CustomerNoteBundle(c);
     const normPhones = [c.primary_phone, ...c.phones.map((p) => p.value)]
       .map((p) => normalizePhone(p ?? ''))
       .filter(Boolean);
@@ -604,11 +611,25 @@ export class GoogleSyncService {
       );
     }
 
-    const remoteContacts = this.contactLookupWithinGroup
-      ? await this.listGoogleContactGroupMembers(clientGroup)
-      : await this.listAllGoogleContacts();
-
     const existingLink = links.find((l) => l.system === 'google_contact');
+    const pilot = this.writePilot?.contacts;
+    let remoteContacts: GooglePerson[];
+    if (pilot) {
+      if (clientGroup.resourceName !== pilot.groupResourceName ||
+          (existingLink && existingLink.external_id !== pilot.contactResourceName)) {
+        throw new GoogleWritePilotDeniedError();
+      }
+      const { data: person } = await this.googleJson<GooglePerson>(
+        `https://people.googleapis.com/v1/${pilot.contactResourceName}?personFields=${GOOGLE_CONTACT_FIELDS}`,
+      );
+      if (person.resourceName !== pilot.contactResourceName) throw new GoogleWritePilotDeniedError();
+      remoteContacts = [person];
+    } else {
+      remoteContacts = this.contactLookupWithinGroup
+        ? await this.listGoogleContactGroupMembers(clientGroup)
+        : await this.listAllGoogleContacts();
+    }
+
     let targetPerson: GooglePerson | undefined = existingLink
       ? remoteContacts.find((p) => p.resourceName === existingLink.external_id)
       : undefined;
@@ -638,6 +659,7 @@ export class GoogleSyncService {
       }
     }
 
+    if (!targetPerson && pilot) throw new GoogleWritePilotDeniedError();
     if (!targetPerson && opts.createMissing === false) {
       throw new NotFoundError(`Google 通讯录未找到客户「${c.name}」，且 createMissing=false`);
     }
@@ -648,6 +670,7 @@ export class GoogleSyncService {
       new Set([c.primary_phone, ...c.phones.map((p) => p.value)].filter((x): x is string => Boolean(x?.trim()))),
     );
     const birthdayObj = parseIsoBirthday(c.birthday);
+    const bundle = await this.buildV14CustomerNoteBundle(c);
     const existingNote = targetPerson?.biographies?.[0]?.value ?? '';
     const merged = mergeV14ContactNote(existingNote, bundle.baseInfo, bundle.timeline);
 
@@ -832,6 +855,16 @@ export class GoogleSyncService {
     if (!this.calendarWriteEnabled) {
       throw new GoogleWriteLockedError('Calendar');
     }
+    if (this.writePilot) {
+      const pilot = this.writePilot.calendar;
+      const requestedId = typeof input.requestId === 'string' ? input.requestId.toLowerCase() : undefined;
+      const matchesEvent = pilot && ('eventId' in pilot
+        ? input.eventId === pilot.eventId && input.requestId === undefined
+        : requestedId === pilot.requestId && input.eventId === undefined);
+      if (actor.actorId !== this.writePilot.actorId || input.customerId !== pilot?.customerId || !matchesEvent) {
+        throw new GoogleWritePilotDeniedError();
+      }
+    }
     return this.writeGuard.run('calendar', isConfirmedRejection, (write) =>
       this.writeCalendarEvent(input, actor, write));
   }
@@ -845,6 +878,9 @@ export class GoogleSyncService {
     const createId = input.requestId?.toLowerCase().replaceAll('-', '');
     const isBirthday = input.mode === 'birthday';
     const cal = await this.resolveCalendarByName(isBirthday ? this.birthdayCalendarName : this.workCalendarName);
+    if (this.writePilot?.calendar && cal.id !== this.writePilot.calendar.calendarId) {
+      throw new GoogleWritePilotDeniedError();
+    }
 
     let title: string;
     let bodyPayload: Record<string, unknown>;
@@ -1098,6 +1134,10 @@ export class GoogleSyncService {
     if (!this.tasksWriteEnabled) {
       throw new GoogleWriteLockedError('Tasks');
     }
+    if (this.writePilot &&
+        (actor.actorId !== this.writePilot.actorId || !followupId || this.writePilot.tasks?.followupId !== followupId)) {
+      throw new GoogleWritePilotDeniedError();
+    }
     return this.writeGuard.run('tasks', isConfirmedRejection, (write) => this.writeGoogleTasks(actor, write, followupId));
   }
 
@@ -1111,6 +1151,13 @@ export class GoogleSyncService {
     if (followupId && followups.length === 0) throw new NotFoundError('未找到指定的 CRM 待办');
 
     const listByTitle = new Map(taskLists.map((l) => [l.title, l]));
+    const pilot = this.writePilot?.tasks;
+    if (pilot) {
+      const followup = followups[0]!;
+      const category = routeReminderCategory(followup.title, undefined, true);
+      const targets = taskLists.filter((list) => list.title === this.taskListNames[category]);
+      if (targets.length !== 1 || targets[0]?.id !== pilot.listId) throw new GoogleWritePilotDeniedError();
+    }
     const workList = listByTitle.get(this.taskListNames.work);
     if (!workList) {
       throw new ValidationError(
@@ -1210,8 +1257,8 @@ export class GoogleSyncService {
 
       // Existing linked task: pull completion or honor user deletion!
       if (existingLink) {
-        if (typeof existingLink.last_synced_payload?.list_id === 'string' &&
-            existingLink.last_synced_payload.list_id !== targetList.id) {
+        const linkedListId = existingLink.last_synced_payload?.list_id;
+        if ((pilot || typeof linkedListId === 'string') && linkedListId !== targetList.id) {
           errors.push(`Google Tasks 列表已变更，请先核对原任务位置 (${fu.id})`);
           continue;
         }

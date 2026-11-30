@@ -16,6 +16,7 @@ import {
   GoogleWriteLockedError,
   GoogleWriteUnknownError,
 } from '../services/google-sync.js';
+import { GoogleWritePilotDeniedError } from '../services/google-write-pilot.js';
 import { IcloudWriteLockedError, type IcloudSyncService } from '../services/icloud-sync.js';
 import type { KjgxWritebackService } from '../services/kjgx-worker-api.js';
 import type { RemindersSyncService } from '../services/reminders-sync.js';
@@ -58,7 +59,7 @@ export function resolveActorFromRequest(
 }
 
 function handleRouteError(err: unknown, reply: FastifyReply) {
-  if (err instanceof IcloudWriteLockedError || err instanceof GoogleWriteLockedError) {
+  if (err instanceof IcloudWriteLockedError || err instanceof GoogleWriteLockedError || err instanceof GoogleWritePilotDeniedError) {
     return reply.code(403).send({ error: err.code, message: err.message });
   }
   if (err instanceof WriteGuardHaltedError || err instanceof GoogleWriteUnknownError) {

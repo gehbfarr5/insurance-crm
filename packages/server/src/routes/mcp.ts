@@ -14,6 +14,7 @@ import {
   GoogleWriteLockedError,
   GoogleWriteUnknownError,
 } from '../services/google-sync.js';
+import { GoogleWritePilotDeniedError } from '../services/google-write-pilot.js';
 import { IcloudWriteLockedError, type IcloudSyncService } from '../services/icloud-sync.js';
 import type { KjgxWritebackService } from '../services/kjgx-worker-api.js';
 import type { RemindersSyncService } from '../services/reminders-sync.js';
@@ -655,8 +656,8 @@ export function registerMcpRoute(
         const code =
           err instanceof IcloudWriteLockedError
             ? 'ICLOUD_WRITE_LOCKED'
-            : err instanceof GoogleWriteLockedError
-              ? 'GOOGLE_WRITE_LOCKED'
+            : err instanceof GoogleWriteLockedError || err instanceof GoogleWritePilotDeniedError
+              ? err.code
               : err instanceof WriteGuardHaltedError
                 ? 'WRITE_GUARD_UNKNOWN_HALTED'
                 : err instanceof GoogleWriteUnknownError

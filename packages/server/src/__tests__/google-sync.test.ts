@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
+import { DEMO_IDS } from '../services/seed-demo.js';
 
 interface MockGoogleState {
   groups: Array<{ resourceName: string; name: string }>;
@@ -238,6 +239,89 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     expect(data.live_check.work_calendar.id).toBe('cal-work-id');
     expect(data.live_check.birthday_calendar.id).toBe('cal-bday-id');
     expect(data.live_check.task_lists.every((x: { found: boolean }) => x.found)).toBe(true);
+  });
+
+  it('requires an explicit pilot scope for writes enabled by the server environment', async () => {
+    vi.stubEnv('GOOGLE_TASKS_WRITE_ENABLED', 'true');
+    vi.stubEnv('GOOGLE_WRITE_PILOT_JSON', '');
+    try {
+      await expect(buildApp({ storage: 'memory' })).rejects.toThrow('GOOGLE_WRITE_PILOT_JSON');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('enforces the same actor, CRM record, and Google destination through MCP and REST', async () => {
+    const followupId = '66666666-6666-4666-8666-666666666002';
+    const requestId = '6cfe5c17-a513-4615-9769-073b7b4503a6';
+    const resourceName = 'people/test-approved';
+    const pilotState: MockGoogleState = {
+      ...state,
+      contacts: new Map([[resourceName, {
+        resourceName, names: [{ displayName: '林致远' }], phoneNumbers: [{ value: '13800001001' }],
+        metadata: { sources: [{ type: 'CONTACT', id: 'test-approved', etag: 'source-original' }] },
+      }]]),
+      calendars: [...state.calendars], taskLists: [...state.taskLists], events: new Map(), tasks: new Map(),
+    };
+    const transport = vi.fn(createMockGoogleFetch(pilotState));
+    const scoped = await buildApp({
+      storage: 'memory', authMode: 'bearer', agentKeys: { human_review: 'pilot-key', muse: 'another-key' },
+      googleSync: {
+        clientId: 'mock-client', clientSecret: 'mock-secret', refreshToken: 'mock-refresh', enabled: true,
+        tasksWriteEnabled: true, calendarWriteEnabled: true, contactsWriteEnabled: true, fetchImpl: transport,
+        writePilot: {
+          actorId: 'human_review',
+          tasks: { followupId, listId: 'tl-work' },
+          calendar: { customerId: DEMO_IDS.cust1, requestId, calendarId: 'cal-work-id' },
+          contacts: { customerId: DEMO_IDS.cust1, groupResourceName: 'contactGroups/client-grp-1', contactResourceName: resourceName },
+        },
+      },
+    });
+    const request = (url: string, payload: Record<string, unknown>, key = 'pilot-key') => scoped.app.inject({
+      method: 'POST', url, payload, headers: { authorization: `Bearer ${key}`, 'x-crm-actor': 'human_review' },
+    });
+    const mcp = (name: string, args: Record<string, unknown>, key?: string) => request('/crm-mcp', {
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    }, key);
+    const denied = { error: 'GOOGLE_WRITE_PILOT_DENIED' };
+    const taskUrl = '/api/v1/google/tasks/sync';
+    try {
+      expect((await request(taskUrl, {})).json()).toMatchObject(denied);
+      const deniedTask = await mcp('crm_google_tasks_sync', { followup_id: followupId }, 'another-key');
+      expect(deniedTask.json().result.isError).toBe(true);
+      expect(JSON.parse(deniedTask.json().result.content[0].text)).toMatchObject(denied);
+      expect((await request('/api/v1/google/contacts/sync', { customer_id: DEMO_IDS.cust2 })).statusCode).toBe(403);
+      expect((await request('/api/v1/google/calendar/events', {
+        mode: 'platform_event', customerId: DEMO_IDS.cust1, eventId: 'unapproved-event',
+      })).statusCode).toBe(403);
+      expect(transport).not.toHaveBeenCalled();
+
+      pilotState.taskLists = pilotState.taskLists.map((list) => list.id === 'tl-work' ? { ...list, id: 'wrong-list' } : list);
+      expect((await request(taskUrl, { followup_id: followupId })).statusCode).toBe(403);
+      expect(pilotState.tasks.size).toBe(0);
+      pilotState.taskLists = [...state.taskLists];
+      expect((await request(taskUrl, { followup_id: followupId })).json()).toMatchObject({ pushed: 1, errors: [] });
+      expect([...pilotState.tasks.values()][0]?._listId).toBe('tl-work');
+
+      const calendarPayload = {
+        mode: 'platform_event', requestId, customerId: DEMO_IDS.cust1, activityName: '合成权限验证',
+        startIso: '2026-11-28T14:00:00+08:00', endIso: '2026-11-28T15:00:00+08:00',
+      };
+      pilotState.calendars = pilotState.calendars.map((cal) => cal.id === 'cal-work-id' ? { ...cal, id: 'wrong-calendar' } : cal);
+      expect((await request('/api/v1/google/calendar/events', calendarPayload)).statusCode).toBe(403);
+      expect(pilotState.events.size).toBe(0);
+      pilotState.calendars = [...state.calendars];
+      expect((await request('/api/v1/google/calendar/events', calendarPayload)).json()).toMatchObject({
+        calendar_id: 'cal-work-id', readback_verified: true,
+      });
+
+      const contact = await mcp('crm_google_contacts_sync', { customer_id: DEMO_IDS.cust1 });
+      expect(contact.json().result.structuredContent).toMatchObject({ action: 'updated', resource_name: resourceName });
+      expect(pilotState.contacts.size).toBe(1);
+      expect(transport.mock.calls.some(([url]) => String(url).includes('/me/connections'))).toBe(false);
+    } finally {
+      await scoped.close();
+    }
   });
 
   it('syncs a customer to Google Contacts with v1.4 note (with id_no, no policies) and 3-field readback', async () => {

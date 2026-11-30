@@ -162,6 +162,18 @@
 - 新建日历事件时，可在 MCP 提供 UUID 格式的 `request_id`。重试沿用同一编号和内容，已存在的同一事件直接读回；同一编号对应不同内容时返回冲突。
 - 回退到没有持久停写记录的版本时，先关闭三个 Google 写入开关，保留 PostgreSQL 中的尝试和审计记录。
 
+#### 生产首批写入范围
+
+使用运行环境打开 Google 写入开关时，必须在服务器私有环境中提供 `GOOGLE_WRITE_PILOT_JSON`，并配置对应通道。REST 和 MCP 在同一服务层核对已认证的 `actorId` 与审批范围，超出范围返回 `GOOGLE_WRITE_PILOT_DENIED`。
+
+| 通道 | 首批配置 | 实际写入范围 |
+| --- | --- | --- |
+| Tasks | `tasks.followupId`、`tasks.listId` | 指定 CRM 待办和路由解析出的原生 Google 列表。省略 `followup_id` 会被拒绝。 |
+| Calendar | `calendar.customerId`、`calendar.calendarId`，加 `requestId` 或 `eventId` | 指定客户、原生日历和一个事件。已有事件更新仍要求 ETag。 |
+| Contacts | `contacts.customerId`、`contacts.groupResourceName`、`contacts.contactResourceName` | 指定客户和已存在的 Google 联系人，且标签和关联必须匹配。首批仅允许更新该联系人。 |
+
+先启用 Tasks 的单条试点，核对 CRM 关联、Google 读回和重复执行，再依次试点日历及联系人。使用独立的执行身份，仅通过私有部署配置调整目标。回退时先关闭相应写入开关。切换生产镜像时显式加载生产 Compose 环境文件，并在重建容器前核对数据库连接参数。
+
 #### 2026-11-30 联系人与 Tasks 试点验收
 
 使用独立 Google OAuth 客户端、专用合成联系人标签、四个合成 Tasks 列表和本机 PostgreSQL 16.16。
@@ -171,4 +183,4 @@
 | 联系人 | PASS | 新建和更新同一联系人，读回姓名、号码、生日、备注和标签。People 拒绝过期的来源 ETag，更新保留远端备注。模拟写入成功后读回中断，本机应用重启后仍停写。经两次独立读回对账后，按精确号码匹配原联系人并补建 CRM 关联。 |
 | Tasks | PASS | 四个列表路由、创建和改期、清除日期、重复同步无新增、完成回传、删除后不重建。Google 对过期 `If-Match` 返回 HTTP 412，后续同步保留远端修改。模拟创建成功后读回中断，经重启和两次独立读回对账后，补建 CRM 关联且远端仍只有一条。 |
 
-本机 `pnpm build` 及 56 项测试通过。原始脱敏回执保存在本机私有试点记录中。试点代码保留在候选分支，首尔生产的三个 Google 写入开关保持关闭。
+试点当时本机 `pnpm build` 及 56 项测试通过。原始脱敏回执保存在本机私有试点记录中。同日 `ef8feb7` 完成首尔只读部署，验收时三个 Google 写入开关均关闭。
