@@ -4,7 +4,11 @@ import {
   type CallIntakePreviewInput,
   type CallStats,
   type Campaign,
+  type CampaignAttendance,
+  type CampaignAttendanceInput,
+  type CampaignListItem,
   type CampaignMember,
+  type CreateCampaignInput,
   type CreateCustomerInput,
   type CreateInteractionInput,
   type Customer,
@@ -17,6 +21,7 @@ import {
   type Policy,
   type ResolveConflictInput,
   type SyncConflict,
+  type UpdateCampaignInput,
   type UpdateCustomerInput,
   type UpsertFollowupInput,
   aggregateCallStats,
@@ -138,14 +143,19 @@ export interface CrmStore {
   listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]>;
   upsertFollowup(input: UpsertFollowupInput, actor: ActorContext): Promise<Followup>;
 
-  listCampaigns(): Promise<Array<Campaign & { members: Array<CampaignMember & { customer_name: string }> }>>;
+  listCampaigns(): Promise<CampaignListItem[]>;
+  createCampaign(input: CreateCampaignInput, actor: ActorContext): Promise<Campaign>;
+  updateCampaign(campaignId: string, input: UpdateCampaignInput, actor: ActorContext): Promise<Campaign>;
   filterCandidates(params: FilterCandidatesParams): Promise<Array<{ customer: Customer; member?: CampaignMember }>>;
   updateCampaignMember(
     campaignId: string,
     customerId: string,
-    patch: { stage?: CampaignMember['stage']; invite_result?: string | null; round2_notes?: string | null },
+    patch: CampaignMemberPatch,
     actor: ActorContext,
   ): Promise<CampaignMember>;
+  recordCampaignAttendance(
+    campaignId: string, customerId: string, input: CampaignAttendanceInput, actor: ActorContext,
+  ): Promise<CampaignAttendance>;
 
   listExternalLinks(customerId?: string): Promise<ExternalLink[]>;
   upsertExternalLink(
@@ -315,6 +325,122 @@ function sourceCallAudit(interaction: Interaction, actor: ActorContext): Omit<Au
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+type CampaignFields = Pick<Campaign, 'name' | 'source_name' | 'event_date' | 'status' | 'notes'>;
+type CampaignMemberPatch = Partial<Pick<CampaignMember, 'stage' | 'invite_result' | 'round2_notes'>> & {
+  expected_updated_at?: string | null;
+};
+
+function campaignFields(input: CreateCampaignInput | UpdateCampaignInput, current?: Campaign): CampaignFields {
+  return {
+    name: input.name ?? current!.name,
+    source_name: input.source_name === undefined ? current?.source_name ?? null : input.source_name,
+    event_date: input.event_date === undefined ? current?.event_date ?? null
+      : input.event_date === null ? null : new Date(input.event_date).toISOString(),
+    status: input.status ?? current?.status ?? 'active',
+    notes: input.notes === undefined ? current?.notes ?? null : input.notes,
+  };
+}
+
+function sameCampaignFields(current: Record<string, unknown> | Campaign, fields: CampaignFields) {
+  return current.name === fields.name && current.source_name === fields.source_name &&
+    current.event_date === fields.event_date && current.status === fields.status && current.notes === fields.notes;
+}
+
+function replayCampaignCreation(current: Campaign, fields: CampaignFields, initial?: Record<string, unknown> | null) {
+  if (!initial || !sameCampaignFields(initial, fields)) {
+    throw new ConflictError('同一创建请求已用于不同活动内容', current);
+  }
+  return current;
+}
+
+function nextWriteTime(previous?: string) {
+  return new Date(Math.max(Date.now(), previous ? Date.parse(previous) + 1 : 0)).toISOString();
+}
+
+function campaignAudit(current: Campaign, actor: ActorContext, previous?: Campaign) {
+  return {
+    actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'campaign', entity_id: current.id,
+    action: previous ? '更新平台会' : '创建平台会',
+    before_state: previous ? { ...previous } : null,
+    after_state: { ...current }, metadata: {},
+  };
+}
+
+function campaignMemberChanges(member: CampaignMember, patch: CampaignMemberPatch) {
+  return {
+    stage: patch.stage ?? member.stage,
+    invite_result: patch.invite_result === undefined ? member.invite_result : patch.invite_result,
+    round2_notes: patch.round2_notes === undefined ? member.round2_notes : patch.round2_notes,
+  };
+}
+
+function shouldWriteCampaignMember(previous: CampaignMember | undefined, patch: CampaignMemberPatch) {
+  if (previous) {
+    const changes = campaignMemberChanges(previous, patch);
+    if (changes.stage === previous.stage && changes.invite_result === previous.invite_result &&
+        changes.round2_notes === previous.round2_notes) return false;
+  }
+  const expected = patch.expected_updated_at;
+  if (expected !== undefined && (expected === null ? null : new Date(expected).toISOString()) !== (previous?.updated_at ?? null)) {
+    throw new ConflictError('平台会成员已经变化，请重新读取后再保存', previous ?? null);
+  }
+  return true;
+}
+
+function campaignMemberAudit(member: CampaignMember, actor: ActorContext, previous?: CampaignMember) {
+  return {
+    actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'campaign_member', entity_id: member.id,
+    action: previous ? '更新平台会成员' : '添加平台会成员',
+    before_state: previous ? campaignMemberChanges(previous, {}) : null,
+    after_state: campaignMemberChanges(member, {}),
+    metadata: { campaign_id: member.campaign_id, customer_id: member.customer_id },
+  };
+}
+
+function readAttendance(interaction: Interaction): CampaignAttendance | undefined {
+  const { id, channel, outcome, occurred_at } = interaction;
+  if (channel !== 'platform_event' || (outcome !== 'attended' && outcome !== 'not_attended')) return undefined;
+  return { id, outcome, occurred_at };
+}
+
+function latestAttendanceMap(orderedInteractions: Interaction[]) {
+  const map = new Map<string, CampaignAttendance>();
+  for (const row of orderedInteractions) {
+    if (!row.campaign_id) continue;
+    const key = `${row.campaign_id}/${row.customer_id}`;
+    const attendance = readAttendance(row);
+    if (attendance && !map.has(key)) map.set(key, attendance);
+  }
+  return map;
+}
+
+function prepareAttendance(
+  member: CampaignMember, input: CampaignAttendanceInput, actor: ActorContext, previous?: Interaction,
+) {
+  if (previous?.outcome === input.outcome) return { kind: 'replay', attendance: readAttendance(previous)! } as const;
+  if ((previous?.id ?? null) !== input.previous_attendance_id) {
+    throw new ConflictError('到场记录已经变化，请重新读取后再登记', previous ? readAttendance(previous) : null);
+  }
+  const timestamp = nextWriteTime(previous?.created_at);
+  const alreadyAdvanced = ['round2_qualified', 'nurture', 'closed'].includes(member.stage);
+  const stage = input.outcome === 'attended' && !alreadyAdvanced ? 'attended' : member.stage;
+  const interaction: Interaction = {
+    id: crypto.randomUUID(), customer_id: member.customer_id, campaign_id: member.campaign_id,
+    channel: 'platform_event', occurred_at: input.occurred_at ? new Date(input.occurred_at).toISOString() : timestamp,
+    outcome: input.outcome, summary: input.outcome === 'attended' ? '平台会到场' : '平台会未到场',
+    attitude_note: null, need_signals: [], enqueue_kjgx_visit: false,
+    recorded_by_actor: actor.actorId, created_at: timestamp,
+  };
+  const audit = {
+    actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'campaign_member', entity_id: member.id,
+    action: '登记平台会到场结果',
+    before_state: { stage: member.stage, attendance: previous?.outcome ?? null },
+    after_state: { stage, attendance: interaction.outcome },
+    metadata: { campaign_id: member.campaign_id, customer_id: member.customer_id, interaction_id: interaction.id },
+  };
+  return { kind: 'write', interaction, audit, stage } as const;
 }
 
 function computeDiff(beforeObj: Record<string, unknown>, afterObj: Record<string, unknown>, labels: Record<string, string>): KjgxFieldDiffItem[] {
@@ -860,6 +986,7 @@ export class InMemoryDemoStore implements CrmStore {
   }
 
   async listCampaigns() {
+    const attendance = latestAttendanceMap(this.interactions);
     return this.campaigns.map((camp) => ({
       ...camp,
       members: this.campaignMembers
@@ -867,8 +994,39 @@ export class InMemoryDemoStore implements CrmStore {
         .map((m) => ({
           ...m,
           customer_name: this.customers.find((c) => c.id === m.customer_id)?.name ?? '-',
+          attendance: attendance.get(`${camp.id}/${m.customer_id}`),
         })),
     }));
+  }
+
+  async createCampaign(input: CreateCampaignInput, actor: ActorContext): Promise<Campaign> {
+    const fields = campaignFields(input);
+    const previous = this.campaigns.find((campaign) => campaign.id === input.request_id);
+    if (previous) {
+      const initial = this.auditLogs.find((entry) => entry.entity_type === 'campaign' &&
+        entry.entity_id === previous.id && entry.action === '创建平台会');
+      return replayCampaignCreation(previous, fields, initial?.after_state);
+    }
+    const timestamp = nowIso();
+    const campaign = { ...fields, id: input.request_id, created_at: timestamp, updated_at: timestamp };
+    this.campaigns.push(campaign);
+    await this.appendAudit(campaignAudit(campaign, actor));
+    return campaign;
+  }
+
+  async updateCampaign(campaignId: string, input: UpdateCampaignInput, actor: ActorContext): Promise<Campaign> {
+    const index = this.campaigns.findIndex((campaign) => campaign.id === campaignId);
+    const previous = this.campaigns[index];
+    if (!previous) throw new NotFoundError('未找到指定平台会');
+    const fields = campaignFields(input, previous);
+    if (sameCampaignFields(previous, fields)) return previous;
+    if (new Date(input.expected_updated_at).toISOString() !== previous.updated_at) {
+      throw new ConflictError('平台会已被更新，请重新读取后再保存', previous);
+    }
+    const campaign = { ...previous, ...fields, updated_at: nextWriteTime(previous.updated_at) };
+    this.campaigns[index] = campaign;
+    await this.appendAudit(campaignAudit(campaign, actor, previous));
+    return campaign;
   }
 
   async filterCandidates(params: FilterCandidatesParams) {
@@ -896,14 +1054,20 @@ export class InMemoryDemoStore implements CrmStore {
   async updateCampaignMember(
     campaignId: string,
     customerId: string,
-    patch: { stage?: CampaignMember['stage']; invite_result?: string | null; round2_notes?: string | null },
+    patch: CampaignMemberPatch,
     actor: ActorContext,
   ): Promise<CampaignMember> {
+    if (!this.campaigns.some((campaign) => campaign.id === campaignId)) throw new NotFoundError('未找到指定平台会');
+    if (!this.customers.some((customer) => customer.id === customerId && !customer.deleted_at)) {
+      throw new NotFoundError('未找到有效的客户档案');
+    }
     const ts = nowIso();
     const idx = this.campaignMembers.findIndex(
       (m) => m.campaign_id === campaignId && m.customer_id === customerId,
     );
-    if (idx === -1) {
+    const existing = this.campaignMembers[idx];
+    if (!shouldWriteCampaignMember(existing, patch)) return existing!;
+    if (!existing) {
       const created: CampaignMember = {
         id: crypto.randomUUID(),
         campaign_id: campaignId,
@@ -917,28 +1081,35 @@ export class InMemoryDemoStore implements CrmStore {
         updated_at: ts,
       };
       this.campaignMembers.push(created);
+      await this.appendAudit(campaignMemberAudit(created, actor));
       return created;
     }
-    const existing = this.campaignMembers[idx]!;
     const updated: CampaignMember = {
       ...existing,
-      stage: patch.stage ?? existing.stage,
-      invite_result: patch.invite_result !== undefined ? patch.invite_result : existing.invite_result,
-      round2_notes: patch.round2_notes !== undefined ? patch.round2_notes : existing.round2_notes,
-      updated_at: ts,
+      ...campaignMemberChanges(existing, patch),
+      updated_at: nextWriteTime(existing.updated_at),
     };
     this.campaignMembers[idx] = updated;
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'campaign_member',
-      entity_id: updated.id,
-      action: `更新活动漏斗阶段为 ${updated.stage}`,
-      before_state: { stage: existing.stage },
-      after_state: { stage: updated.stage },
-      metadata: { campaign_id: campaignId, customer_id: customerId },
-    });
+    await this.appendAudit(campaignMemberAudit(updated, actor, existing));
     return updated;
+  }
+
+  async recordCampaignAttendance(
+    campaignId: string, customerId: string, input: CampaignAttendanceInput, actor: ActorContext,
+  ): Promise<CampaignAttendance> {
+    const index = this.campaignMembers.findIndex((row) => row.campaign_id === campaignId && row.customer_id === customerId);
+    const member = this.campaignMembers[index];
+    if (!member || !this.customers.some((customer) => customer.id === customerId && !customer.deleted_at)) {
+      throw new NotFoundError('请先将有效客户加入该平台会名单');
+    }
+    const previous = this.interactions.find((row) => row.campaign_id === campaignId &&
+      row.customer_id === customerId && readAttendance(row));
+    const planned = prepareAttendance(member, input, actor, previous);
+    if (planned.kind === 'replay') return planned.attendance;
+    this.interactions.unshift(planned.interaction);
+    this.campaignMembers[index] = { ...member, stage: planned.stage, updated_at: nextWriteTime(member.updated_at) };
+    await this.appendAudit(planned.audit);
+    return readAttendance(planned.interaction)!;
   }
 
   async listExternalLinks(customerId?: string): Promise<ExternalLink[]> {
@@ -1487,6 +1658,20 @@ function mapInteractionRow(i: typeof interactions.$inferSelect): Interaction {
     enqueue_kjgx_visit: i.enqueue_kjgx_visit,
     recorded_by_actor: i.recorded_by_actor,
     created_at: i.created_at.toISOString(),
+  };
+}
+
+function mapCampaignRow(row: typeof campaigns.$inferSelect): Campaign {
+  return {
+    ...row, event_date: row.event_date?.toISOString() ?? null, status: row.status as Campaign['status'],
+    created_at: row.created_at.toISOString(), updated_at: row.updated_at.toISOString(),
+  };
+}
+
+function mapCampaignMemberRow(row: typeof campaignMembers.$inferSelect): CampaignMember {
+  return {
+    ...row, stage: row.stage as CampaignMember['stage'], last_call_at: row.last_call_at?.toISOString() ?? null,
+    created_at: row.created_at.toISOString(), updated_at: row.updated_at.toISOString(),
   };
 }
 
@@ -2071,37 +2256,64 @@ export class PostgresStore implements CrmStore {
     return mapFollowupRow(created!);
   }
 
-  async listCampaigns() {
-    const camps = await this.db.select().from(campaigns);
-    const members = await this.db.select().from(campaignMembers);
-    const custRows = await this.db.select({ id: customers.id, name: customers.name }).from(customers);
-    const nameMap = new Map(custRows.map((c) => [c.id, c.name]));
-
-    return camps.map((c) => ({
-      id: c.id,
-      name: c.name,
-      source_name: c.source_name,
-      event_date: c.event_date?.toISOString() ?? null,
-      status: c.status as Campaign['status'],
-      notes: c.notes,
-      created_at: c.created_at.toISOString(),
-      updated_at: c.updated_at.toISOString(),
-      members: members
-        .filter((m) => m.campaign_id === c.id)
-        .map((m) => ({
-          id: m.id,
-          campaign_id: m.campaign_id,
-          customer_id: m.customer_id,
-          stage: m.stage as CampaignMember['stage'],
-          call_attempts: m.call_attempts,
-          last_call_at: m.last_call_at?.toISOString() ?? null,
-          invite_result: m.invite_result,
-          round2_notes: m.round2_notes,
-          created_at: m.created_at.toISOString(),
-          updated_at: m.updated_at.toISOString(),
-          customer_name: nameMap.get(m.customer_id) ?? '-',
+  async listCampaigns(): Promise<CampaignListItem[]> {
+    return this.db.transaction(async (tx) => {
+      const campaignRows = await tx.select().from(campaigns);
+      const memberRows = await tx.select({
+        row: campaignMembers, customer_name: customers.name,
+      }).from(campaignMembers).innerJoin(customers, eq(customers.id, campaignMembers.customer_id));
+      const attendanceRows = await tx.select().from(interactions).where(and(
+        isNotNull(interactions.campaign_id), eq(interactions.channel, 'platform_event'),
+        inArray(interactions.outcome, ['attended', 'not_attended']),
+      )).orderBy(desc(interactions.created_at), desc(interactions.id));
+      const attendance = latestAttendanceMap(attendanceRows.map(mapInteractionRow));
+      return campaignRows.map((campaign) => ({
+        ...mapCampaignRow(campaign),
+        members: memberRows.filter(({ row }) => row.campaign_id === campaign.id).map(({ row, customer_name }) => ({
+          ...mapCampaignMemberRow(row), customer_name, attendance: attendance.get(`${row.campaign_id}/${row.customer_id}`),
         })),
-    }));
+      }));
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+  }
+
+  async createCampaign(input: CreateCampaignInput, actor: ActorContext): Promise<Campaign> {
+    const fields = campaignFields(input);
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx.insert(campaigns).values({
+        ...fields, id: input.request_id, event_date: fields.event_date ? new Date(fields.event_date) : null,
+      }).onConflictDoNothing({ target: campaigns.id }).returning();
+      if (!row) {
+        const [existing] = await tx.select().from(campaigns).where(eq(campaigns.id, input.request_id));
+        if (!existing) throw new ConflictError('平台会创建状态已变化，请重新读取');
+        const [initial] = await tx.select({ fields: auditLogs.after_state }).from(auditLogs).where(and(
+          eq(auditLogs.entity_type, 'campaign'), eq(auditLogs.entity_id, existing.id), eq(auditLogs.action, '创建平台会'),
+        )).limit(1);
+        return replayCampaignCreation(mapCampaignRow(existing), fields, initial?.fields);
+      }
+      const created = mapCampaignRow(row);
+      await tx.insert(auditLogs).values(campaignAudit(created, actor));
+      return created;
+    });
+  }
+
+  async updateCampaign(campaignId: string, input: UpdateCampaignInput, actor: ActorContext): Promise<Campaign> {
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx.select().from(campaigns).where(eq(campaigns.id, campaignId)).for('update');
+      if (!row) throw new NotFoundError('未找到指定平台会');
+      const previous = mapCampaignRow(row);
+      const fields = campaignFields(input, previous);
+      if (sameCampaignFields(previous, fields)) return previous;
+      if (new Date(input.expected_updated_at).toISOString() !== previous.updated_at) {
+        throw new ConflictError('平台会已被更新，请重新读取后再保存', previous);
+      }
+      const [updated] = await tx.update(campaigns).set({
+        ...fields, event_date: fields.event_date ? new Date(fields.event_date) : null,
+        updated_at: new Date(nextWriteTime(previous.updated_at)),
+      }).where(eq(campaigns.id, campaignId)).returning();
+      const campaign = mapCampaignRow(updated!);
+      await tx.insert(auditLogs).values(campaignAudit(campaign, actor, previous));
+      return campaign;
+    });
   }
 
   async filterCandidates(params: FilterCandidatesParams) {
@@ -2141,64 +2353,63 @@ export class PostgresStore implements CrmStore {
   }
 
   async updateCampaignMember(
-    campaignId: string,
-    customerId: string,
-    patch: { stage?: CampaignMember['stage']; invite_result?: string | null; round2_notes?: string | null },
-    actor: ActorContext,
+    campaignId: string, customerId: string, patch: CampaignMemberPatch, actor: ActorContext,
   ): Promise<CampaignMember> {
-    const [existing] = await this.db
-      .select()
-      .from(campaignMembers)
-      .where(and(eq(campaignMembers.campaign_id, campaignId), eq(campaignMembers.customer_id, customerId)));
-
-    const row = existing
-      ? (
-          await this.db
-            .update(campaignMembers)
-            .set({
-              stage: patch.stage ?? existing.stage,
-              invite_result: patch.invite_result !== undefined ? patch.invite_result : existing.invite_result,
-              round2_notes: patch.round2_notes !== undefined ? patch.round2_notes : existing.round2_notes,
-            })
-            .where(eq(campaignMembers.id, existing.id))
-            .returning()
-        )[0]!
-      : (
-          await this.db
-            .insert(campaignMembers)
-            .values({
-              campaign_id: campaignId,
-              customer_id: customerId,
-              stage: patch.stage ?? 'imported',
-              invite_result: patch.invite_result ?? null,
-              round2_notes: patch.round2_notes ?? null,
-            })
-            .returning()
-        )[0]!;
-
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'campaign_member',
-      entity_id: row.id,
-      action: `更新活动漏斗阶段为 ${row.stage}`,
-      before_state: null,
-      after_state: { stage: row.stage },
-      metadata: { campaign_id: campaignId, customer_id: customerId },
+    return this.db.transaction(async (tx) => {
+      const [campaign] = await tx.select({ id: campaigns.id }).from(campaigns)
+        .where(eq(campaigns.id, campaignId)).for('update');
+      if (!campaign) throw new NotFoundError('未找到指定平台会');
+      const [customer] = await tx.select({ id: customers.id }).from(customers)
+        .where(and(eq(customers.id, customerId), isNull(customers.deleted_at)));
+      if (!customer) throw new NotFoundError('未找到有效的客户档案');
+      const [existing] = await tx.select().from(campaignMembers)
+        .where(and(eq(campaignMembers.campaign_id, campaignId), eq(campaignMembers.customer_id, customerId)));
+      const previous = existing ? mapCampaignMemberRow(existing) : undefined;
+      if (!shouldWriteCampaignMember(previous, patch)) return previous!;
+      const [row] = previous
+        ? await tx.update(campaignMembers).set({
+            ...campaignMemberChanges(previous, patch), updated_at: new Date(nextWriteTime(previous.updated_at)),
+          }).where(eq(campaignMembers.id, previous.id)).returning()
+        : await tx.insert(campaignMembers).values({
+            campaign_id: campaignId, customer_id: customerId, stage: patch.stage ?? 'imported',
+            invite_result: patch.invite_result, round2_notes: patch.round2_notes,
+          }).returning();
+      const member = mapCampaignMemberRow(row!);
+      await tx.insert(auditLogs).values(campaignMemberAudit(member, actor, previous));
+      return member;
     });
+  }
 
-    return {
-      id: row.id,
-      campaign_id: row.campaign_id,
-      customer_id: row.customer_id,
-      stage: row.stage as CampaignMember['stage'],
-      call_attempts: row.call_attempts,
-      last_call_at: row.last_call_at?.toISOString() ?? null,
-      invite_result: row.invite_result,
-      round2_notes: row.round2_notes,
-      created_at: row.created_at.toISOString(),
-      updated_at: row.updated_at.toISOString(),
-    };
+  async recordCampaignAttendance(
+    campaignId: string, customerId: string, input: CampaignAttendanceInput, actor: ActorContext,
+  ): Promise<CampaignAttendance> {
+    return this.db.transaction(async (tx) => {
+      const [campaign] = await tx.select({ id: campaigns.id }).from(campaigns)
+        .where(eq(campaigns.id, campaignId)).for('update');
+      if (!campaign) throw new NotFoundError('未找到指定平台会');
+      const [memberRow] = await tx.select({ row: campaignMembers }).from(campaignMembers)
+        .innerJoin(customers, eq(customers.id, campaignMembers.customer_id)).where(and(
+          eq(campaignMembers.campaign_id, campaignId), eq(campaignMembers.customer_id, customerId),
+          isNull(customers.deleted_at),
+        ));
+      if (!memberRow) throw new NotFoundError('请先将有效客户加入该平台会名单');
+      const [previous] = await tx.select().from(interactions).where(and(
+        eq(interactions.campaign_id, campaignId), eq(interactions.customer_id, customerId),
+        eq(interactions.channel, 'platform_event'), inArray(interactions.outcome, ['attended', 'not_attended']),
+      )).orderBy(desc(interactions.created_at), desc(interactions.id)).limit(1);
+      const member = mapCampaignMemberRow(memberRow.row);
+      const planned = prepareAttendance(member, input, actor, previous ? mapInteractionRow(previous) : undefined);
+      if (planned.kind === 'replay') return planned.attendance;
+      const { interaction } = planned;
+      await tx.insert(interactions).values({
+        ...interaction, occurred_at: new Date(interaction.occurred_at), created_at: new Date(interaction.created_at),
+      });
+      await tx.update(campaignMembers).set({
+        stage: planned.stage, updated_at: new Date(nextWriteTime(member.updated_at)),
+      }).where(eq(campaignMembers.id, member.id));
+      await tx.insert(auditLogs).values(planned.audit);
+      return readAttendance(interaction)!;
+    });
   }
 
   async listExternalLinks(customerId?: string): Promise<ExternalLink[]> {

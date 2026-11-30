@@ -12,6 +12,7 @@ import {
   setBearerToken,
 } from './api.js';
 import { BottomToastHost } from './components/BottomToastHost.js';
+import { CampaignsPage } from './components/CampaignsPage.js';
 import { DeskPage } from './components/DeskPage.js';
 import { KjgxCapsule, KjgxPanel } from './components/KjgxPanel.js';
 import { SyncPage } from './components/SyncPage.js';
@@ -20,12 +21,13 @@ import { useScheme } from './lib/theme.js';
 import { pushToast } from './lib/toast-bus.js';
 import { btnPrimary, inputCls } from './lib/ui.js';
 
-type Page = 'desk' | 'sync';
+type Page = 'desk' | 'campaigns' | 'sync';
 
 export function App() {
   const { scheme, toggle } = useScheme();
   const [auth, setAuth] = useState<'checking' | 'ok' | 'required'>('checking');
   const [page, setPage] = useState<Page>('desk');
+  const [campaignsMounted, setCampaignsMounted] = useState(false);
   const [syncMounted, setSyncMounted] = useState(false);
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
@@ -60,6 +62,7 @@ export function App() {
 
   const goto = (p: Page) => {
     setPage(p);
+    if (p === 'campaigns') setCampaignsMounted(true);
     if (p === 'sync') setSyncMounted(true);
   };
 
@@ -115,15 +118,15 @@ export function App() {
   const pendingCount = (stats?.pending_kjgx_jobs ?? 0) + (stats?.open_conflicts ?? 0);
   const NAV: ReadonlyArray<{ id: Page; label: string }> = [
     { id: 'desk', label: '筛客外呼' },
+    { id: 'campaigns', label: '平台会' },
     { id: 'sync', label: '同步与回写' },
   ];
 
   return (
     <MotionConfig reducedMotion="user">
-      <header className="sticky top-0 z-40 flex h-12 items-center justify-between gap-2 border-b border-[var(--card-border)] bg-[color-mix(in_srgb,var(--surface-elevated)_92%,transparent)] px-3.5 backdrop-blur md:gap-4 md:px-6">
-        <div className="flex h-full min-w-0 items-center gap-3 md:gap-8">
-          <span className="shrink-0 whitespace-nowrap text-[16px] font-semibold tracking-tight">保顾 CRM</span>
-          <nav aria-label="主导航" className="flex h-full items-center gap-0.5 md:gap-1">
+      <header className="sticky top-0 z-40 grid grid-cols-[1fr_auto] items-center gap-x-2 border-b border-[var(--card-border)] bg-[color-mix(in_srgb,var(--surface-elevated)_92%,transparent)] px-3.5 backdrop-blur min-[480px]:h-12 min-[480px]:grid-cols-[auto_1fr_auto] min-[480px]:gap-x-3 md:gap-x-8 md:px-6">
+          <span className="flex h-11 items-center whitespace-nowrap text-[16px] font-semibold tracking-tight">保顾 CRM</span>
+          <nav aria-label="主导航" className="col-span-2 row-start-2 flex h-10 items-center gap-0.5 min-[480px]:col-span-1 min-[480px]:row-start-1 min-[480px]:h-full md:gap-1">
             {NAV.map((n) => (
               <button
                 key={n.id}
@@ -152,8 +155,7 @@ export function App() {
               </button>
             ))}
           </nav>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5 md:gap-2">
+        <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-1.5 min-[480px]:col-start-3 md:gap-2">
           <KjgxCapsule state={kjgx.state} status={kjgx.status} onClick={() => setKjgxOpen(true)} />
           <button
             type="button"
@@ -184,6 +186,11 @@ export function App() {
         <div hidden={page !== 'desk'}>
           {auth === 'ok' && <DeskPage syncStatus={syncStatus} onToast={toast} onUnauthorized={onUnauthorized} />}
         </div>
+        {campaignsMounted && (
+          <div hidden={page !== 'campaigns'}>
+            {auth === 'ok' && <CampaignsPage onToast={toast} onUnauthorized={onUnauthorized} />}
+          </div>
+        )}
         {syncMounted && (
           <div hidden={page !== 'sync'}>
             <SyncPage sync={syncStatus} onToast={toast} onChanged={() => void refreshMeta()} />

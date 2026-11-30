@@ -180,6 +180,7 @@ const OUTCOME_LABELS: Record<Interaction['outcome'], string> = {
   rejected: '婉拒',
   invited: '已邀约',
   attended: '已到场',
+  not_attended: '未到场',
   followed_up: '已跟进',
 };
 

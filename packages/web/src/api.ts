@@ -1,7 +1,11 @@
 import type {
   AuditLogEntry,
   Campaign,
+  CampaignAttendance,
+  CampaignAttendanceInput,
+  CampaignListItem,
   CampaignMember,
+  CreateCampaignInput,
   Customer,
   DeskResponse,
   ExternalLink,
@@ -11,6 +15,7 @@ import type {
   KjgxWritebackJob,
   Policy,
   SyncConflict,
+  UpdateCampaignInput,
 } from '@insurance-crm/shared';
 
 const TOKEN_STORAGE_KEY = 'crm_bearer_token';
@@ -19,6 +24,13 @@ export class ApiUnauthorizedError extends Error {
   constructor(message = '需要访问密钥登录') {
     super(message);
     this.name = 'ApiUnauthorizedError';
+  }
+}
+
+export class ApiRequestError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = 'ApiRequestError';
   }
 }
 
@@ -73,10 +85,6 @@ export interface DeskQueryParams {
   offset?: number;
 }
 
-export type CampaignWithMembers = Campaign & {
-  members: Array<CampaignMember & { customer_name: string }>;
-};
-
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getBearerToken();
   const headers: Record<string, string> = {
@@ -92,7 +100,10 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error((body as { message?: string; error?: string }).message ?? `HTTP ${res.status}`);
+    throw new ApiRequestError(
+      (body as { message?: string; error?: string }).message ?? `HTTP ${res.status}`,
+      res.status,
+    );
   }
   return res.json() as Promise<T>;
 }
@@ -302,7 +313,25 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status, expected_version }),
     }),
-  getCampaigns: () => req<CampaignWithMembers[]>('api/v1/campaigns'),
+  getCampaigns: () => req<CampaignListItem[]>('api/v1/campaigns'),
+  createCampaign: (body: CreateCampaignInput) =>
+    req<Campaign>('api/v1/campaigns', { method: 'POST', body: JSON.stringify(body) }),
+  updateCampaign: (id: string, body: UpdateCampaignInput) =>
+    req<Campaign>(`api/v1/campaigns/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  saveCampaignMember: (
+    id: string,
+    body: {
+      customer_id: string;
+      expected_updated_at: string | null;
+      stage?: CampaignMember['stage'];
+      invite_result?: string | null;
+    },
+  ) => req<CampaignMember>(`api/v1/campaigns/${id}/members`, { method: 'POST', body: JSON.stringify(body) }),
+  saveCampaignAttendance: (id: string, customerId: string, body: CampaignAttendanceInput) =>
+    req<CampaignAttendance>(`api/v1/campaigns/${id}/members/${customerId}/attendance`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   getKjgxJobs: () => req<KjgxWritebackJob[]>('api/v1/kjgx/jobs'),
   getKjgxWorkerStatus: () => req<KjgxWorkerStatusResponse>('api/v1/kjgx/worker/status'),
   probeKjgxWorker: () => req<KjgxProbeResponse>('api/v1/kjgx/worker/probe', { method: 'POST', body: '{}' }),

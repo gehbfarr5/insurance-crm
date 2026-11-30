@@ -1,9 +1,13 @@
 import {
   CallIntakePreviewInputSchema,
+  CampaignAttendanceInputSchema,
+  CampaignMemberInputSchema,
+  CreateCampaignInputSchema,
   CreateCustomerInputSchema,
   CreateInteractionInputSchema,
   EnqueueKjgxJobInputSchema,
   ResolveConflictInputSchema,
+  UpdateCampaignInputSchema,
   UpdateCustomerInputSchema,
   UpsertFollowupInputSchema,
   WriteGuardHaltedError,
@@ -284,27 +288,40 @@ export function registerApiRoutes(
 
     v1.get('/campaigns', async () => store.listCampaigns());
 
+    v1.post('/campaigns', async (req, reply) => {
+      try {
+        const input = CreateCampaignInputSchema.parse(req.body);
+        return reply.code(201).send(await store.createCampaign(input, actorOf(req)));
+      } catch (err) {
+        return handleRouteError(err, reply);
+      }
+    });
+
+    v1.patch('/campaigns/:id', async (req, reply) => {
+      try {
+        const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+        const input = UpdateCampaignInputSchema.parse(req.body);
+        return await store.updateCampaign(id, input, actorOf(req));
+      } catch (err) {
+        return handleRouteError(err, reply);
+      }
+    });
+
     v1.post('/campaigns/:id/members', async (req, reply) => {
       try {
-        const { id } = req.params as { id: string };
-        const body = z
-          .object({
-            customer_id: z.string(),
-            stage: z.enum([
-              'imported',
-              'screened_in',
-              'screened_out',
-              'invited',
-              'attended',
-              'round2_qualified',
-              'nurture',
-              'closed',
-            ]).optional(),
-            invite_result: z.string().nullable().optional(),
-            round2_notes: z.string().nullable().optional(),
-          })
-          .parse(req.body);
+        const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+        const body = CampaignMemberInputSchema.parse(req.body);
         return await store.updateCampaignMember(id, body.customer_id, body, actorOf(req));
+      } catch (err) {
+        return handleRouteError(err, reply);
+      }
+    });
+
+    v1.put('/campaigns/:id/members/:customerId/attendance', async (req, reply) => {
+      try {
+        const { id, customerId } = z.object({ id: z.string().uuid(), customerId: z.string().uuid() }).parse(req.params);
+        const input = CampaignAttendanceInputSchema.parse(req.body);
+        return await store.recordCampaignAttendance(id, customerId, input, actorOf(req));
       } catch (err) {
         return handleRouteError(err, reply);
       }

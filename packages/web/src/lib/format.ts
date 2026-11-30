@@ -8,6 +8,7 @@ export const OUTCOME_LABEL: Record<string, string> = {
   rejected: '拒绝',
   invited: '已邀约',
   attended: '已到场',
+  not_attended: '未到场',
   followed_up: '已跟进',
 };
 
@@ -17,6 +18,7 @@ export const OUTCOME_TONE: Record<string, BadgeTone> = {
   rejected: 'error',
   invited: 'success',
   attended: 'success',
+  not_attended: 'neutral',
   followed_up: 'info',
 };
 

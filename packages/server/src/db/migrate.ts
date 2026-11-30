@@ -1,7 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 
-const migrations = ['0001_google_dual_track_links', '0002_google_write_attempts', '0003_call_intake_receipts'];
+const migrations = [
+  '0001_google_dual_track_links',
+  '0002_google_write_attempts',
+  '0003_call_intake_receipts',
+  '0004_campaign_workflow',
+];
 
 export async function migrateCrmDatabase(pool: Pool): Promise<void> {
   const client = await pool.connect();

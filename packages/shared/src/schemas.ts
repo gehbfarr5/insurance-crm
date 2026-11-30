@@ -21,6 +21,7 @@ export const INTERACTION_OUTCOMES = [
   'rejected',
   'invited',
   'attended',
+  'not_attended',
   'followed_up',
 ] as const;
 
@@ -209,7 +210,7 @@ export const CreateInteractionInputSchema = z.object({
   campaign_id: z.string().nullable().optional(),
   channel: z.enum(INTERACTION_CHANNELS),
   occurred_at: z.string().optional(),
-  outcome: z.enum(INTERACTION_OUTCOMES),
+  outcome: z.enum(INTERACTION_OUTCOMES).exclude(['not_attended']),
   summary: z.string().min(1),
   attitude_note: z.string().nullable().optional(),
   need_signals: z.array(z.string()).optional(),
@@ -285,6 +286,50 @@ export const CampaignMemberSchema = z.object({
   updated_at: z.string(),
 });
 export type CampaignMember = z.infer<typeof CampaignMemberSchema>;
+
+const CampaignTransferDate = z.string().datetime({ offset: true });
+const CampaignEditableFields = z.object({
+  name: z.string().trim().min(1).max(200),
+  source_name: z.string().trim().max(200).nullable().optional(),
+  event_date: CampaignTransferDate.nullable().optional(),
+  status: CampaignSchema.shape.status.removeDefault().optional(),
+  notes: z.string().max(20000).nullable().optional(),
+});
+
+export const CreateCampaignInputSchema = CampaignEditableFields.extend({
+  request_id: z.string().uuid(),
+}).strict();
+export type CreateCampaignInput = z.infer<typeof CreateCampaignInputSchema>;
+
+export const UpdateCampaignInputSchema = CampaignEditableFields.partial().extend({
+  expected_updated_at: CampaignTransferDate,
+}).strict();
+export type UpdateCampaignInput = z.infer<typeof UpdateCampaignInputSchema>;
+
+export const CampaignAttendanceInputSchema = z.object({
+  outcome: z.enum(['attended', 'not_attended']),
+  previous_attendance_id: z.string().uuid().nullable(),
+  occurred_at: CampaignTransferDate.optional(),
+}).strict();
+export type CampaignAttendanceInput = z.infer<typeof CampaignAttendanceInputSchema>;
+
+export interface CampaignAttendance {
+  id: string;
+  outcome: CampaignAttendanceInput['outcome'];
+  occurred_at: string;
+}
+
+export interface CampaignListItem extends Campaign {
+  members: Array<CampaignMember & { customer_name: string; attendance?: CampaignAttendance }>;
+}
+
+export const CampaignMemberInputSchema = z.object({
+  customer_id: z.string().uuid(),
+  expected_updated_at: CampaignTransferDate.nullable().optional(),
+  stage: z.enum(CAMPAIGN_STAGES).optional(),
+  invite_result: z.string().nullable().optional(),
+  round2_notes: z.string().nullable().optional(),
+});
 
 export const ExternalLinkSchema = z.object({
   id: z.string(),
