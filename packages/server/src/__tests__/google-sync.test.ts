@@ -104,7 +104,9 @@ function createMockGoogleFetch(state: MockGoogleState): typeof fetch {
       }
       if (method === 'POST') {
         const payload = JSON.parse(bodyText) as Record<string, unknown>;
-        const id = `evt_${++state.nextId}`;
+        const sequence = ++state.nextId;
+        const id = typeof payload.id === 'string' ? payload.id : `evt_${sequence}`;
+        if (state.events.has(id)) return jsonResp({ error: 'duplicate ID' }, 409);
         const saved = { ...payload, id, etag: `"ev-etag-${state.nextId}"`, _calId: calId };
         state.events.set(id, saved);
         return jsonResp(saved);
@@ -287,6 +289,20 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     });
     const custId = createCust.json().id as string;
 
+    const creation = {
+      mode: 'platform_event',
+      request_id: 'f21be2ce-e060-4132-9cc9-afc738b43be9',
+      activity_name: '周末养老平台会',
+      start_iso: '2026-12-06T14:00:00+08:00',
+      end_iso: '2026-12-06T16:30:00+08:00',
+      entry_requirement: '提前报备名单',
+      attendees: [{ name: '平台会测试客户', phone: '13885100002', status: 'invited' }],
+      customer_id: custId,
+      customer_name: '平台会测试客户',
+      log_date: '2026-11-28',
+      log_fact: '首次邀约成功',
+      create_companion_reminders: true,
+    };
     const createEv = await handle.app.inject({
       method: 'POST',
       url: '/crm-mcp',
@@ -297,19 +313,7 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
         method: 'tools/call',
         params: {
           name: 'crm_google_calendar_upsert_event',
-          arguments: {
-            mode: 'platform_event',
-            activity_name: '周末养老平台会',
-            start_iso: '2026-12-06T14:00:00+08:00',
-            end_iso: '2026-12-06T16:30:00+08:00',
-            entry_requirement: '提前报备名单',
-            attendees: [{ name: '平台会测试客户', phone: '13885100002', status: 'invited' }],
-            customer_id: custId,
-            customer_name: '平台会测试客户',
-            log_date: '2026-11-28',
-            log_fact: '首次邀约成功',
-            create_companion_reminders: true,
-          },
+          arguments: creation,
         },
       },
     });
@@ -321,6 +325,31 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     expect(created.companion_followups).toHaveLength(2);
     expect(created.companion_followups[0].title).toBe('平台会测试客户 检查建议书与确认会面动向');
     expect(created.companion_followups[1].title).toBe('平台会测试客户 回写跟进台账并归档资料');
+    expect(created.event.id).toBe(creation.request_id.replaceAll('-', ''));
+    const eventCount = state.events.size;
+    const followupCount = (await handle.store.listFollowups({ customer_id: custId })).length;
+    const replay = await handle.app.inject({
+      method: 'POST',
+      url: '/crm-mcp',
+      headers: { authorization: 'Bearer muse-key' },
+      payload: { jsonrpc: '2.0', id: 30, method: 'tools/call',
+        params: { name: 'crm_google_calendar_upsert_event', arguments: creation } },
+    });
+    expect(replay.json().result.structuredContent).toMatchObject({
+      reused: true, event: { id: created.event.id }, companion_followups: [],
+    });
+    expect(state.events.size).toBe(eventCount);
+    expect(await handle.store.listFollowups({ customer_id: custId })).toHaveLength(followupCount);
+
+    const different = await handle.app.inject({
+      method: 'POST',
+      url: '/crm-mcp',
+      headers: { authorization: 'Bearer muse-key' },
+      payload: { jsonrpc: '2.0', id: 31, method: 'tools/call',
+        params: { name: 'crm_google_calendar_upsert_event', arguments: { ...creation, activity_name: '其他测试活动' } } },
+    });
+    expect(JSON.parse(different.json().result.content[0].text).error).toBe('CONFLICT');
+    expect(state.events.size).toBe(eventCount);
 
     // Update with stale ETag must return CONFLICT
     const badUpdate = await handle.app.inject({

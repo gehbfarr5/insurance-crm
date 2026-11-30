@@ -158,4 +158,5 @@
 - 生产 CRM 在派发每次 Google 写请求前写入 PostgreSQL 记录。同一通道串行执行。写后读回和 CRM 本地关联均确认后才关闭记录。进程退出或读回缺失时，`crm_google_status` 给出待对账操作的 `operationId`。
 - 人工先核对该笔操作及 CRM 关联，再用两次独立、晚于操作时间的 Google 读回对账。人工身份通过 `POST /api/v1/google/guard/reconcile` 提交 `channel`、`operation_id`、`first_read` 和 `second_read`。每份读回包含脱敏的 `receipt_id`、`observed_at` 和 `applied`。读回不一致时继续停写。两次都确认已落库时，沿用已落库的对象和 CRM 关联。
 - 合成试点使用 `crm_google_tasks_sync` 的 `followup_id` 参数，只处理指定的 CRM 待办。Google Tasks 的 API 按日期同步，精确提醒时间以 CRM 记录为准。
+- 新建日历事件时，可在 MCP 提供 UUID 格式的 `request_id`。重试沿用同一编号和内容，已存在的同一事件直接读回；同一编号对应不同内容时返回冲突。
 - 回退到没有持久停写记录的版本时，先关闭三个 Google 写入开关，保留 PostgreSQL 中的尝试和审计记录。

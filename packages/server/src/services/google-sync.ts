@@ -54,6 +54,7 @@ export interface GoogleSyncOptions {
 interface CalendarWriteInput {
   mode: 'platform_event' | 'one_on_one' | 'birthday';
   eventId?: string;
+  requestId?: string;
   expectedEtag?: string;
   cancelled?: boolean;
   startIso?: string;
@@ -171,6 +172,13 @@ function calendarTimeMatches(expected: unknown, actual: GoogleCalendarEvent['sta
   const value = expected as NonNullable<GoogleCalendarEvent['start']>;
   if (value.date !== undefined) return value.date === actual?.date;
   return Boolean(value.dateTime && actual?.dateTime && Date.parse(value.dateTime) === Date.parse(actual.dateTime));
+}
+
+function calendarEventMatches(event: GoogleCalendarEvent, payload: Record<string, unknown>) {
+  return event.status !== 'cancelled' && event.summary === payload.summary &&
+    (typeof payload.description !== 'string' || event.description === payload.description) &&
+    (typeof payload.location !== 'string' || event.location === payload.location) &&
+    calendarTimeMatches(payload.start, event.start) && calendarTimeMatches(payload.end, event.end);
 }
 
 class GoogleApiError extends Error {
@@ -777,6 +785,12 @@ export class GoogleSyncService {
   }
 
   private async writeCalendarEvent(input: CalendarWriteInput, actor: ActorContext, write: GuardedWrite) {
+    if (input.requestId !== undefined &&
+        (input.eventId || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(input.requestId))) {
+      throw new ValidationError('requestId 仅用于新建日历事件，须为 UUID');
+    }
+    // Google event IDs allow lowercase base32hex characters, including UUID hex digits.
+    const createId = input.requestId?.toLowerCase().replaceAll('-', '');
     const isBirthday = input.mode === 'birthday';
     const cal = await this.resolveCalendarByName(isBirthday ? this.birthdayCalendarName : this.workCalendarName);
 
@@ -898,13 +912,32 @@ export class GoogleSyncService {
 
     assertSafeLockscreenTitle(title);
 
-    const operation = input.eventId ? `google_calendar_update:${input.eventId}` : 'google_calendar_create';
+    const eventsUrl = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events`;
+    if (createId) {
+      let prior: GoogleCalendarEvent | undefined;
+      try {
+        ({ data: prior } = await this.googleJson<GoogleCalendarEvent>(`${eventsUrl}/${createId}`));
+      } catch (error) {
+        if (!(error instanceof GoogleApiError && error.status === 404)) throw error;
+      }
+      if (prior) {
+        if (prior.id !== createId || !calendarEventMatches(prior, bodyPayload)) {
+          throw new ConflictError('此 requestId 已关联不同的日历事件内容');
+        }
+        return {
+          calendar_id: cal.id, calendar_name: cal.summary, event: prior,
+          readback_verified: true, companion_followups: [], reused: true,
+        };
+      }
+    }
+    const operation = input.eventId ? `google_calendar_update:${input.eventId}`
+      : createId ? `google_calendar_create:${createId}` : 'google_calendar_create';
     return write(operation, async (dispatch) => {
       let saved: GoogleCalendarEvent;
       if (input.eventId) {
         const eventId = input.eventId;
         const res = await dispatch(() => this.googleJson<GoogleCalendarEvent>(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(eventId)}`,
+          `${eventsUrl}/${encodeURIComponent(eventId)}`,
           {
             method: 'PATCH',
             headers: { 'If-Match': input.expectedEtag! },
@@ -914,23 +947,20 @@ export class GoogleSyncService {
         saved = res.data;
       } else {
         const res = await dispatch(() => this.googleJson<GoogleCalendarEvent>(
-          `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events`,
+          eventsUrl,
           {
             method: 'POST',
-            body: JSON.stringify(bodyPayload),
+            body: JSON.stringify({ ...bodyPayload, ...(createId && { id: createId }) }),
           },
         ));
         saved = res.data;
       }
       // Mandatory readback verification
-      if (!saved.id) throw new Error('Google 日历回执缺少事件编号');
+      if (!saved.id || (createId && saved.id !== createId)) throw new Error('Google 日历回执的事件编号不一致');
       const { data: readback } = await this.googleJson<GoogleCalendarEvent>(
-        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(saved.id)}`,
+        `${eventsUrl}/${encodeURIComponent(saved.id)}`,
       );
-      if (readback.id !== saved.id || readback.summary !== title ||
-          (typeof bodyPayload.description === 'string' && readback.description !== bodyPayload.description) ||
-          (typeof bodyPayload.location === 'string' && readback.location !== bodyPayload.location) ||
-          !calendarTimeMatches(bodyPayload.start, readback.start) || !calendarTimeMatches(bodyPayload.end, readback.end)) {
+      if (readback.id !== saved.id || !calendarEventMatches(readback, bodyPayload)) {
         throw new Error('Google 日历写后读回不一致');
       }
 
@@ -982,6 +1012,7 @@ export class GoogleSyncService {
         calendar_name: cal.summary,
         event: readback,
         readback_verified: true,
+        reused: false,
         companion_followups: createdFollowups,
       };
     });

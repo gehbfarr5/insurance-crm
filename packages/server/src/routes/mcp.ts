@@ -310,6 +310,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
       properties: {
         mode: { type: 'string', enum: ['platform_event', 'one_on_one', 'birthday'] },
         event_id: { type: 'string' },
+        request_id: { type: 'string', format: 'uuid', description: 'Reuse the same ID when retrying event creation.' },
         expected_etag: { type: 'string' },
         cancelled: { type: 'boolean' },
         start_iso: { type: 'string' },
@@ -597,6 +598,7 @@ export function registerMcpRoute(
               {
                 mode: (args.mode as 'platform_event' | 'one_on_one' | 'birthday') ?? 'platform_event',
                 eventId: typeof args.event_id === 'string' ? args.event_id : undefined,
+                requestId: z.string().uuid().optional().parse(args.request_id),
                 expectedEtag: typeof args.expected_etag === 'string' ? args.expected_etag : undefined,
                 cancelled: typeof args.cancelled === 'boolean' ? args.cancelled : undefined,
                 startIso: typeof args.start_iso === 'string' ? args.start_iso : undefined,
