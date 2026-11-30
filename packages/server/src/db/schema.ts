@@ -131,6 +131,13 @@ export const interactions = pgTable('interactions', {
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const callIntakeReceipts = pgTable('crm_call_intake_receipts', {
+  source_call_id: text('source_call_id').primaryKey(),
+  request_hash: text('request_hash').notNull(),
+  // Keep the receipt after an intentional interaction deletion so a replay cannot recreate it.
+  interaction_id: uuid('interaction_id').notNull(),
+});
+
 export const followups = pgTable('followups', {
   id: uuid('id').defaultRandom().primaryKey(),
   customer_id: uuid('customer_id')

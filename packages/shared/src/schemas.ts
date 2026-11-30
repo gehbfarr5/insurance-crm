@@ -192,6 +192,19 @@ export const InteractionSchema = z.object({
 });
 export type Interaction = z.infer<typeof InteractionSchema>;
 
+const SourceCallIdSchema = z.string().trim().min(1).max(200);
+export const CallOccurredAtSchema = z.string().datetime({ offset: true })
+  .refine((value) => /T\d{2}:\d{2}:\d{2}/.test(value) && Number.isFinite(Date.parse(value)), {
+    message: '通话时间须包含秒和明确的时区偏移',
+  });
+export const CallIntakePreviewInputSchema = z.object({
+  phone: z.string().trim().min(1).max(64),
+  occurred_at: CallOccurredAtSchema,
+  time_precision: z.enum(['minute', 'second']).default('minute'),
+  source_call_id: SourceCallIdSchema.optional(),
+});
+export type CallIntakePreviewInput = z.infer<typeof CallIntakePreviewInputSchema>;
+
 export const CreateInteractionInputSchema = z.object({
   campaign_id: z.string().nullable().optional(),
   channel: z.enum(INTERACTION_CHANNELS),
@@ -203,6 +216,7 @@ export const CreateInteractionInputSchema = z.object({
   enqueue_kjgx_visit: z.boolean().optional(),
   followup_title: z.string().optional(),
   followup_due_at: z.string().nullable().optional(),
+  source_call_id: SourceCallIdSchema.optional(),
 });
 export type CreateInteractionInput = z.infer<typeof CreateInteractionInputSchema>;
 

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   type AuditLogEntry,
+  type CallIntakePreviewInput,
   type CallStats,
   type Campaign,
   type CampaignMember,
@@ -19,13 +20,15 @@ import {
   type UpdateCustomerInput,
   type UpsertFollowupInput,
   aggregateCallStats,
+  CallOccurredAtSchema,
   normalizePhone,
 } from '@insurance-crm/shared';
-import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { IdVault } from '../crypto/id-vault.js';
 import type { DbClient } from '../db/client.js';
 import {
   auditLogs,
+  callIntakeReceipts,
   campaignMembers,
   campaigns,
   customers,
@@ -124,6 +127,7 @@ export interface CrmStore {
   ): Promise<{ created: true; customer: Customer } | { created: false; duplicates: Customer[] }>;
   updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext): Promise<Customer>;
   deleteCustomer(customerId: string, actor: ActorContext): Promise<{ deleted: true; id: string }>;
+  previewCallIntake(input: CallIntakePreviewInput): Promise<CallIntakePreview>;
   logInteraction(
     customerId: string,
     input: CreateInteractionInput,
@@ -222,6 +226,93 @@ export interface CrmStore {
   }>;
 }
 
+type CallIntakeCustomer = Pick<Customer, 'id' | 'name'>;
+type CallIntakeInteraction = Pick<Interaction, 'id' | 'occurred_at' | 'outcome' | 'campaign_id'>;
+type CallIntakeReceipt = typeof callIntakeReceipts.$inferSelect;
+
+export type CallIntakePreview =
+  | { status: 'ready'; customer: CallIntakeCustomer }
+  | { status: 'already_recorded'; customer: CallIntakeCustomer; interaction: CallIntakeInteraction }
+  | { status: 'needs_review'; reason: string; customer?: CallIntakeCustomer; candidates?: CallIntakeInteraction[] };
+
+function callIntakePhone(phone: string) {
+  const normalized = normalizePhone(phone);
+  if (!normalized) throw new ValidationError('提供的通话号码没有有效数字');
+  return normalized;
+}
+
+function callTimeWindow(input: CallIntakePreviewInput) {
+  const interval = input.time_precision === 'second' ? 1_000 : 60_000;
+  const start = Math.floor(Date.parse(input.occurred_at) / interval) * interval;
+  return { start: new Date(start), end: new Date(start + interval) };
+}
+
+function narrowCall({ id, occurred_at, outcome, campaign_id }: Interaction): CallIntakeInteraction {
+  return { id, occurred_at, outcome, campaign_id };
+}
+
+function previewPhoneMatch(matches: CallIntakeCustomer[]): CallIntakePreview | undefined {
+  if (matches.length === 1) return undefined;
+  return { status: 'needs_review', reason: matches.length ? 'ambiguous_phone_match' : 'customer_not_found' };
+}
+
+function previewCallMatches(
+  input: CallIntakePreviewInput, customer: CallIntakeCustomer, calls: Interaction[], sourceMatched = false,
+): CallIntakePreview {
+  if (calls.length === 1 && (sourceMatched || input.time_precision === 'second')) {
+    return { status: 'already_recorded', customer, interaction: narrowCall(calls[0]!) };
+  }
+  if (calls.length === 0 && !sourceMatched) return { status: 'ready', customer };
+  return {
+    status: 'needs_review',
+    reason: sourceMatched ? 'source_record_mismatch' : 'ambiguous_call_time',
+    customer,
+    candidates: calls.map(narrowCall),
+  };
+}
+
+function sourceCallData(customerId: string, input: CreateInteractionInput) {
+  const date = CallOccurredAtSchema.safeParse(input.occurred_at);
+  if (input.channel !== 'phone' || !date.success) {
+    throw new ValidationError('通话来源编号仅用于带明确时区和发生时间的电话记录');
+  }
+  if (input.followup_title?.trim() || input.followup_due_at || input.enqueue_kjgx_visit) {
+    throw new ValidationError('通话摘要入库只记录沟通。待办和科技个险回写须单独发起');
+  }
+  const fields = {
+    customer_id: customerId,
+    campaign_id: input.campaign_id ?? null,
+    channel: 'phone' as const,
+    occurred_at: new Date(date.data).toISOString(),
+    outcome: input.outcome,
+    summary: input.summary.trim(),
+    attitude_note: input.attitude_note ?? null,
+    need_signals: input.need_signals ?? [],
+    enqueue_kjgx_visit: false,
+  };
+  if (!fields.summary) throw new ValidationError('通话摘要不能为空');
+  return { fields, hash: crypto.createHash('sha256').update(JSON.stringify(fields)).digest('hex') };
+}
+
+function replaySourceCall(receipt: CallIntakeReceipt, hash: string, interaction: Interaction | undefined) {
+  if (receipt.request_hash !== hash) throw new ConflictError('同一通话来源编号已用于不同内容');
+  if (!interaction) throw new ConflictError('原通话记录已删除，请人工核对');
+  return { interaction };
+}
+
+function sourceCallAudit(interaction: Interaction, actor: ActorContext): Omit<AuditLogEntry, 'id' | 'created_at'> {
+  return {
+    actor_type: actor.actorType,
+    actor_id: actor.actorId,
+    entity_type: 'interaction',
+    entity_id: interaction.id,
+    action: '通话摘要入库',
+    before_state: null,
+    after_state: { outcome: interaction.outcome, occurred_at: interaction.occurred_at },
+    metadata: { customer_id: interaction.customer_id, source: 'call_intake' },
+  };
+}
+
 function nowIso(): string {
   return new Date().toISOString();
 }
@@ -246,6 +337,7 @@ function computeDiff(beforeObj: Record<string, unknown>, afterObj: Record<string
 export class InMemoryDemoStore implements CrmStore {
   private customers: Customer[];
   private idVaultMap = new Map<string, { encrypted: Buffer; hmac: string | null }>();
+  private callReceipts = new Map<string, CallIntakeReceipt>();
   private policies: Policy[];
   private campaigns: Campaign[];
   private campaignMembers: CampaignMember[];
@@ -566,7 +658,49 @@ export class InMemoryDemoStore implements CrmStore {
     return { deleted: true, id: customerId };
   }
 
+  async previewCallIntake(input: CallIntakePreviewInput): Promise<CallIntakePreview> {
+    const phone = callIntakePhone(input.phone);
+    const matches = this.customers.filter((customer) => customer.status === 'active' && !customer.deleted_at &&
+      [customer.primary_phone, ...customer.phones.map((item) => item.value)].some((value) => normalizePhone(value) === phone));
+    const phoneReview = previewPhoneMatch(matches);
+    if (phoneReview) return phoneReview;
+    const { id, name } = matches[0]!;
+    const customer = { id, name };
+    const { start, end } = callTimeWindow(input);
+    const matchesTime = (row: Interaction) => row.customer_id === id && row.channel === 'phone' &&
+      Date.parse(row.occurred_at) >= start.getTime() && Date.parse(row.occurred_at) < end.getTime();
+    const receipt = input.source_call_id ? this.callReceipts.get(input.source_call_id) : undefined;
+    if (receipt) {
+      const row = this.interactions.find((interaction) => interaction.id === receipt.interaction_id && matchesTime(interaction));
+      return previewCallMatches(input, customer, row ? [row] : [], true);
+    }
+    const calls = this.interactions.filter(matchesTime).slice(0, 5);
+    return previewCallMatches(input, customer, calls);
+  }
+
+  private async logSourceCall(customerId: string, input: CreateInteractionInput, sourceId: string, actor: ActorContext) {
+    const { fields, hash } = sourceCallData(customerId, input);
+    const prior = this.callReceipts.get(sourceId);
+    if (prior) {
+      return replaySourceCall(prior, hash, this.interactions.find((row) => row.id === prior.interaction_id));
+    }
+    if (!this.customers.some((customer) => customer.id === customerId && customer.status === 'active' && !customer.deleted_at)) {
+      throw new NotFoundError(`Customer ${customerId} not found`);
+    }
+    if (fields.campaign_id && !this.campaigns.some((campaign) => campaign.id === fields.campaign_id)) {
+      throw new NotFoundError('未找到指定活动');
+    }
+    const interaction: Interaction = {
+      ...fields, id: crypto.randomUUID(), recorded_by_actor: actor.actorId, created_at: nowIso(),
+    };
+    this.interactions.unshift(interaction);
+    this.callReceipts.set(sourceId, { source_call_id: sourceId, request_hash: hash, interaction_id: interaction.id });
+    await this.appendAudit(sourceCallAudit(interaction, actor));
+    return { interaction };
+  }
+
   async logInteraction(customerId: string, input: CreateInteractionInput, actor: ActorContext) {
+    if (input.source_call_id) return this.logSourceCall(customerId, input, input.source_call_id, actor);
     const customer = this.customers.find((c) => c.id === customerId && !c.deleted_at);
     if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
 
@@ -1723,7 +1857,69 @@ export class PostgresStore implements CrmStore {
     return { deleted: true, id: customerId };
   }
 
+  async previewCallIntake(input: CallIntakePreviewInput): Promise<CallIntakePreview> {
+    const phone = callIntakePhone(input.phone);
+    const matches = await this.db.select({ id: customers.id, name: customers.name }).from(customers).where(and(
+      eq(customers.status, 'active'), isNull(customers.deleted_at),
+      sql`EXISTS (
+        SELECT 1 FROM (
+          SELECT regexp_replace(COALESCE(${customers.primary_phone}, ''), '[^0-9]', '', 'g') AS digits
+          UNION ALL
+          SELECT regexp_replace(phone_item.value->>'value', '[^0-9]', '', 'g')
+          FROM jsonb_array_elements(${customers.phones}) AS phone_item(value)
+        ) AS candidate
+        WHERE (CASE
+          WHEN left(digits, 4) = '0086' THEN substring(digits FROM 5)
+          WHEN left(digits, 2) = '86' AND length(digits) = 13 THEN substring(digits FROM 3)
+          ELSE digits
+        END) = ${phone}
+      )`,
+    )).limit(2);
+    const phoneReview = previewPhoneMatch(matches);
+    if (phoneReview) return phoneReview;
+    const customer = matches[0]!;
+    const { start, end } = callTimeWindow(input);
+    const sameCallWindow = and(eq(interactions.customer_id, customer.id), eq(interactions.channel, 'phone'),
+      gte(interactions.occurred_at, start), lt(interactions.occurred_at, end));
+    const [receipt] = input.source_call_id ? await this.db.select().from(callIntakeReceipts)
+      .where(eq(callIntakeReceipts.source_call_id, input.source_call_id)) : [];
+    const rows = await this.db.select().from(interactions)
+      .where(receipt ? and(sameCallWindow, eq(interactions.id, receipt.interaction_id)) : sameCallWindow)
+      .orderBy(desc(interactions.occurred_at)).limit(5);
+    return previewCallMatches(input, customer, rows.map(mapInteractionRow), Boolean(receipt));
+  }
+
+  private async logSourceCall(customerId: string, input: CreateInteractionInput, sourceId: string, actor: ActorContext) {
+    const { fields, hash } = sourceCallData(customerId, input);
+    return this.db.transaction(async (tx) => {
+      const [receipt] = await tx.insert(callIntakeReceipts).values({
+        source_call_id: sourceId, request_hash: hash, interaction_id: crypto.randomUUID(),
+      }).onConflictDoNothing({ target: callIntakeReceipts.source_call_id }).returning();
+      if (!receipt) {
+        const [prior] = await tx.select().from(callIntakeReceipts).where(eq(callIntakeReceipts.source_call_id, sourceId));
+        if (!prior) throw new Error('通话入库回执写入冲突后未能读回');
+        const [row] = await tx.select().from(interactions).where(eq(interactions.id, prior.interaction_id));
+        return replaySourceCall(prior, hash, row ? mapInteractionRow(row) : undefined);
+      }
+
+      const [customer] = await tx.select({ id: customers.id }).from(customers)
+        .where(and(eq(customers.id, customerId), eq(customers.status, 'active'), isNull(customers.deleted_at)));
+      if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
+      if (fields.campaign_id) {
+        const [campaign] = await tx.select({ id: campaigns.id }).from(campaigns).where(eq(campaigns.id, fields.campaign_id));
+        if (!campaign) throw new NotFoundError('未找到指定活动');
+      }
+      const [row] = await tx.insert(interactions).values({
+        ...fields, id: receipt.interaction_id, occurred_at: new Date(fields.occurred_at), recorded_by_actor: actor.actorId,
+      }).returning();
+      const interaction = mapInteractionRow(row!);
+      await tx.insert(auditLogs).values(sourceCallAudit(interaction, actor));
+      return { interaction };
+    });
+  }
+
   async logInteraction(customerId: string, input: CreateInteractionInput, actor: ActorContext) {
+    if (input.source_call_id) return this.logSourceCall(customerId, input, input.source_call_id, actor);
     const [cust] = await this.db.select().from(customers).where(eq(customers.id, customerId));
     if (!cust) throw new NotFoundError(`Customer ${customerId} not found`);
 

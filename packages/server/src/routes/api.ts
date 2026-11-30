@@ -1,4 +1,5 @@
 import {
+  CallIntakePreviewInputSchema,
   CreateCustomerInputSchema,
   CreateInteractionInputSchema,
   EnqueueKjgxJobInputSchema,
@@ -207,6 +208,14 @@ export function registerApiRoutes(
       try {
         const { id } = req.params as { id: string };
         return await store.deleteCustomer(id, actorOf(req));
+      } catch (err) {
+        return handleRouteError(err, reply);
+      }
+    });
+
+    v1.post('/interactions/call-intake/preview', async (req, reply) => {
+      try {
+        return await store.previewCallIntake(CallIntakePreviewInputSchema.parse(req.body));
       } catch (err) {
         return handleRouteError(err, reply);
       }

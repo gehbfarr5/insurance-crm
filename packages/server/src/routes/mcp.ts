@@ -1,4 +1,5 @@
 import {
+  CallIntakePreviewInputSchema,
   CreateCustomerInputSchema,
   CreateInteractionInputSchema,
   EnqueueKjgxJobInputSchema,
@@ -28,7 +29,7 @@ export interface McpToolDef {
 }
 
 export const CRM_MCP_TOOLS: McpToolDef[] = [
-  // Read (7)
+  // Read (8)
   {
     name: 'crm_search_customers',
     description: 'Search active CRM customers by query, tags, min_premium, rapport_tag, or quality flags.',
@@ -41,6 +42,20 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
         rapport_tag: { type: 'string' },
         has_quality_flag: { type: 'boolean' },
         limit: { type: 'integer', minimum: 1, maximum: 500 },
+      },
+    },
+  },
+  {
+    name: 'crm_preview_call_intake',
+    description: 'Check an exact phone number and call time for an existing record. Only proceed to write after confirmation when status is ready. This tool does not write records.',
+    inputSchema: {
+      type: 'object',
+      required: ['phone', 'occurred_at'],
+      properties: {
+        phone: { type: 'string', minLength: 1, maxLength: 64, description: 'The phone number shown in the call record.' },
+        occurred_at: { type: 'string', format: 'date-time', description: 'Actual call start with an explicit time zone.' },
+        time_precision: { type: 'string', enum: ['minute', 'second'], default: 'minute' },
+        source_call_id: { type: 'string', minLength: 1, maxLength: 200, description: 'A stable identifier for this call, if available.' },
       },
     },
   },
@@ -140,15 +155,18 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'crm_log_interaction',
-    description: 'Append an immutable interaction timeline entry and optionally create followup or KJGX visit writeback.',
+    description: 'Append an interaction timeline entry. For confirmed phone intake, supply the actual call time and reuse the same source_call_id on retry. This mode cannot create followups or KJGX jobs.',
     inputSchema: {
       type: 'object',
       required: ['customer_id', 'channel', 'outcome', 'summary'],
       properties: {
         customer_id: { type: 'string' },
+        campaign_id: { type: ['string', 'null'] },
         channel: { type: 'string' },
+        occurred_at: { type: 'string', format: 'date-time' },
         outcome: { type: 'string' },
         summary: { type: 'string' },
+        source_call_id: { type: 'string', minLength: 1, maxLength: 200 },
         followup_title: { type: 'string' },
         enqueue_kjgx_visit: { type: 'boolean' },
       },
@@ -444,6 +462,9 @@ export function registerMcpRoute(
         switch (name) {
           case 'crm_search_customers':
             data = await store.searchCustomers(args as never);
+            break;
+          case 'crm_preview_call_intake':
+            data = await store.previewCallIntake(CallIntakePreviewInputSchema.parse(args));
             break;
           case 'crm_get_customer_360': {
             const customerId = String(args.customer_id ?? '');
