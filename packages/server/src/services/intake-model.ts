@@ -85,6 +85,7 @@ export function configuredIntakeModel(preferred?: ProviderId): IntakeModel | und
   return {organize: async text => {
     try {
       const result = await chosen.organize(text);
+      verifyExplicitBody(text, result.items);
       verified.add(id);
       lastFailure.delete(id);
       return result;
@@ -96,13 +97,35 @@ export function configuredIntakeModel(preferred?: ProviderId): IntakeModel | und
   }};
 }
 
+// Only a single, explicitly delimited verbatim body can bypass model typography.
+export function verifyExplicitBody(text: string, items: IntakeItemInput[]) {
+  if (items.length !== 1 || typeof items[0].body !== 'string') return;
+  const marker = /正文原样保留[：:][ \t]*/g;
+  const positions = [...text.matchAll(marker)];
+  if (positions.length !== 1) return;
+  const match = positions[0];
+  const tail = text.slice(match.index! + match[0].length);
+  if (!tail) return;
+  const quote = /^(?:「([\s\S]*?)」|“([\s\S]*?)”)[。.!！]?$/u.exec(tail);
+  const literal = quote ? (quote[1] ?? quote[2]) : tail;
+  const body = items[0].body;
+  if (body === literal) return;
+  // A final stop can delimit either the instruction or the dictated sentence.
+  // Restore it from the advisor's source rather than generating punctuation.
+  if (body === literal.replace(/[。.!！?？]+$/u, '')) {
+    items[0].body = literal;
+  } else if (quote) {
+    throw new ProviderResponseError('拟稿与引号内指定的正文不符，请核对原文后重新整理');
+  }
+}
+
 export async function probeIntakeProvider(id: ProviderId) {
   const status = () => intakeProviderStatus().find(entry => entry.id === id)!;
   if (!status().configured) return status();
   const body = '周五整理办公用品。';
   try {
     const model = configuredIntakeModel(id)!;
-    const result = await model.organize('合成连接测试。只记到 CRM 工作备忘，正文原样保留：'+body);
+    const result = await model.organize('合成连接测试。只记到 CRM 工作备忘，正文原样保留：“'+body+'”');
     if (result.items.length !== 1 || result.items[0].destination !== 'crm_work_memo' || result.items[0].body !== body) {
       verified.delete(id);
       lastFailure.set(id,'连接有响应，但合成草稿的目的地或原文不符');
