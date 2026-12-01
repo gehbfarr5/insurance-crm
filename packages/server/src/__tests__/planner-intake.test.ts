@@ -31,6 +31,19 @@ function fixture(opts:{journal?:IntakeJournal; readbackBreak?:boolean}={}) {
   return {store,service,bridge};
 }
 describe('confirmed planner intake',()=>{
+  it('shares an in-flight work list across Today date ranges and reads again after the bridge recovers',async()=>{
+    const {service,bridge}=fixture();
+    let release!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    bridge.mockImplementationOnce(async()=>{await gate;return new Response(null,{status:503});});
+    const from='2026-12-02T00:00:00+08:00';
+    const results=Promise.all([service.today(from,'2026-12-03T00:00:00+08:00'),service.today(from,'2026-12-09T00:00:00+08:00')]);
+    expect(bridge).toHaveBeenCalledTimes(1);
+    release();
+    expect((await results).map(s=>s.reminders.status)).toEqual(['unavailable','unavailable']);
+    expect((await service.today(from,'2026-12-03T00:00:00+08:00')).reminders.status).toBe('ready');
+    expect(bridge).toHaveBeenCalledTimes(2);
+  });
   it('requires a human confirmation and submits only final stored fields via the same REST and MCP executor',async()=>{
     const h=await buildApp({storage:'memory',authMode:'bearer',agentKeys:{human_a:'fake-a',human_b:'fake-b',reader:'fake-reader'},
       intakeModel:{organize:async()=>({items:[{destination:'crm_work_memo',operation:'create',body:'模型草稿'}]})}});

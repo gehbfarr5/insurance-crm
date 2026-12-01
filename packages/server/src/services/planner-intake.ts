@@ -32,6 +32,7 @@ const phoneInput=(item:IntakeItem,input:IntakePreviewInput)=>({phone:input.phone
 
 export class PlannerIntake {
   private readonly lastSuccess=new Map<string,string>();
+  private pendingTodayReminders?: Promise<TodayResult['reminders']>;
   constructor(private readonly o: PlannerOptions) {}
   private async source<T>(key:string, read:()=>Promise<T[]>):Promise<TodaySource<T>> {
     try {
@@ -45,6 +46,12 @@ export class PlannerIntake {
         message:key==='reminders'?'iCloud 工作待办未读取成功':'当前范围的 iCloud 工作日历未读取成功，空档未知'};
     }
   }
+  private todayReminders() {
+    // The bridge serializes Apple access. All date ranges display the same work list.
+    this.pendingTodayReminders ??= this.source('reminders',()=>this.o.reminders.listWork(30_000))
+      .finally(()=>{this.pendingTodayReminders=undefined;});
+    return this.pendingTodayReminders;
+  }
   async today(from:string,to:string):Promise<TodayResult> {
     const span=Date.parse(to)-Date.parse(from);
     assertRule(span>0 && span<=63*86400000,'日历范围须大于零且不超过 63 天');
@@ -53,7 +60,7 @@ export class PlannerIntake {
         assertRule(this.o.calendar,'iCloud 工作日历未连接');
         return (await this.o.calendar.list(from,to)).map(e=>({...e,editable:e.editable && this.o.calendarWrite}));
       }),
-      this.source('reminders',()=>this.o.reminders.listWork()),
+      this.todayReminders(),
     ]);
     return {calendar,reminders};
   }

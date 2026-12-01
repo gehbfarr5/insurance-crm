@@ -55,9 +55,9 @@ export class RemindersSyncService {
     return this._writeEnabled;
   }
 
-  async listWork(): Promise<WorkReminder[]> {
+  async listWork(timeoutMs = 15_000): Promise<WorkReminder[]> {
     const list = '工作待办 Work';
-    const res = await this.callBridge('/reminders?list_title='+encodeURIComponent(list)+'&include_completed=true');
+    const res = await this.callBridge('/reminders?list_title='+encodeURIComponent(list)+'&include_completed=true', {}, timeoutMs);
     if (!res.ok) throw new Error('iCloud 工作待办读取失败 HTTP '+res.status);
     const data = z.object({list_id:z.string().min(1),list_title:z.literal(list),reminders:z.array(z.object({
       id:z.string().min(1),title:z.string(),desc:z.string().default(''),due_date:z.string().nullable(),
