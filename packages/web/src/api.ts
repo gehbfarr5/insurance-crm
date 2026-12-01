@@ -18,7 +18,9 @@ import type {
   UpdateCampaignInput,
 } from '@insurance-crm/shared';
 
-const TOKEN_STORAGE_KEY = 'crm_bearer_token';
+import { clearTodayCache, discardForbiddenTodayRead, invalidateTodayAfterWrite, todayCacheSession } from './lib/today-cache.js';
+export const TOKEN_STORAGE_KEY = 'crm_bearer_token';
+export const SESSION_ENDED_EVENT = 'crm:session-ended';
 
 export class ApiUnauthorizedError extends Error {
   constructor(message = '需要访问密钥登录') {
@@ -39,11 +41,15 @@ export function getBearerToken(): string {
 }
 
 export function setBearerToken(token: string): void {
+  const previous = getBearerToken();
+  if (previous && previous !== token.trim()) void clearTodayCache().catch(() => console.warn('此设备无法访问本地缓存'));
   localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
 }
 
-export function clearBearerToken(): void {
+export function clearBearerToken(message?: string): void {
   localStorage.removeItem(TOKEN_STORAGE_KEY);
+  void clearTodayCache().catch(() => console.warn('此设备无法访问本地缓存'));
+  window.dispatchEvent(new CustomEvent(SESSION_ENDED_EVENT, { detail: message }));
 }
 
 export interface DashboardResponse {
@@ -89,6 +95,7 @@ export interface DeskQueryParams {
 
 export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getBearerToken();
+  const session = todayCacheSession();
   const headers: Record<string, string> = {
     ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}),
     ...(init?.headers as Record<string, string> | undefined),
@@ -98,14 +105,23 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { ...init, headers });
   if (res.status === 401) {
     const body = await res.json().catch(() => ({}));
-    throw new ApiUnauthorizedError((body as { message?: string }).message ?? '访问密钥无效或未登录');
+    const message = (body as { message?: string }).message ?? '访问密钥无效或未登录';
+    if (token && token === getBearerToken() && session === todayCacheSession()) clearBearerToken(message);
+    throw new ApiUnauthorizedError(message);
   }
   if (!res.ok) {
+    if (res.status === 403 && token && token === getBearerToken()) {
+      await discardForbiddenTodayRead(token, session, path, init?.method ?? 'GET')
+        .catch(() => console.warn('无法清理此设备受限来源的缓存'));
+    }
     const body = await res.json().catch(() => ({}));
     throw new ApiRequestError(
       (body as { message?: string; error?: string }).message ?? `HTTP ${res.status}`,
       res.status,
     );
+  }
+  if (token && token === getBearerToken() && init?.method && !['GET', 'HEAD'].includes(init.method.toUpperCase())) {
+    await invalidateTodayAfterWrite(token, path, init.method).catch(() => console.warn('设备缓存失效标记未能保存'));
   }
   return res.json() as Promise<T>;
 }

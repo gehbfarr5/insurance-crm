@@ -1,7 +1,7 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **当前版本**：`v1.4.0`（详见 [CHANGELOG.md](./CHANGELOG.md)）
+> **当前版本**：`v1.5.0`（详见 [CHANGELOG.md](./CHANGELOG.md)）
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
@@ -9,9 +9,9 @@
 
 ---
 
-## 网页 v1.4 · 今日与客户
+## 网页 v1.5 · Today 与客户
 
-「今日」整合工作日历、提醒和工作备忘。「客户」承接筛客、系统电话返回登记、沟通历史和活动成员。顾问可用键盘录入，从最终原文和指定的目的地逐项确认。连接能力及执行结果以页面读回为准。[网页方案与验收](docs/crm-web-v1-design.md) · [写入规范](docs/muse-sync-contract.md)
+「Today」分为工作日程、到期待办和最近备忘。工作日程可切换未来七天，到期待办合并已关联的 CRM 跟进与 iCloud 工作提醒。浏览器加密保存当前登录最近成功读取的安排和工作记录，重开先显示缓存，再按来源刷新。离线可浏览已加载的范围。显式退出清除设备缓存。页首显示科技个险、iCloud 和 Google 的核验状态，网页配色和减少动态跟随系统。「客户」承接筛客、系统电话返回登记、沟通历史和活动成员。顾问可用键盘录入，从最终原文和指定的目的地逐项确认。连接能力及执行结果以页面读回为准。[网页方案与验收](docs/crm-web-v1-design.md) · [写入规范](docs/muse-sync-contract.md)
 
 模型入口支持 DeepSeek API、已登录的 Antigravity CLI 和自定义 HTTPS Chat Completions API。DeepSeek 和自定义端点可通过服务端私有环境配置；Mac 客户端用独立令牌向 CRM 领取草稿任务。Mac 离线时对应入口会显示不可用。配置名称见 [.env.example](./.env.example)，运行方式见 [模型工作机](./docs/intake-model-worker.md)。
 

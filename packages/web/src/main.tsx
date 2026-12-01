@@ -9,3 +9,12 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>,
 );
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {
+      // An otherwise usable online CRM can run in browsers without offline installation.
+      console.warn('CRM 离线页面未能安装');
+    });
+  });
+}

@@ -1,0 +1,21 @@
+.crm-main-nav button { position: relative; isolation: isolate; }
+.crm-main-nav button[aria-current='page'] { background: transparent; }
+.crm-nav-selection {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--primary-soft-bg);
+  pointer-events: none;
+}
+.crm-offline-notice {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  color: var(--warning);
+  background: var(--warning-bg);
+}
+.crm-main-nav button:disabled, .crm-bar-tools button:disabled { opacity: .55; }

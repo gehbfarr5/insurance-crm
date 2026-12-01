@@ -1,7 +1,7 @@
-import { MotionConfig } from 'motion/react';
+import { MotionConfig, motion } from 'motion/react';
 import { CalendarDays, Settings, UsersRound } from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
-import { LogOut, Moon, Sun } from 'lucide-react';
+import { LogOut } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiUnauthorizedError,
@@ -11,6 +11,9 @@ import {
   clearBearerToken,
   getBearerToken,
   setBearerToken,
+  SESSION_ENDED_EVENT,
+  TOKEN_STORAGE_KEY,
+  ApiRequestError,
 } from './api.js';
 import { BottomToastHost } from './components/BottomToastHost.js';
 import { CampaignsPage } from './components/CampaignsPage.js';
@@ -30,15 +33,38 @@ import type { PersonRef } from './components/CustomerPicker.js';
 import { ConnectionDetails } from './components/ConnectionDetails.js';
 import { SyncPage } from './components/SyncPage.js';
 import { useKjgxConnection } from './lib/kjgx.js';
-import { useScheme } from './lib/theme.js';
+import { hasTodayCache } from './lib/today-cache.js';
+import { ConnectionStatusBar, useGoogleConnection } from './components/ConnectionStatusBar.js';
+import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
 import { btnPrimary, inputCls } from './lib/ui.js';
 
 type Page = 'today' | 'desk' | 'campaigns' | 'sync';
 
 export function App() {
-  const { scheme, toggle } = useScheme();
-  const [auth, setAuth] = useState<'checking' | 'ok' | 'required'>('checking');
+  const [session, setSession] = useState({version: 0, message: ''});
+  useEffect(() => {
+    const reset = (event: Event) => {
+      sessionStorage.removeItem(callStorageKey);
+      sessionStorage.removeItem('crm.v1.intake');
+      sessionStorage.removeItem('crm.v1.composer');
+      setSession(old => ({version: old.version + 1, message: (event as CustomEvent<string>).detail || ''}));
+    };
+    const storage = (event: StorageEvent) => {
+      if (event.storageArea === localStorage && (event.key === TOKEN_STORAGE_KEY || event.key === null)) reset(event);
+    };
+    window.addEventListener(SESSION_ENDED_EVENT, reset);
+    window.addEventListener('storage', storage);
+    return () => {
+      window.removeEventListener(SESSION_ENDED_EVENT, reset);
+      window.removeEventListener('storage', storage);
+    };
+  }, []);
+  return <Workspace key={session.version} initialMessage={session.message} />;
+}
+
+function Workspace({initialMessage}: {initialMessage: string}) {
+  const [auth, setAuth] = useState<'checking' | 'cached' | 'ok' | 'required'>('checking');
   const [page, setPage] = useState<Page>(() => (readCall() ? 'desk' : 'today'));
   const [view, setView] = useState<TodayView>('home');
   const [cameFromDesk, setCameFromDesk] = useState(false);
@@ -118,33 +144,73 @@ export function App() {
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
   const [loginToken, setLoginToken] = useState('');
-  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginError, setLoginError] = useState<string | null>(initialMessage || null);
 
   const toast = useCallback((text: string) => {
     pushToast({ text, durationMs: 3200 });
   }, []);
   const onUnauthorized = useCallback(() => setAuth('required'), []);
 
+  const verifySequence = useRef(0);
   const refreshMeta = useCallback(async () => {
+    const seq = ++verifySequence.current;
+    const token = getBearerToken();
+    const current = () => seq === verifySequence.current && token === getBearerToken();
+    if (token) {
+      void hasTodayCache(token).then(found => {
+        if (found && current()) setAuth(old => old === 'checking' ? 'cached' : old);
+      }).catch(() => { /* Online authentication remains available if device storage is unavailable. */ });
+    }
     try {
-      const [d, st] = await Promise.all([api.getDashboard(), api.getSyncStatus().catch(() => null)]);
-      setStats(d.stats);
-      if (st) setSyncStatus(st);
+      const dashboard = await api.getDashboard();
+      if (!current()) return;
+      setStats(dashboard.stats);
       setAuthFailure('');
       setAuth('ok');
     } catch (err) {
-      if (err instanceof ApiUnauthorizedError) setAuth('required');
-      else setAuthFailure(err instanceof Error ? err.message : String(err));
+      if (!current()) return;
+      if (err instanceof ApiUnauthorizedError || (err instanceof ApiRequestError && err.status === 403)) {
+        if (token && err instanceof ApiRequestError) clearBearerToken('当前身份无法访问 CRM');
+        setAuth('required');
+        return;
+      }
+      setAuthFailure(err instanceof Error ? err.message : String(err));
+      const available = token && await hasTodayCache(token).catch(() => false);
+      if (current()) setAuth(available ? 'cached' : 'checking');
     }
   }, []);
 
   useEffect(() => {
     void refreshMeta();
-    const t = window.setInterval(() => void refreshMeta(), 60_000);
-    return () => window.clearInterval(t);
+    const check = () => void refreshMeta();
+    const timer = window.setInterval(check, 60_000);
+    window.addEventListener('online', check);
+    window.addEventListener('offline', check);
+    return () => {
+      ++verifySequence.current;
+      window.clearInterval(timer);
+      window.removeEventListener('online', check);
+      window.removeEventListener('offline', check);
+    };
   }, [refreshMeta]);
 
+  // Sync diagnostics may contact Apple. Keep them off the login and Today critical path.
+  const needsSyncDetails = auth === 'ok' && (page === 'sync' || page === 'desk');
+  const refreshSync = useCallback(async () => {
+    const token = getBearerToken();
+    try {
+      const status = await api.getSyncStatus();
+      if (getBearerToken() === token) setSyncStatus(status);
+    } catch {
+      if (getBearerToken() === token) setSyncStatus(null);
+    }
+  }, []);
+  useEffect(() => {
+    if (needsSyncDetails) void refreshSync();
+  }, [needsSyncDetails, refreshSync]);
+
   const kjgx = useKjgxConnection(auth === 'ok');
+  const google = useGoogleConnection(auth === 'ok');
 
   const goto = (p: Page) => {
     setPage(p);
@@ -167,13 +233,13 @@ export function App() {
               setAuth('ok');
               void refreshMeta();
             } catch (err) {
-              clearBearerToken();
+              if (getBearerToken()) clearBearerToken(err instanceof Error ? err.message : '登录失败');
               setLoginError(err instanceof Error ? err.message : '认证失败，请核对密钥');
             }
           }}
         >
           <div>
-            <h1 className="text-[16px] font-semibold">保顾 CRM</h1>
+            <h1 className="text-[16px] font-semibold">CRM</h1>
             <p className="text-[13px] text-[color:var(--muted-foreground)]">输入访问密钥，仅保存在当前浏览器</p>
           </div>
           {loginError && (
@@ -213,10 +279,12 @@ export function App() {
       </main>
     );
   const NAV = [
-    { id: 'today' as const, label: '今日', icon: CalendarDays },
+    { id: 'today' as const, label: 'Today', icon: CalendarDays },
     { id: 'desk' as const, label: '客户', icon: UsersRound },
   ];
-  const primary = page === 'campaigns' ? 'today' : page;
+  const cachedOnly = auth === 'cached';
+  const currentPage = cachedOnly ? 'today' : page;
+  const primary = currentPage === 'campaigns' ? 'today' : currentPage;
   function navigate(p: 'today' | 'desk') {
     setCameFromDesk(false);
     if (p === 'today') setView('home');
@@ -225,10 +293,11 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <header className="crm-bar">
-        <span className="crm-brand">保顾 CRM</span>
+        <span className="crm-brand">CRM</span>
         <nav aria-label="主导航" className="crm-main-nav">
           {NAV.map((n) => (
-            <button key={n.id} onClick={() => navigate(n.id)} aria-current={primary === n.id ? 'page' : undefined}>
+            <button key={n.id} onClick={() => navigate(n.id)} disabled={cachedOnly && n.id !== 'today'} aria-current={primary === n.id ? 'page' : undefined}>
+              {primary === n.id && <motion.span aria-hidden="true" className="crm-nav-selection" layoutId="primary-selection" transition={{type:'spring',stiffness:440,damping:38}} />}
               <n.icon size={18} />
               {n.label}
             </button>
@@ -236,6 +305,7 @@ export function App() {
         </nav>
         <div className="crm-bar-tools">
           <button
+            disabled={cachedOnly}
             aria-label="设置 · 连接与同步"
             aria-current={page === 'sync' ? 'page' : undefined}
             onClick={() => goto('sync')}
@@ -243,43 +313,30 @@ export function App() {
             <Settings size={18} />
             <span>设置</span>
           </button>
-          <button aria-label={scheme === 'dark' ? '切换到浅色' : '切换到深色'} onClick={toggle}>
-            {scheme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
-          </button>
           {getBearerToken() && (
             <button
               aria-label="退出登录"
-              onClick={() => {
-                clearBearerToken();
-                sessionStorage.removeItem(callStorageKey);
-                sessionStorage.removeItem('crm.v1.intake');
-                sessionStorage.removeItem('crm.v1.composer');
-                callRef.current = null;
-                setCall(null);
-                setShowCall(false);
-                setIntake(null);
-                setFocus(null);
-                setCampaignFocus(null);
-                setSource(null);
-                setPage('today');
-                setView('home');
-                setAuth('required');
-              }}
+              onClick={() => clearBearerToken()}
             >
               <LogOut size={17} />
             </button>
           )}
         </div>
       </header>
+      <ConnectionStatusBar awayFromToday={currentPage !== 'today'} access={cachedOnly ? (authFailure ? 'unreachable' : 'checking') : 'ready'} kjgx={kjgx} source={cachedOnly ? null : source} google={google} />
+      {cachedOnly && <div className="crm-offline-notice" role="status">
+        {authFailure ? 'CRM 暂未连通，正在查看设备上次保存的安排。' : '正在核对连接，先显示上次保存的安排。'}
+        {authFailure && <button className="crm-link" onClick={() => void refreshMeta()}>重新连接</button>}
+      </div>}
       <main className="crm-content">
-        {page === 'today' && (
+        {currentPage === 'today' && (
           <TodayPage
             view={view}
             onView={setView}
-            onDesk={() => navigate('desk')}
-            onIntake={setIntake}
-            onCampaign={activity}
-            onCustomer={customer}
+            readOnly={cachedOnly}
+            onIntake={v => { if (!cachedOnly) setIntake(v); }}
+            onCampaign={id => { if (!cachedOnly) activity(id); }}
+            onCustomer={id => { if (!cachedOnly) customer(id); }}
             onSource={setSource}
             revision={revision}
             onBack={
@@ -292,7 +349,7 @@ export function App() {
             }
           />
         )}
-        <div hidden={page !== 'desk'}>
+        {!cachedOnly && <div hidden={page !== 'desk'}>
           <DeskPage
             active={page === 'desk'}
             focus={focus}
@@ -306,8 +363,8 @@ export function App() {
             onToast={toast}
             onUnauthorized={onUnauthorized}
           />
-        </div>
-        {campaignsMounted && (
+        </div>}
+        {!cachedOnly && campaignsMounted && (
           <div hidden={page !== 'campaigns'}>
             <div className="crm-subnav">
               <button
@@ -328,7 +385,7 @@ export function App() {
             />
           </div>
         )}
-        {syncMounted && (
+        {!cachedOnly && syncMounted && (
           <div hidden={page !== 'sync'}>
             <div className="crm-desk-header">
               <div>
@@ -342,13 +399,13 @@ export function App() {
                 {stats.pending_kjgx_jobs} 项待回写 · {stats.open_conflicts} 项待核对
               </p>
             )}
-            <ConnectionDetails />
-            <SyncPage sync={syncStatus} onToast={toast} onChanged={() => void refreshMeta()} />
+            <ConnectionDetails google={google} />
+            <SyncPage sync={syncStatus} onToast={toast} onChanged={() => { void refreshMeta(); void refreshSync(); }} />
           </div>
         )}
       </main>
-      {showCall && call && <CallRecorder draft={call} onChange={saveCall} onClose={closeCall} onSaved={changed} />}
-      {intake && (
+      {!cachedOnly && showCall && call && <CallRecorder draft={call} onChange={saveCall} onClose={closeCall} onSaved={changed} />}
+      {!cachedOnly && intake && (
         <IntakePanel
           start={intake}
           source={source}
@@ -361,7 +418,7 @@ export function App() {
         />
       )}
       <KjgxPanel
-        open={kjgxOpen}
+        open={!cachedOnly && kjgxOpen}
         onClose={() => setKjgxOpen(false)}
         state={kjgx.state}
         status={kjgx.status}

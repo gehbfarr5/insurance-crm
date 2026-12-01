@@ -1,30 +1,11 @@
-import { useEffect, useState } from 'react';
-import { req } from '../api.js';
+import { useState } from 'react';
+import type { useGoogleConnection } from './ConnectionStatusBar.js';
+import { googleReading, stateLabel } from '../lib/connection-status.js';
 import { ProviderChoice, chosenProvider } from './ProviderChoice.js';
-interface Google {
-  configured: boolean;
-  enabled: boolean;
-  write_gates: { contacts: boolean; calendar: boolean; tasks: boolean };
-  write_guard?: { halted?: boolean };
-  live_check?: { ok: boolean } | null;
-}
-export function ConnectionDetails() {
+export function ConnectionDetails({google: snapshot}: { google: ReturnType<typeof useGoogleConnection> }) {
   const [provider, setProvider] = useState(chosenProvider);
-  const [google, setGoogle] = useState<Google | null>(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let current = true;
-    req<Google>('api/v1/google/status')
-      .then((v) => {
-        if (current) setGoogle(v);
-      })
-      .catch((e) => {
-        if (current) setError(e instanceof Error ? e.message : String(e));
-      });
-    return () => {
-      current = false;
-    };
-  }, []);
+  const google = snapshot.data;
+  const reading = googleReading(google, snapshot.lastSuccess, snapshot.failed);
   return (
     <div className="crm-today crm-connection">
       <section className="crm-section">
@@ -35,7 +16,7 @@ export function ConnectionDetails() {
         <h2>Google 连接</h2>
         {google ? (
           <>
-            <p>{google.configured ? (google.live_check?.ok ? '读取已核验' : '已配置，实时读取待核') : '尚未配置'}</p>
+            <p>{stateLabel[reading.state]} · {reading.detail}</p>
             <ul>
               {Object.entries(google.write_gates).map(([key, v]) => (
                 <li key={key}>
@@ -46,7 +27,7 @@ export function ConnectionDetails() {
             </ul>
           </>
         ) : (
-          <p role="status">{error || '正在读取…'}</p>
+          <p role="status">{reading.detail}</p>
         )}
       </section>
     </div>

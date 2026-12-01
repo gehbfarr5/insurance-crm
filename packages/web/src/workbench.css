@@ -94,11 +94,6 @@
 .crm-eyebrow {
   margin-bottom: 4px;
 }
-.crm-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-  gap: 20px;
-}
 .crm-section,
 .crm-intake-item,
 .crm-review {
@@ -372,10 +367,6 @@
   .crm-content {
     padding-bottom: calc(60px + env(safe-area-inset-bottom));
   }
-  .crm-columns {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
   .crm-today {
     padding: 20px 12px 30px;
     gap: 14px;
@@ -432,7 +423,6 @@
   dialog.crm-customer-drawer{position:fixed;inset-block:62px 0;inline-size:clamp(350px,35vw,550px);block-size:calc(100dvh - 62px);z-index:25;background:var(--card);overflow:auto;}
   .crm-desk[data-detail="open"] .desk-table{min-width:700px}
 }
-@media(min-width:761px) and (max-width:900px){.crm-columns{grid-template-columns:1fr}}
 @media (max-width: 760px) {
   .crm-call-summary { flex: 1 1 100%; overflow: hidden; }
   /* Keep the keyboard from zooming Safari into narrow fields. */
@@ -440,4 +430,172 @@
   .crm-modal input:not([type=checkbox]), .crm-modal select, .crm-modal textarea {
     font-size: 16px;
   }
+}
+
+/* Today uses one date rail for the agenda and a separate due-work list. */
+.crm-today-head h1 {
+  font-size: clamp(1.8rem, 3.1vw, 2.45rem);
+  font-weight: 580;
+  letter-spacing: -.045em;
+}
+.crm-page-date {
+  margin-top: .3rem;
+  color: var(--muted-foreground);
+  font-size: .9rem;
+}
+.crm-today-head button,
+.crm-section-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  cursor: pointer;
+}
+.crm-today .crm-record {
+  border-radius: 12px;
+  min-height: 42px;
+  padding-inline: 17px;
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--primary) 17%, transparent);
+}
+.crm-refresh,
+.crm-section-link {
+  min-height: 42px;
+  border-radius: 12px;
+  color: var(--muted-foreground);
+}
+.crm-refresh { width: 42px; }
+.crm-section-link { min-height: 38px; padding-inline: 8px; color: var(--link); font-size: .84rem; }
+.crm-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.36fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(14px, 1.8vw, 24px);
+}
+.crm-today .crm-section { border-radius: 18px; padding: clamp(16px, 2vw, 24px); }
+.crm-today .crm-section-head { min-height: 38px; margin-bottom: 14px; }
+.crm-today .crm-section h2 { font-size: 1rem; font-weight: 620; gap: 9px; }
+.crm-today .crm-memos { grid-column: 1 / -1; }
+.crm-today .crm-week { gap: 3px; padding: 4px; border-radius: 13px; background: var(--surface-subtle); }
+.crm-today .crm-week button {
+  position: relative;
+  justify-items: center;
+  align-content: center;
+  gap: 1px;
+  min-height: 64px;
+  border: 0;
+  border-radius: 10px;
+  padding: 5px 2px;
+  background: transparent;
+}
+.crm-today .crm-week .selected { color: var(--primary-soft-fg); background: transparent; }
+.crm-today .crm-week button { isolation: isolate; }
+.crm-date-selection {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--primary-soft-border), 0 1px 3px color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+.crm-today .crm-week small { font-size: .72rem; }
+.crm-today .crm-week strong { font-size: 1.12rem; font-variant-numeric: tabular-nums; }
+.crm-week .crm-date-marker {
+  display: block;
+  height: 4px;
+  width: 4px;
+  border-radius: 50%;
+  background: transparent;
+}
+.crm-week .crm-date-marker.filled { background: var(--primary-soft-fg); }
+.crm-today .crm-agenda-week + .crm-agenda-day { margin-top: 8px; }
+.crm-today .crm-day-heading {
+  margin: 20px 0 4px;
+  color: var(--secondary-foreground);
+  font-size: .86rem;
+}
+.crm-today .crm-row { min-height: 54px; border: 0; padding: 10px 4px; gap: 10px; }
+.crm-today .crm-row > span { font-size: .91rem; line-height: 1.42; }
+.crm-today .crm-row small { margin-top: 3px; font-size: .75rem; }
+.crm-today .crm-row small:empty { display: none; }
+.crm-event-entry + .crm-event-entry,
+.crm-task-entry + .crm-task-entry { border-top: 1px solid var(--card-border); }
+.crm-today .crm-event time {
+  flex: none;
+  padding-left: 8px;
+  border-inline-start: 3px solid var(--primary-soft-border);
+  color: var(--secondary-foreground);
+  font-size: .79rem;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+.crm-expand-icon { color: var(--muted-foreground); flex-shrink: 0; }
+.crm-row[aria-expanded='true'] .crm-expand-icon { transform: rotate(180deg); }
+.crm-task-line { display: flex; align-items: center; gap: 2px; }
+.crm-task-line .crm-row { flex-wrap: wrap; flex: 1; min-width: 0; column-gap: 8px; row-gap: 2px; }
+.crm-task-line .crm-row span { flex: 1 1 10rem; }
+.crm-task-line .crm-row time { font-variant-numeric: tabular-nums; }
+.crm-task-line:has(.crm-task-check[aria-pressed='true']) .crm-row > span { color: var(--muted-foreground); }
+.crm-today .crm-empty { padding: 15px 0 8px; }
+.crm-source-note {
+  color: var(--muted-foreground);
+  margin-block: 8px;
+  font-size: .76rem;
+}
+.crm-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; color: var(--muted-foreground); font-size: .75rem; }
+.crm-today .crm-month button { min-height: 44px; }
+.crm-today .crm-month strong { font-size: .92rem; }
+.crm-today .crm-segments { width: fit-content; gap: 2px; padding: 3px; border-radius: 11px; background: var(--surface-subtle); }
+.crm-today .crm-segments button {
+  display: inline-grid;
+  position: relative;
+  isolation: isolate;
+  min-height: 34px;
+  background: transparent;
+}
+.crm-segments button > .crm-selection { z-index: -1; position: absolute; inset: 0; border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 1px var(--card-border); }
+.crm-today .crm-filter-segments { margin-bottom: 12px; }
+.crm-today .crm-item-detail { margin-bottom: 8px; border-radius: 10px; }
+.crm-today .crm-item-detail > .crm-actions:empty { display: none; }
+.crm-today .crm-memo { align-items: flex-start; }
+.crm-today .crm-memo > div { min-width: 0; flex: 1; }
+.crm-today .crm-memo time { font-variant-numeric: tabular-nums; }
+.crm-today button:disabled { opacity: .55; cursor: default; }
+@media (hover: hover) {
+  .crm-today .crm-week button:not(.selected):hover,
+  .crm-today .crm-refresh:not(:disabled):hover,
+  .crm-today .crm-section-link:hover,
+  .crm-today .crm-row:hover { background: var(--hover); }
+}
+
+/* Bencho Checklist: centered fill and drawn tick, confirming only after server readback. */
+.crm-task-check { display: grid; flex: 0 0 38px; place-items: center; min-height: 44px; padding: 0; border-radius: 8px; cursor: pointer; }
+.crm-task-box { position: relative; display: grid; place-items: center; overflow: hidden; width: 18px; height: 18px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--muted-foreground); }
+.crm-task-fill { position: absolute; inset: 0; background: var(--primary); transform: scale(0); border-radius: inherit; }
+.crm-task-check[aria-pressed='true'] .crm-task-fill { transform: scale(1); }
+.crm-task-check[aria-pressed='true']:disabled { opacity: 1; }
+.crm-task-check svg { position: relative; width: 80%; height: 80%; fill: none; stroke: var(--primary-foreground); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .crm-task-fill, .crm-task-check path, .crm-expand-icon,
+  .crm-today button { transition: background-color .16s, color .16s, transform .16s, stroke-dashoffset .18s, box-shadow .16s; }
+  .crm-today button:not(:disabled):active { transform: scale(.98); }
+  .crm-overview, .crm-today > .crm-section, .crm-agenda-day, .crm-item-detail {
+    animation: crm-panel-enter .19s ease-out;
+  }
+  .crm-refresh[aria-busy='true'] svg { animation: crm-refresh-turn 1.2s linear infinite; }
+  @keyframes crm-panel-enter { from { opacity: .65; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  @keyframes crm-refresh-turn { to { transform: rotate(360deg); } }
+}
+@media (max-width: 900px) {
+  .crm-overview { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .crm-today .crm-section { padding: 15px; border-radius: 15px; }
+  .crm-today .crm-week button { min-height: 56px; }
+  .crm-today .crm-month button { min-height: 44px; }
+  .crm-today .crm-segments button { min-height: 42px; }
+  .crm-today .crm-section-head { margin-bottom: 10px; }
+  .crm-today-head { align-items: center; }
+  .crm-today-head h1 { font-size: 1.8rem; }
+  .crm-task-check { flex-basis: 42px; }
 }

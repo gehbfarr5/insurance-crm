@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* Twenty / Linear inspired neutral canvas: hairline 1px borders, quiet surfaces,
-   soft-tinted semantic tokens. Scheme follows <meta name="color-scheme">. */
+   soft-tinted semantic tokens. Native controls and semantic tokens follow the system scheme. */
 :root {
   color-scheme: light dark;
   --background: light-dark(#f8f9fb, #111215);
@@ -50,13 +50,6 @@
   --info-bg: light-dark(rgb(37 99 235 / 0.08), rgb(96 165 250 / 0.12));
   --info-border: light-dark(rgb(37 99 235 / 0.2), rgb(96 165 250 / 0.24));
 }
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
-  color-scheme: dark;
-}
-:root:has(> head > meta[name="color-scheme"][content="light"]) {
-  color-scheme: light;
-}
-
 /* Base resets MUST stay in @layer base so Tailwind @layer utilities always win. */
 @layer base {
   html {

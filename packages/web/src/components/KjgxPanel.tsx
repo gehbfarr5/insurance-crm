@@ -11,12 +11,16 @@ const DOT: Record<KjgxState, string> = {
   checking: 'bg-[var(--muted-foreground)]',
   connected: 'bg-[var(--success)]',
   expired: 'bg-[var(--warning)]',
+  unconfigured: 'bg-[var(--muted-foreground)]',
+  unavailable: 'bg-[var(--error)]',
 };
 
 const LABEL: Record<KjgxState, string> = {
   checking: '检查中',
   connected: '已连接',
-  expired: '需验证',
+  expired: '需登录',
+  unconfigured: '未配置',
+  unavailable: '读取失败',
 };
 
 export function KjgxCapsule({
@@ -109,7 +113,7 @@ export function KjgxPanel({
 
   useEffect(() => {
     if (!open) return;
-    const next = state === 'connected' ? 'info' : 'verify';
+    const next = state === 'expired' || state === 'unconfigured' ? 'verify' : 'info';
     setMode(next);
     setMsg(null);
     setSmsCode('');

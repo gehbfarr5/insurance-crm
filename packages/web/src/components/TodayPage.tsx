@@ -1,7 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, ListChecks, NotebookPen, UsersRound } from 'lucide-react';
-import type { CalendarEntry, CampaignListItem, Followup, Memo, TodayResult, WorkReminder } from '@insurance-crm/shared';
-import { req, api } from '../api.js';
+import { useEffect, useRef, useState } from 'react';
+import {
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ListChecks,
+  NotebookPen,
+  RefreshCw,
+} from 'lucide-react';
+import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
+import type { CalendarEntry, Followup, TodayResult, WorkReminder } from '@insurance-crm/shared';
+import { req } from '../api.js';
+import { useTodayData } from '../lib/useTodayData.js';
+import { TaskCheck } from './TaskCheck.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
 import type { IntakeStart } from './IntakePanel.js';
 
@@ -29,9 +40,15 @@ function label(key: string, form: Intl.DateTimeFormatOptions) {
   return new Date(key + 'T12:00:00+08:00').toLocaleDateString('zh-CN', { timeZone: tz, ...form });
 }
 function clock(s: string) {
-  return new Date(s).toLocaleTimeString('zh-CN', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false });
+  return new Date(s).toLocaleTimeString('zh-CN', {
+    timeZone: tz,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }
 function eventOverlaps(e: CalendarEntry, key: string) {
+  if (e.all_day && e.start.length === 10 && e.end.length === 10) return e.start <= key && key < e.end;
   const begin = Date.parse(key + 'T00:00:00+08:00');
   return Date.parse(e.start) < begin + 86400000 && Date.parse(e.end) > begin;
 }
@@ -56,41 +73,39 @@ type TaskRow = {
 export function TodayPage({
   view,
   onView,
-  onDesk,
   onIntake,
   onCampaign,
   onCustomer,
   onSource,
   revision,
+  readOnly = false,
   onBack,
 }: {
   view: TodayView;
   onView: (v: TodayView) => void;
-  onDesk: () => void;
   onIntake: (s: IntakeStart) => void;
   onCampaign: (id?: string) => void;
   onCustomer: (id: string) => void;
-  onSource: (s: TodayResult) => void;
+  onSource: (s: TodayResult | null) => void;
   revision: number;
+  readOnly?: boolean;
   onBack?: () => void;
 }) {
   const today = dayKey(new Date());
   const [anchor, setAnchor] = useState(today);
-  const [mode, setMode] = useState<'日' | '周' | '月'>(()=>window.matchMedia('(max-width: 760px)').matches?'日':'周');
-  const [source, setSource] = useState<TodayResult | null>(null);
-  const [serverTasks, setServerTasks] = useState<Followup[]>([]);
-  const [memos, setMemos] = useState<Memo[]>([]);
-  const [campaigns, setCampaigns] = useState<CampaignListItem[]>([]);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [tick, setTick] = useState(0);
+  const [mode, setMode] = useState<'日' | '周' | '月'>(() =>
+    window.matchMedia('(max-width: 760px)').matches ? '日' : '周',
+  );
+  const [homeDay, setHomeDay] = useState(today);
+  const reduceMotion = useReducedMotion();
+  const [saveError, setSaveError] = useState('');
   const [filter, setFilter] = useState('未完成');
   const [openTask, setOpenTask] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [nextDue, setNextDue] = useState('');
   const [openEvent, setOpenEvent] = useState<string | null>(null);
-  const key = view === 'calendar' ? anchor : today;
+  const key = view === 'calendar' ? anchor : homeDay >= today && homeDay < offset(today, 7) ? homeDay : today;
   const begin =
     view !== 'calendar'
       ? today
@@ -101,44 +116,22 @@ export function TodayPage({
           : key;
   const num = view !== 'calendar' ? 14 : mode === '月' ? 42 : mode === '周' ? 7 : 1;
   const end = offset(begin, num);
-  const fetchData = useCallback(
-    async (isCurrent: () => boolean) => {
-      setLoading(true);
-      setSource(null);
-      setErrors({});
-      setOpenEvent(null);
-      const params = new URLSearchParams({
-        from: new Date(begin + 'T00:00:00+08:00').toISOString(),
-        to: new Date(end + 'T00:00:00+08:00').toISOString(),
-      });
-      const handle = <T,>(name: string, work: Promise<T>, commit: (v: T) => void) =>
-        work
-          .then((v) => {
-            if (isCurrent()) commit(v);
-          })
-          .catch((e) => {
-            if (isCurrent()) setErrors((old) => ({ ...old, [name]: err(e) }));
-          });
-      await Promise.all([
-        handle('iCloud', req<TodayResult>('api/v1/today?' + params), (v) => {
-          setSource(v);
-          onSource(v);
-        }),
-        handle('CRM 待办', req<Followup[]>('api/v1/followups'), setServerTasks),
-        handle('工作备忘', req<Memo[]>('api/v1/memos'), setMemos),
-        handle('活动记录', api.getCampaigns(), setCampaigns),
-      ]);
-      if (isCurrent()) setLoading(false);
-    },
-    [begin, end, onSource],
-  );
+  const { source, liveSource, serverTasks, memos, campaigns, errors, freshness, refreshing, refresh } =
+    useTodayData({
+      begin,
+      end,
+      revision,
+      readOnly,
+    });
   useEffect(() => {
-    let current = true;
-    void fetchData(() => current);
-    return () => {
-      current = false;
-    };
-  }, [fetchData, revision, tick]);
+    onSource(liveSource);
+  }, [liveSource, onSource]);
+  useEffect(() => {
+    setOpenEvent(null);
+  }, [view, key, mode]);
+  useEffect(() => {
+    setOpenTask(null);
+  }, [view]);
   const events = source?.calendar.items ?? [];
   const original = source?.reminders.items ?? [];
   const nativeIds = new Set(original.map((t) => t.id));
@@ -174,64 +167,96 @@ export function TodayPage({
       (a.due ?? '9999').localeCompare(b.due ?? '9999') ||
       a.title.localeCompare(b.title, 'zh-CN'),
   );
-  const sourceStatus = (k: 'calendar' | 'reminders') => {
-    const s = source?.[k];
-    return !s || s.status !== 'ready' ? (
-      <p className="crm-status">
-        {loading ? '正在读取' : k === 'calendar' ? '日历待核，当前范围的空档未知' : 'iCloud 工作提醒尚未更新'}
-        {s?.message ? ' · ' + s.message : ''}
-        {s?.last_success_at ? ' · 上次成功 ' + new Date(s.last_success_at).toLocaleString('zh-CN') : ''}
-      </p>
-    ) : null;
-  };
-  const rowTask = (t: TaskRow) => {
-    const group = taskGroup(dueDay(t.due), t.done, today);
+  const sourceStatus = (kind: keyof typeof freshness, name: string) => {
+    const { state, updatedAt } = freshness[kind];
+    if (state === 'live') return null;
+    const when =
+      updatedAt &&
+      new Date(updatedAt).toLocaleString('zh-CN', {
+        timeZone: tz,
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
     return (
-      <li key={t.id}>
-        <button
-          className="crm-row"
-          onClick={() => {
-            setOpenTask(openTask === t.id ? null : t.id);
-            setNextDue(dueDay(t.due) ?? '');
-          }}
-        >
-          <ListChecks size={18} />
-          <span>
-            {t.title}
-            <small>
-              {t.native ? 'iCloud 工作待办' : 'CRM 客户待办'} · {group}
-            </small>
-          </span>
-          <time>
-            {t.due ? dueDay(t.due) + (t.due.length > 10 && !t.native?.all_day ? ' ' + clock(t.due) : '') : '未定日期'}
-          </time>
-        </button>
+      <p className="crm-source-note" role="status">
+        {state === 'cached'
+          ? name +
+            (kind === 'calendar' && freshness.calendar.partial ? ' · 部分日期缓存' : ' · 缓存') +
+            (when ? ' ' + when : '') +
+            (refreshing ? ' · 更新中' : ' · 待更新')
+          : state === 'loading'
+            ? '正在读取' + name
+            : name + '暂未读到'}
+      </p>
+    );
+  };
+  function checklistAction(t: TaskRow) {
+    if (readOnly) return;
+    if (t.native) nativeTask(t, 'done', t.due);
+    else void changeCrm(t, 'done', undefined);
+  }
+  const rowTask = (t: TaskRow) => {
+    const day = dueDay(t.due);
+    const group = taskGroup(day, t.done, today);
+    const dateText = !day
+      ? '未定日期'
+      : day === today
+        ? '今天'
+        : label(day, {
+            year: day.slice(0, 4) !== today.slice(0, 4) ? 'numeric' : undefined,
+            month: 'numeric',
+            day: 'numeric',
+          });
+    const timeText = t.due && t.due.length > 10 && !t.native?.all_day ? ' ' + clock(t.due) : '';
+    return (
+      <li key={t.id} className="crm-task-entry">
+        <div className="crm-task-line">
+          <TaskCheck
+            done={t.done}
+            disabled={readOnly || busy || Boolean(t.crm?.icloud_reminder_id && !t.native)}
+            label={(t.done ? '已完成：' : t.native ? '预览完成原提醒：' : '完成 CRM 待办：') + t.title}
+            onComplete={() => checklistAction(t)}
+          />
+          <button
+            aria-expanded={openTask === t.id}
+            className="crm-row"
+            onClick={() => {
+              setOpenTask(openTask === t.id ? null : t.id);
+              setNextDue(dueDay(t.due) ?? '');
+            }}
+          >
+            <span>
+              {t.title}
+              <small>
+                {t.native ? 'iCloud 工作待办' : 'CRM 客户待办'}
+                {(group === '逾期' || t.done) && ' · ' + group}
+              </small>
+            </span>
+            <time dateTime={t.due ?? undefined}>
+              {dateText}
+              {timeText}
+            </time>
+          </button>
+        </div>
         {openTask === t.id && (
           <div className="crm-item-detail">
             {(t.native?.notes || t.crm?.notes) && <p>{t.native?.notes ?? t.crm?.notes}</p>}
             <div className="crm-actions">
               {t.person && (
-                <button className={btn} onClick={() => onCustomer(t.person!)}>
+                <button className={btn} disabled={readOnly} onClick={() => onCustomer(t.person!)}>
                   原客户
-                </button>
-              )}
-              {t.native && !t.done && (
-                <button className={btn} onClick={() => nativeTask(t, 'done', t.due)}>
-                  完成原提醒
                 </button>
               )}
               {t.crm?.icloud_reminder_id && !t.native && (
                 <p className="crm-status">原 iCloud 提醒尚未读到，完成或改期需先核对原项。</p>
               )}
-              {t.crm && !t.crm.icloud_reminder_id && !t.done && (
-                <button className={btn} disabled={busy} onClick={() => void changeCrm(t, 'done', undefined)}>
-                  在 CRM 完成
-                </button>
-              )}
             </div>
             {!t.done && (t.native || !t.crm?.icloud_reminder_id) && (
               <div className="crm-actions">
                 <input
+                  disabled={readOnly}
                   aria-label="新到期日期"
                   className={inputCls}
                   type="date"
@@ -240,7 +265,7 @@ export function TodayPage({
                 />
                 <button
                   className={btn}
-                  disabled={!nextDue || busy}
+                  disabled={readOnly || !nextDue || busy}
                   onClick={() => (t.native ? nativeTask(t, 'open', nextDue) : void changeCrm(t, 'open', nextDue))}
                 >
                   改期
@@ -253,7 +278,7 @@ export function TodayPage({
     );
   };
   function nativeTask(t: TaskRow, status: 'done' | 'open', due: string | null) {
-    if (!t.native) return;
+    if (readOnly || !t.native) return;
     onIntake({
       text: (status === 'done' ? '完成' : '改期') + ' iCloud 原提醒「' + t.title + '」',
       item: {
@@ -269,10 +294,10 @@ export function TodayPage({
     });
   }
   async function changeCrm(t: TaskRow, status: 'done' | 'open', due: string | undefined) {
-    if (!t.crm || t.crm.icloud_reminder_id || lock.current) return;
+    if (readOnly || !t.crm || t.crm.icloud_reminder_id || lock.current) return;
     lock.current = true;
     setBusy(true);
-    setErrors((old) => ({ ...old, 保存待办: '' }));
+    setSaveError('');
     try {
       const result = await req<Followup>('api/v1/followups/' + t.crm.id, {
         method: 'PATCH',
@@ -286,9 +311,9 @@ export function TodayPage({
       const read = await req<Followup[]>('api/v1/followups?customer_id=' + t.crm.customer_id);
       if (!read.some((x) => x.id === result.id && x.status === status && (!due || dueDay(x.due_at) === due)))
         throw new Error('原待办尚未读回，请刷新核对。');
-      setTick((x) => x + 1);
+      refresh();
     } catch (e) {
-      setErrors((old) => ({ ...old, 保存待办: err(e) }));
+      setSaveError(err(e));
     } finally {
       lock.current = false;
       setBusy(false);
@@ -303,27 +328,32 @@ export function TodayPage({
     );
     const rowId = ev.id + '/' + (ev.recurrence_id ?? '');
     return (
-      <li key={rowId}>
-        <button className="crm-row crm-event" onClick={() => setOpenEvent(rowId === openEvent ? null : rowId)}>
+      <li key={rowId} className="crm-event-entry">
+        <button
+          aria-expanded={openEvent === rowId}
+          className="crm-row crm-event"
+          onClick={() => setOpenEvent(rowId === openEvent ? null : rowId)}
+        >
           <time>{ev.all_day ? '全天' : clock(ev.start) + '–' + clock(ev.end)}</time>
           <span>
             {ev.title}
-            <small>{ev.location || (ev.status === 'cancelled' ? '已取消' : 'iCloud 工作日历')}</small>
+            <small>{[ev.status === 'cancelled' && '已取消', ev.location].filter(Boolean).join(' · ')}</small>
           </span>
-          <ChevronRight size={16} />
+          <ChevronDown size={16} className="crm-expand-icon" />
         </button>
         {openEvent === rowId && (
           <div className="crm-item-detail">
             <p className="crm-note-line">{ev.description}</p>
             <div className="crm-actions">
               {binding && (
-                <button className={btn} onClick={() => onCampaign(binding.id)}>
+                <button className={btn} disabled={readOnly} onClick={() => onCampaign(binding.id)}>
                   打开原活动与成员
                 </button>
               )}
               {ev.editable ? (
                 <button
                   className={btn}
+                  disabled={readOnly}
                   onClick={() =>
                     onIntake({
                       text: '更新 iCloud 原日程「' + ev.title + '」',
@@ -355,155 +385,194 @@ export function TodayPage({
   const selectedEvents = events.filter((e) => eventOverlaps(e, key));
   const due = tasks.filter((t) => !t.done && t.due && dueDay(t.due)! <= today);
   const filtered = tasks.filter(
-    (t) => filter === '全部' || (filter === '未完成' ? !t.done : taskGroup(dueDay(t.due), t.done, today) === filter),
+    (t) =>
+      filter === '全部' || (filter === '未完成' ? !t.done : taskGroup(dueDay(t.due), t.done, today) === filter),
   );
+  function dayButton(d: string, selected: string, choose: (day: string) => void, month = false) {
+    const count = events.filter((e) => eventOverlaps(e, d)).length;
+    const countText =
+      freshness.calendar.state === 'live'
+        ? count + ' 项日程'
+        : count
+          ? '缓存中有 ' + count + ' 项日程'
+          : '日程待更新';
+    return (
+      <button
+        type="button"
+        key={d}
+        className={d === selected ? 'selected' : ''}
+        aria-label={label(d, { month: 'long', day: 'numeric', weekday: 'long' }) + '，' + countText}
+        aria-pressed={d === selected}
+        onClick={() => choose(d)}
+      >
+        {d === selected && (
+          <motion.span
+            className="crm-date-selection"
+            layoutId={view + '-selected-date'}
+            transition={{ duration: reduceMotion ? 0 : 0.18 }}
+          />
+        )}
+        {!month && <small>{label(d, { weekday: 'short' })}</small>}
+        <strong>{Number(d.slice(-2))}</strong>
+        <span className={'crm-date-marker' + (count ? ' filled' : '')} aria-hidden="true" />
+      </button>
+    );
+  }
+  const agenda = (
+    <>
+      {sourceStatus('calendar', 'iCloud 工作日历')}
+      <div key={key} className="crm-agenda-day">
+        {(view !== 'home' || key !== today) && (
+          <h3 className="crm-day-heading">{label(key, { month: 'long', day: 'numeric', weekday: 'long' })}</h3>
+        )}
+        <ul>{selectedEvents.map(eventRow)}</ul>
+        {freshness.calendar.state === 'live' && !selectedEvents.length && (
+          <p className="crm-empty">当天没有已约日程。</p>
+        )}
+      </div>
+    </>
+  );
+  const taskSources = (
+    <>
+      {sourceStatus('reminders', 'iCloud 工作提醒')}
+      {sourceStatus('tasks', 'CRM 待办')}
+    </>
+  );
+  const tasksReady = freshness.reminders.state === 'live' && freshness.tasks.state === 'live';
   return (
-    <div className="crm-today">
-      <header className="crm-page-head">
+    <div className="crm-today" data-view={view}>
+      <header className="crm-page-head crm-today-head">
         <div>
-          <p className="crm-eyebrow">
-            {view === 'home'
-              ? label(today, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
-              : '今日'}
-          </p>
-          <h1>{view === 'home' ? '今日' : view === 'calendar' ? '工作日历' : '全部待办'}</h1>
+          <h1>{view === 'home' ? 'Today' : view === 'calendar' ? '工作日历' : '全部待办'}</h1>
+          {view === 'home' && (
+            <p className="crm-page-date">
+              {label(today, { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}
+            </p>
+          )}
         </div>
         <div className="crm-actions">
-          {view !== 'home' && (
-            <button className={btn} onClick={() => (onBack ? onBack() : onView('home'))}>
-              {onBack ? '回原客户' : '返回今日'}
+          {view !== 'home' && onBack && (
+            <button className={btn} onClick={onBack}>
+              <ChevronLeft size={16} />
+              回原客户
             </button>
           )}
-          <button className={btn} onClick={() => setTick((x) => x + 1)}>
-            刷新
+          <button
+            className="crm-refresh"
+            aria-label="刷新数据"
+            title="刷新数据"
+            disabled={readOnly || refreshing}
+            aria-busy={refreshing}
+            onClick={refresh}
+          >
+            <RefreshCw size={17} aria-hidden="true" />
           </button>
           {view === 'home' && (
-            <>
-              <button className={btn} onClick={onDesk}>
-                <UsersRound size={16} />
-                继续筛客
-              </button>
-              <button className={btnPrimary} onClick={() => onIntake({})}>
-                <NotebookPen size={16} />
-                记一笔
-              </button>
-            </>
+            <button className={btnPrimary + ' crm-record'} disabled={readOnly} onClick={() => onIntake({})}>
+              <NotebookPen size={17} aria-hidden="true" />
+              记一笔
+            </button>
           )}
         </div>
       </header>
-      {Object.entries(errors)
-        .filter(([, v]) => v)
-        .map(([k, v]) => (
-          <p role="alert" key={k} className="crm-error">
-            {k} · {v}
-          </p>
-        ))}
+      {errors['设备缓存'] && (
+        <p role="status" className="crm-source-note">
+          设备缓存 · {errors['设备缓存']}
+        </p>
+      )}
+      {saveError && (
+        <p role="alert" className="crm-error">
+          待办保存失败 · {saveError}
+        </p>
+      )}
       {view === 'home' && (
-        <>
-          <div className="crm-columns">
-            <section className="crm-section">
-              <header className="crm-section-head">
-                <h2>
-                  <CalendarDays size={18} />
-                  今天已约
-                </h2>
-                <button
-                  className="crm-link"
-                  onClick={() => {
-                    setAnchor(today);
-                    onView('calendar');
-                  }}
-                >
-                  完整日历
-                </button>
-              </header>
-              {sourceStatus('calendar')}
-              <ul>{selectedEvents.map(eventRow)}</ul>
-              {source?.calendar.status === 'ready' && !selectedEvents.length && (
-                <p className="crm-empty">今天没有已约日程。</p>
-              )}
-            </section>
-            <section className="crm-section">
-              <header className="crm-section-head">
-                <h2>
-                  <ListChecks size={18} />
-                  今天要做
-                </h2>
-                <button className="crm-link" onClick={() => onView('tasks')}>
-                  全部待办
-                </button>
-              </header>
-              {sourceStatus('reminders')}
-              <ul>{due.slice(0, 6).map(rowTask)}</ul>
-              {!loading && !due.length && <p className="crm-empty">已读取的工作中没有到期事项。</p>}
-            </section>
-          </div>
-          <section className="crm-section">
+        <div className="crm-overview">
+          <section className="crm-section crm-schedule" aria-labelledby="crm-agenda-title">
             <header className="crm-section-head">
-              <h2>未来一周</h2>
-              <button className="crm-link" onClick={() => onCampaign()}>
-                活动记录
+              <h2 id="crm-agenda-title">
+                <CalendarDays size={19} />
+                工作日程
+              </h2>
+              <button
+                className="crm-section-link"
+                onClick={() => {
+                  setAnchor(key);
+                  onView('calendar');
+                }}
+              >
+                完整日历
+                <ChevronRight size={15} />
               </button>
             </header>
-            <div className="crm-week">
-              {days.slice(0, 7).map((d) => (
-                <button
-                  key={d}
-                  className={d === today ? 'selected' : ''}
-                  onClick={() => {
-                    setAnchor(d);
-                    setMode('日');
-                    onView('calendar');
-                  }}
-                >
-                  <small>{label(d, { weekday: 'short' })}</small>
-                  <strong>{Number(d.slice(-2))}</strong>
-                  <span>
-                    {source?.calendar.status === 'ready'
-                      ? events.filter((e) => eventOverlaps(e, d)).length + ' 项'
-                      : '待读取'}
-                  </span>
-                </button>
-              ))}
+            <div className="crm-week crm-agenda-week" role="group" aria-label="未来七天">
+              {days.slice(0, 7).map((d) => dayButton(d, key, setHomeDay))}
             </div>
+            {agenda}
           </section>
-          <section className="crm-section">
+          <section className="crm-section crm-tasks" aria-labelledby="crm-tasks-title">
             <header className="crm-section-head">
-              <h2>最近工作备忘</h2>
-              <button className="crm-link" onClick={() => onIntake({})}>
-                记一笔
+              <h2 id="crm-tasks-title">
+                <ListChecks size={19} />
+                到期待办
+              </h2>
+              <button className="crm-section-link" onClick={() => onView('tasks')}>
+                全部待办
+                <ChevronRight size={15} />
               </button>
             </header>
+            {taskSources}
+            <ul>{due.slice(0, 6).map(rowTask)}</ul>
+            {tasksReady && !due.length && <p className="crm-empty">今天没有到期或逾期的待办。</p>}
+          </section>
+          <section className="crm-section crm-memos" aria-labelledby="crm-memos-title">
+            <header className="crm-section-head">
+              <h2 id="crm-memos-title">
+                <NotebookPen size={19} />
+                最近备忘
+              </h2>
+            </header>
+            {sourceStatus('memos', 'CRM 备忘')}
             {memos.slice(0, 8).map((m) => (
               <article className="crm-memo" key={m.id}>
-                <time>{dayKey(m.created_at)}</time>
+                <time dateTime={m.created_at}>
+                  {label(dayKey(m.created_at), { month: 'short', day: 'numeric' })}
+                </time>
                 <div>
                   {m.title && <strong>{m.title}</strong>}
                   <p>{m.body}</p>
                 </div>
                 {m.customer_id && (
-                  <button className="crm-link" onClick={() => onCustomer(m.customer_id!)}>
+                  <button disabled={readOnly} className="crm-link" onClick={() => onCustomer(m.customer_id!)}>
                     原客户
                   </button>
                 )}
               </article>
             ))}
-            {!loading && !errors['工作备忘'] && !memos.length && <p className="crm-empty">暂无工作备忘。</p>}
+            {freshness.memos.state === 'live' && !memos.length && <p className="crm-empty">暂无工作备忘。</p>}
           </section>
-        </>
+        </div>
       )}
       {view === 'tasks' && (
         <section className="crm-section">
-          <div className="crm-segments">
-            {['未完成', '逾期', '今天', '以后', '未定日期', '已完成', '全部'].map((s) => (
-              <button aria-pressed={s === filter} key={s} onClick={() => setFilter(s)}>
-                {s}
-              </button>
-            ))}
-          </div>
-          {sourceStatus('reminders')}
+          <LayoutGroup id="today-task-filters">
+            <div className="crm-segments crm-filter-segments" role="group" aria-label="筛选待办">
+              {['未完成', '逾期', '今天', '以后', '未定日期', '已完成', '全部'].map((s) => (
+                <button aria-pressed={s === filter} key={s} onClick={() => setFilter(s)}>
+                  {s === filter && (
+                    <motion.span
+                      className="crm-selection"
+                      layoutId="selection"
+                      transition={{ duration: reduceMotion ? 0 : 0.18 }}
+                    />
+                  )}
+                  <span>{s}</span>
+                </button>
+              ))}
+            </div>
+          </LayoutGroup>
+          {taskSources}
           <ul>{filtered.map(rowTask)}</ul>
-          {!loading && !filtered.length && <p className="crm-empty">已读取的工作中暂无此类待办。</p>}
+          {tasksReady && !filtered.length && <p className="crm-empty">暂无此类待办。</p>}
         </section>
       )}
       {view === 'calendar' && (
@@ -531,46 +600,52 @@ export function TodayPage({
               <button
                 className={btn}
                 aria-label="下个日期范围"
-                onClick={() => setAnchor(mode === '月' ? monthStart(anchor, 1) : offset(anchor, mode === '周' ? 7 : 1))}
+                onClick={() =>
+                  setAnchor(mode === '月' ? monthStart(anchor, 1) : offset(anchor, mode === '周' ? 7 : 1))
+                }
               >
                 <ChevronRight size={16} />
               </button>
             </div>
-            <div className="crm-segments">
-              {(['日', '周', '月'] as const).map((v) => (
-                <button key={v} aria-pressed={v === mode} onClick={() => setMode(v)}>
-                  {v}
-                </button>
-              ))}
-            </div>
-            <button className="crm-link" onClick={() => onCampaign()}>
+            <LayoutGroup id="today-calendar-mode">
+              <div className="crm-segments" role="group" aria-label="日历视图">
+                {(['日', '周', '月'] as const).map((v) => (
+                  <button key={v} aria-pressed={v === mode} onClick={() => setMode(v)}>
+                    {v === mode && (
+                      <motion.span
+                        className="crm-selection"
+                        layoutId="selection"
+                        transition={{ duration: reduceMotion ? 0 : 0.18 }}
+                      />
+                    )}
+                    <span>{v}</span>
+                  </button>
+                ))}
+              </div>
+            </LayoutGroup>
+            <button disabled={readOnly} className="crm-link" onClick={() => onCampaign()}>
               活动记录
             </button>
           </div>
-          {sourceStatus('calendar')}
-          <p className="crm-period">
-            {begin} 至 {offset(end, -1)} · 北京时间
-          </p>
           {mode !== '日' && (
-            <div className={'crm-week ' + (mode === '月' ? 'crm-month' : '')}>
-              {days.map((d) => (
-                <button className={d === anchor ? 'selected' : ''} onClick={() => setAnchor(d)} key={d}>
-                  <small>{label(d, { weekday: 'short' })}</small>
-                  <strong>{Number(d.slice(-2))}</strong>
-                  <span>
-                    {source?.calendar.status === 'ready'
-                      ? events.filter((e) => eventOverlaps(e, d)).length + ' 项'
-                      : '待读取'}
-                  </span>
-                </button>
-              ))}
-            </div>
+            <>
+              <p className="crm-period">
+                {label(begin, { month: 'long', day: 'numeric' })} 至{' '}
+                {label(offset(end, -1), { month: 'long', day: 'numeric' })} · 北京时间
+              </p>
+              {mode === '月' && (
+                <div className="crm-weekdays" aria-hidden="true">
+                  {['一', '二', '三', '四', '五', '六', '日'].map((day) => (
+                    <span key={day}>周{day}</span>
+                  ))}
+                </div>
+              )}
+              <div className={'crm-week' + (mode === '月' ? ' crm-month' : '')} role="group" aria-label="选择日期">
+                {days.map((d) => dayButton(d, anchor, setAnchor, mode === '月'))}
+              </div>
+            </>
           )}
-          <h3 className="crm-day-heading">{label(anchor, { month: 'long', day: 'numeric', weekday: 'long' })}</h3>
-          <ul>{selectedEvents.map(eventRow)}</ul>
-          {source?.calendar.status === 'ready' && !selectedEvents.length && (
-            <p className="crm-empty">工作日历中没有已约日程。</p>
-          )}
+          {agenda}
         </section>
       )}
     </div>

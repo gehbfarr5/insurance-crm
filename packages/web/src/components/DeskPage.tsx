@@ -45,6 +45,7 @@ export function DeskPage({
 
   useEffect(() => {
     const reqId = ++reqRef.current;
+    if (!active) return;
     setLoading(true);
     const t = window.setTimeout(async () => {
       try {
@@ -66,7 +67,7 @@ export function DeskPage({
       }
     }, 180);
     return () => window.clearTimeout(t);
-  }, [filters, offset, reloadKey, onUnauthorized,revision]);
+  }, [active, filters, offset, reloadKey, onUnauthorized, revision]);
 
   const patchFilters = useCallback((patch: Partial<DeskFilters>) => {
     setFilters((f) => ({ ...f, ...patch }));
@@ -155,8 +156,8 @@ export function DeskPage({
 
   return (
     <div data-detail={drawerOpen && active ? 'open' : undefined} className="crm-desk flex min-h-[calc(100dvh-3rem)] flex-col bg-[var(--background)] md:h-[calc(100dvh-3rem)] md:bg-[var(--card)]">
-      <div className="crm-desk-header"><div><p className="crm-eyebrow">工作台</p><h1>客户</h1></div>
-        <div className="crm-actions"><button className={btn} onClick={onCalendar}>查看空档</button><button className={btn} onClick={()=>onCall(null)}>记通话</button></div></div>
+      <div className="crm-desk-header"><div><h1>客户</h1></div>
+        <div className="crm-actions"><button className={btn} onClick={()=>onCall(null)}>记通话</button></div></div>
       <FilterBar
         filters={filters}
         total={total}
