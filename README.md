@@ -1,7 +1,7 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **当前版本**：`v1.3.0`（详见 [CHANGELOG.md](./CHANGELOG.md)）
+> **当前版本**：`v1.4.0`（详见 [CHANGELOG.md](./CHANGELOG.md)）
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
@@ -9,7 +9,11 @@
 
 ---
 
-## 当前运行与客户经营流程
+## 网页 v1.4 · 今日与客户
+
+「今日」整合工作日历、提醒和工作备忘。「客户」承接筛客、系统电话返回登记、沟通历史和活动成员。顾问可用键盘录入，从最终原文和指定的目的地逐项确认。连接能力及执行结果以页面读回为准。[网页方案与验收](docs/crm-web-v1-design.md) · [写入规范](docs/muse-sync-contract.md)
+
+## 2026 年 12 月 1 日历史基线
 
 2026 年 12 月 1 日复核，生产运行 `24e5740`。顾问网页、平台会出席和整场复盘可用。首邀仍需在时间轴和活动名单分别登记，逐客户会后判断与既有待办也需跨入口交接。正式服务端有 23 个 MCP 工具，原 MUSE 会话尚未取得 CRM 调用回执。[流程实测、同步现状与验收顺序](docs/customer-workflow-status-2026-12-01.md)
 
