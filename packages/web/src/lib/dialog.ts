@@ -41,21 +41,26 @@ export async function closeTopLayer(el: HTMLDialogElement): Promise<void> {
 }
 
 /** Syncs a controlled `open` flag with a native modal <dialog>, routing Esc / backdrop clicks through closeTopLayer. */
-export function useDialogControl(open: boolean, onClose: () => void) {
+export function useDialogControl(open: boolean, onClose: () => void, docked = false) {
   const ref = useRef<HTMLDialogElement>(null);
   const onCloseRef = useRef(onClose);
+  const switchedMode = useRef(false);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
+    if (open && d.open && d.matches(':modal') === docked) {
+      switchedMode.current = true;
+      d.close();
+    }
     if (open && !d.open) {
-      d.showModal();
+      if (docked) d.show(); else d.showModal();
       notifyTopLayerChanged();
     } else if (!open && d.open) {
       void closeTopLayer(d);
     }
-  }, [open]);
+  }, [open, docked]);
 
   useEffect(() => {
     const d = ref.current;
@@ -67,16 +72,20 @@ export function useDialogControl(open: boolean, onClose: () => void) {
       }
     };
     const onNativeClose = () => {
+      if(switchedMode.current){switchedMode.current=false;return;}
       onCloseRef.current();
       notifyTopLayerChanged();
     };
     const onClick = (e: MouseEvent) => {
       if (e.target === d) void closeTopLayer(d);
     };
+    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape' && d.open && !d.matches(':modal')){e.preventDefault();void closeTopLayer(d);}};
+    d.addEventListener('keydown',onKey);
     d.addEventListener('cancel', onCancel);
     d.addEventListener('close', onNativeClose);
     d.addEventListener('click', onClick);
     return () => {
+      d.removeEventListener('keydown',onKey);
       d.removeEventListener('cancel', onCancel);
       d.removeEventListener('close', onNativeClose);
       d.removeEventListener('click', onClick);

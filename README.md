@@ -13,6 +13,10 @@
 
 「今日」整合工作日历、提醒和工作备忘。「客户」承接筛客、系统电话返回登记、沟通历史和活动成员。顾问可用键盘录入，从最终原文和指定的目的地逐项确认。连接能力及执行结果以页面读回为准。[网页方案与验收](docs/crm-web-v1-design.md) · [写入规范](docs/muse-sync-contract.md)
 
+模型入口支持 DeepSeek API、已登录的 Antigravity CLI 和自定义 HTTPS Chat Completions API。DeepSeek 和自定义端点可通过服务端私有环境配置；Mac 客户端用独立令牌向 CRM 领取草稿任务。Mac 离线时对应入口会显示不可用。配置名称见 [.env.example](./.env.example)，运行方式见 [模型工作机](./docs/intake-model-worker.md)。
+
+顾问随后报告已从 Agent 完成 CRM 的写入和查询。网页使用独立的拟稿入口，MUSE 可继续沿原工作方式调用 CRM。
+
 ## 2026 年 12 月 1 日历史基线
 
 2026 年 12 月 1 日复核，生产运行 `24e5740`。顾问网页、平台会出席和整场复盘可用。首邀仍需在时间轴和活动名单分别登记，逐客户会后判断与既有待办也需跨入口交接。正式服务端有 23 个 MCP 工具，原 MUSE 会话尚未取得 CRM 调用回执。[流程实测、同步现状与验收顺序](docs/customer-workflow-status-2026-12-01.md)

@@ -1,3 +1,4 @@
+import { canAccessCrmWorkflow, registerWorkflowRest } from './workflow.js';
 import {
   CallIntakePreviewInputSchema,
   CampaignAttendanceInputSchema,
@@ -16,6 +17,8 @@ import {
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { queryDesk } from '../services/desk.js';
+import {registerPlannerRoutes} from './planner.js';
+import type {PlannerIntake} from '../services/planner-intake.js';
 import {
   type GoogleSyncService,
   GoogleWriteLockedError,
@@ -90,6 +93,7 @@ export function registerApiRoutes(
     remindersSync: RemindersSyncService;
     googleSync: GoogleSyncService;
     kjgxService: KjgxWritebackService;
+    planner: PlannerIntake;
     authMode: 'bearer' | 'dev';
     keyMap: Map<string, string>;
   },
@@ -100,7 +104,7 @@ export function registerApiRoutes(
     followup: Awaited<ReturnType<CrmStore['upsertFollowup']>>,
     actor: ActorContext,
   ) => {
-    if (!remindersSync.isConfigured || !remindersSync.writeEnabled) return followup;
+    if (followup.external_sync_allowed === false || !remindersSync.isConfigured || !remindersSync.writeEnabled) return followup;
     try {
       const detail = await store.getCustomer360(followup.customer_id);
       const res = await remindersSync.pushFollowup(followup, detail.customer, actor);
@@ -127,6 +131,9 @@ export function registerApiRoutes(
     });
 
     const actorOf = (req: FastifyRequest) => (req as FastifyRequest & { crmActor: ActorContext }).crmActor;
+    registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError);
+
+    registerWorkflowRest(v1, store, actorOf, handleRouteError);
 
     v1.get('/dashboard', async () => store.getDashboard());
 
@@ -279,7 +286,8 @@ export function registerApiRoutes(
           title: body.title ?? existing.title,
         });
         const actor = actorOf(req);
-        const updated = await store.upsertFollowup(input, actor);
+        if (body.destination !== undefined && body.destination !== 'crm_only') throw new ValidationError('未知待办目的地');
+        const updated = await store.upsertFollowup(input, body.destination === 'crm_only' ? { ...actor, crmOnly: true } : actor);
         return await autoPushFollowup(updated, actor);
       } catch (err) {
         return handleRouteError(err, reply);
@@ -291,6 +299,10 @@ export function registerApiRoutes(
     v1.post('/campaigns', async (req, reply) => {
       try {
         const input = CreateCampaignInputSchema.parse(req.body);
+        if ((input.status === 'cancelled' || input.event_binding !== undefined || input.cancellation_reason !== undefined ||
+            input.cancellation_source !== undefined) && !canAccessCrmWorkflow(actorOf(req), 'crm_create_campaign')) {
+          return reply.code(403).send({ error: 'FORBIDDEN', message: '该身份尚未获得取消或关联原事件的权限' });
+        }
         return reply.code(201).send(await store.createCampaign(input, actorOf(req)));
       } catch (err) {
         return handleRouteError(err, reply);
@@ -301,6 +313,10 @@ export function registerApiRoutes(
       try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
         const input = UpdateCampaignInputSchema.parse(req.body);
+        if ((input.status === 'cancelled' || input.event_binding !== undefined || input.cancellation_reason !== undefined ||
+            input.cancellation_source !== undefined) && !canAccessCrmWorkflow(actorOf(req), 'crm_update_campaign')) {
+          return reply.code(403).send({ error: 'FORBIDDEN', message: '该身份尚未获得取消或关联原事件的权限' });
+        }
         return await store.updateCampaign(id, input, actorOf(req));
       } catch (err) {
         return handleRouteError(err, reply);
@@ -572,6 +588,7 @@ export function registerApiRoutes(
 
       const items = [];
       for (const f of openFollowups) {
+        if (f.external_sync_allowed === false) continue;
         let cust = custMap.get(f.customer_id);
         if (!cust) {
           try {
@@ -627,6 +644,7 @@ export function registerApiRoutes(
 
         for (const ack of body.items) {
           const existing = byId.get(ack.followup_id);
+          if (existing?.external_sync_allowed === false) throw new ValidationError('此待办仅保存在 CRM');
           if (!existing) {
             throw new NotFoundError(`Followup ${ack.followup_id} not found`);
           }

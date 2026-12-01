@@ -14,7 +14,7 @@ export function DeskCardList({
   loading: boolean;
   onOpen: (c: DeskCustomer) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
-  onDial: (c: DeskCustomer) => void;
+  onDial: (c: DeskCustomer) => boolean;
 }) {
   return (
     <div
@@ -42,7 +42,7 @@ export function DeskCardList({
                   {bio && <span className="tnum shrink-0 text-[13px] text-[color:var(--muted-foreground)]">{bio}</span>}
                 </div>
                 <p className="mt-0.5 truncate text-[13px] text-[color:var(--muted-foreground)]">
-                  {c.address || '未填写居住地址'}
+                  {c.address || '地址待补'}
                 </p>
               </div>
               <div className="shrink-0 text-right">

@@ -9,14 +9,17 @@ import type {
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ApiRequestError, ApiUnauthorizedError, api } from '../api.js';
+import { CampaignBinding } from './CampaignBinding.js';
+import { MemberReview } from './MemberReview.js';
 import { fmtDateTime } from '../lib/format.js';
 import { badgeCls, btn, btnPrimary, inputCls, selectCls } from '../lib/ui.js';
 
-const STATUS_LABEL: Record<Campaign['status'], string> = {
+const STATUS_LABEL: Record<string, string> = {
   draft: '草稿',
   active: '进行中',
   completed: '已完成',
   archived: '已归档',
+  cancelled:'已取消',
 };
 
 const STAGE_LABEL: Record<CampaignMember['stage'], string> = {
@@ -42,6 +45,7 @@ const textArea = `${inputCls} h-auto min-h-24 w-full resize-y py-2`;
 
 type Member = CampaignListItem['members'][number];
 type CampaignFields = Pick<Campaign, 'name' | 'status'> & {
+  cancellation_reason:string; cancellation_source:string;
   source_name: string;
   event_date: string;
   notes: string;
@@ -57,6 +61,8 @@ function toFields(campaign?: Campaign): CampaignFields {
     event_date: fmtDateTime(campaign?.event_date).replace(' ', 'T'),
     status: campaign?.status ?? 'active',
     notes: campaign?.notes ?? '',
+    cancellation_reason: (campaign as (Campaign & {cancellation_reason?:string}) | undefined)?.cancellation_reason ?? '',
+    cancellation_source:(campaign as (Campaign & {cancellation_source?:string}) | undefined)?.cancellation_source ?? '',
   };
 }
 
@@ -130,6 +136,8 @@ function CampaignEditor({
               ))}
             </select>
           </label>
+          {String(fields.status)==='cancelled' && <><label className={formLabel}>取消原因<input required className={inputCls} value={fields.cancellation_reason} onChange={e=>updateField('cancellation_reason',e.target.value)}/></label>
+            <label className={formLabel}>决定来源<input required className={inputCls} value={fields.cancellation_source} onChange={e=>updateField('cancellation_source',e.target.value)}/></label></>}
           <label className={`${formLabel} sm:col-span-2`}>
             活动备注与复盘
             <textarea className={textArea} value={fields.notes} onChange={(e) => updateField('notes', e.target.value)}
@@ -208,14 +216,18 @@ function CampaignRoster({
   busy,
   onUnauthorized,
   onSaveMember,
-  onAttendance,
+  onAttendance, onCustomer, reload,
 }: {
   campaign: CampaignListItem;
   busy: boolean;
   onUnauthorized: () => void;
+  onCustomer:(id:string)=>void; reload:()=>Promise<void>;
   onSaveMember: (selection: MemberSelection, fields: MemberFields) => Promise<boolean>;
-  onAttendance: (member: Member, outcome: CampaignAttendance['outcome']) => void;
+  onAttendance: (member: Member, outcome: CampaignAttendance['outcome'], reason?:string) => void;
 }) {
+  const [review,setReview]=useState<string | null>(null);
+  const [correcting,setCorrecting]=useState<{member:Member;outcome:CampaignAttendance['outcome']} | null>(null);
+  const [reason,setReason]=useState('');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Awaited<ReturnType<typeof api.searchCustomers>>>();
   const [searching, setSearching] = useState(false);
@@ -318,9 +330,12 @@ function CampaignRoster({
           <li key={member.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <strong className="min-w-0 break-words">{member.customer_name}</strong>
+                <button type="button" className="crm-link" onClick={()=>onCustomer(member.customer_id)}>{member.customer_name}</button>
                 <span className={badgeCls()} title="跟进阶段">{STAGE_LABEL[member.stage]}</span>
               </div>
+              {member.round2_notes && <p className={muted}>顾问判断 · {member.round2_notes}</p>}
+              {Boolean(member.attendance_history?.length) && <details className={muted}><summary>出席更正记录</summary>{(member.attendance_history??[]).map(h=><p key={h.id}>{fmtDateTime(h.occurred_at)} · {h.previous_outcome ? ATTENDANCE_LABEL[h.previous_outcome]+' → ':''}{ATTENDANCE_LABEL[h.outcome]} · {h.recorded_by_actor}{h.correction_reason?' · '+h.correction_reason:''}</p>)}</details>}
+              {member.reviews?.map(r=><p key={r.interaction_id} className={muted}>{[r.quote,r.judgment,r.followup_id?'已关联原待办':''].filter(Boolean).join(' · ')}</p>)}
               {member.invite_result && <p className={`${muted} whitespace-pre-wrap break-words`}>邀约 · {member.invite_result}</p>}
               <div className={`${muted} flex flex-wrap items-center gap-2`}>
                 <span>出席</span>
@@ -333,10 +348,11 @@ function CampaignRoster({
             <div className="flex shrink-0 flex-wrap items-center gap-1.5" aria-label={`${member.customer_name}的名单操作`}>
               <button type="button" className={btn} disabled={busy} aria-label={`编辑 ${member.customer_name} 的邀约`}
                 onClick={() => editMember(member)}>编辑邀约</button>
+              <button type="button" className={btn} onClick={()=>setReview(member.id)}>记会后沟通</button>
               {(['attended', 'not_attended'] as const).map((outcome) => (
                 <button key={outcome} type="button" className={btn} disabled={busy || member.attendance?.outcome === outcome}
                   aria-label={`将 ${member.customer_name} 标为${ATTENDANCE_LABEL[outcome]}`}
-                  onClick={() => onAttendance(member, outcome)}>
+                  onClick={() => {if(member.attendance){setReason('');setCorrecting({member,outcome});}else onAttendance(member,outcome);}}>
                   {outcome === 'attended' ? '记到场' : '记未到场'}
                 </button>
               ))}
@@ -344,20 +360,26 @@ function CampaignRoster({
           </li>
         ))}
       </ul>
+      {correcting && <form className="crm-review" onSubmit={e=>{e.preventDefault();onAttendance(correcting.member,correcting.outcome,reason.trim());setCorrecting(null);}}>
+        <label>更正 {correcting.member.customer_name} 的出席 · {ATTENDANCE_LABEL[correcting.outcome]}<input className={inputCls} required value={reason} onChange={e=>setReason(e.target.value)} placeholder="更正原因"/></label>
+        <div className="crm-actions"><button type="button" className={btn} onClick={()=>setCorrecting(null)}>取消</button><button className={btnPrimary} disabled={!reason.trim()}>确认更正</button></div></form>}
+      {review && campaign.members.filter(m=>m.id===review).map(m=><MemberReview key={m.id} member={m} campaignId={campaign.id} close={()=>setReview(null)} reload={reload}/>)}
     </section>
   );
 }
 
 export function CampaignsPage({
-  onToast,
+  focus,onCustomer,onToast,
   onUnauthorized,
 }: {
+  focus:{id:string;sequence:number} | null; onCustomer:(id:string)=>void;
   onToast: (message: string) => void;
   onUnauthorized: () => void;
 }) {
   const [campaigns, setCampaigns] = useState<CampaignListItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [editor, setEditor] = useState<Editor | null>(null);
+  useEffect(()=>{if(focus){setSelectedId(focus.id);setEditor(null);}},[focus]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [listError, setListError] = useState('');
@@ -366,6 +388,7 @@ export function CampaignsPage({
   const isMutating = useRef(false);
   const busy = loading || saving;
   const ordered = [...campaigns].sort((a, b) => (b.event_date ?? b.created_at).localeCompare(a.event_date ?? a.created_at));
+  const [archiveQuery,setArchiveQuery]=useState('');
   const campaign = ordered.find((item) => item.id === selectedId) ?? ordered[0];
   const latestEdit = editor?.kind === 'edit' ? campaigns.find((item) => item.id === editor.campaign.id) : undefined;
   const isOutdated = editor?.kind === 'edit' && latestEdit !== undefined && latestEdit.updated_at !== editor.campaign.updated_at;
@@ -424,6 +447,7 @@ export function CampaignsPage({
       event_date: fields.event_date ? new Date(fields.event_date).toISOString() : null,
       status: fields.status,
       notes: fields.notes.trim() ? fields.notes : null,
+      ...(String(fields.status)==='cancelled'?{cancellation_reason:fields.cancellation_reason.trim(),cancellation_source:fields.cancellation_source.trim()}:{}),
     };
     const created = editor.kind === 'create' ? editor.pending ?? { request_id: editor.requestId, ...values } : null;
 
@@ -441,6 +465,7 @@ export function CampaignsPage({
           ...(fields.name !== initial.name ? { name: values.name } : {}),
           ...(fields.source_name !== initial.source_name ? { source_name: values.source_name } : {}),
           ...(fields.event_date !== initial.event_date ? { event_date: values.event_date } : {}),
+          ...(String(fields.status)==='cancelled'?{cancellation_reason:fields.cancellation_reason.trim(),cancellation_source:fields.cancellation_source.trim()}:{}),
           ...(fields.status !== initial.status ? { status: values.status } : {}),
           ...(fields.notes !== initial.notes ? { notes: values.notes } : {}),
         });
@@ -476,11 +501,12 @@ export function CampaignsPage({
     }, existing ? '邀约已保存' : '客户已加入名单');
   };
 
-  const recordAttendance = (campaignId: string, member: Member, outcome: CampaignAttendance['outcome']) => {
+  const recordAttendance = (campaignId: string, member: Member, outcome: CampaignAttendance['outcome'],reason?:string) => {
     void mutate(async () => {
       const attendance = await api.saveCampaignAttendance(campaignId, member.customer_id, {
         outcome,
         previous_attendance_id: member.attendance?.id ?? null,
+        ...(reason?{correction_reason:reason}:{}),
       });
       setCampaigns((previous) => previous.map((item) => item.id === campaignId
         ? { ...item, members: item.members.map((row) => row.id === member.id ? { ...row, attendance } : row) }
@@ -511,8 +537,9 @@ export function CampaignsPage({
       <div className="grid items-start gap-4 md:grid-cols-[15rem_minmax(0,1fr)]">
         <aside aria-label="平台会档案列表" className={`${card} p-2`}>
           {!loading && !listError && ordered.length === 0 && <p className={`${muted} p-2`}>暂无平台会。</p>}
+          <input className={inputCls} aria-label="查找活动名称或日期" placeholder="按名称或日期查找" value={archiveQuery} onChange={e=>setArchiveQuery(e.target.value)}/>
           <ul className="space-y-1">
-            {ordered.map((item) => (
+            {ordered.filter(c=>[c.name,c.event_date?.slice(0,10)].join(' ').includes(archiveQuery.trim())).map((item) => (
               <li key={item.id}>
                 <button type="button" aria-current={campaign?.id === item.id ? 'true' : undefined} disabled={busy || !!editor}
                   className={`flex w-full min-w-0 flex-col gap-1 rounded-md px-3 py-2.5 text-left text-[13px] disabled:cursor-default ${
@@ -553,13 +580,14 @@ export function CampaignsPage({
                     onClick={() => { setActionError(''); setEditor({ kind: 'edit', campaign }); }}>编辑活动</button>
                 </header>
                 <div className="space-y-1 border-t border-[var(--card-border)] pt-3">
+                  <CampaignBinding key={campaign.id} campaign={campaign} onChanged={load}/>
                   <h3 className="text-[13px] font-medium">活动备注与复盘</h3>
                   <p className={`${muted} whitespace-pre-wrap break-words`}>{campaign.notes || '暂无记录。'}</p>
                 </div>
               </section>
               <CampaignRoster key={campaign.id} campaign={campaign} busy={busy || !!listError} onUnauthorized={onUnauthorized}
                 onSaveMember={(selection, fields) => saveMember(campaign.id, selection, fields)}
-                onAttendance={(member, outcome) => recordAttendance(campaign.id, member, outcome)} />
+                onCustomer={onCustomer} reload={load} onAttendance={(member, outcome,reason) => recordAttendance(campaign.id, member, outcome,reason)} />
             </>
           )}
         </div>

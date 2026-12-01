@@ -1,10 +1,19 @@
 import crypto from 'node:crypto';
 import {
   type AuditLogEntry,
+  type AttendanceHistoryItem,
+  type AnnotationInput,
+  type InteractionAnnotation,
+  type CreateMemoInput,
+  type Memo,
+  type MemberReviewInput,
+  type MemberReview,
+  type EventBinding,
   type CallIntakePreviewInput,
   type CallStats,
   type Campaign,
   type CampaignAttendance,
+  CAMPAIGN_STAGES,
   type CampaignAttendanceInput,
   type CampaignListItem,
   type CampaignMember,
@@ -34,6 +43,7 @@ import type { DbClient } from '../db/client.js';
 import {
   auditLogs,
   callIntakeReceipts,
+  crmMemos, interactionAnnotations, memberReviews,
   campaignMembers,
   campaigns,
   customers,
@@ -102,6 +112,8 @@ export interface Customer360 {
   customer: Customer;
   policies: Policy[];
   interactions: Interaction[];
+  interaction_annotations: InteractionAnnotation[];
+  campaign_review_links: Array<{ campaign_id: string; member_id: string; interaction_id: string; followup_id: string | null }>;
   followups: Followup[];
   external_links: ExternalLink[];
   pending_jobs: KjgxWritebackJob[];
@@ -109,6 +121,7 @@ export interface Customer360 {
 }
 
 export interface ActorContext {
+  crmOnly?: boolean;
   actorType: 'human' | 'agent' | 'sync_daemon' | 'kjgx_worker';
   actorId: string;
 }
@@ -143,6 +156,11 @@ export interface CrmStore {
   listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]>;
   upsertFollowup(input: UpsertFollowupInput, actor: ActorContext): Promise<Followup>;
 
+  listMemos(params?: { id?: string; customer_id?: string; limit?: number }): Promise<Memo[]>;
+  createMemo(input: CreateMemoInput, actor: ActorContext): Promise<Memo>;
+  appendInteractionAnnotation(interactionId: string, input: AnnotationInput, actor: ActorContext): Promise<InteractionAnnotation>;
+  reviewCampaignMember(campaignId: string, customerId: string, input: MemberReviewInput, actor: ActorContext):
+    Promise<MemberReview & { member: CampaignMember }>;
   listCampaigns(): Promise<CampaignListItem[]>;
   createCampaign(input: CreateCampaignInput, actor: ActorContext): Promise<Campaign>;
   updateCampaign(campaignId: string, input: UpdateCampaignInput, actor: ActorContext): Promise<Campaign>;
@@ -207,6 +225,7 @@ export interface CrmStore {
   listRecentInteractionsByCustomerIds(
     customerIds: string[],
     perCustomer?: number,
+    excludeLocalOnly?: boolean,
   ): Promise<Map<string, Interaction[]>>;
 
   listAuditLogs(limit?: number): Promise<AuditLogEntry[]>;
@@ -281,7 +300,7 @@ function previewCallMatches(
   };
 }
 
-function sourceCallData(customerId: string, input: CreateInteractionInput) {
+function sourceCallData(customerId: string, input: CreateInteractionInput, crmOnly: boolean) {
   const date = CallOccurredAtSchema.safeParse(input.occurred_at);
   if (input.channel !== 'phone' || !date.success) {
     throw new ValidationError('通话来源编号仅用于带明确时区和发生时间的电话记录');
@@ -292,6 +311,7 @@ function sourceCallData(customerId: string, input: CreateInteractionInput) {
   const fields = {
     customer_id: customerId,
     campaign_id: input.campaign_id ?? null,
+    ...(crmOnly ? { external_sync_allowed: false } : {}),
     channel: 'phone' as const,
     occurred_at: new Date(date.data).toISOString(),
     outcome: input.outcome,
@@ -327,25 +347,41 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-type CampaignFields = Pick<Campaign, 'name' | 'source_name' | 'event_date' | 'status' | 'notes'>;
+type CampaignFields = Pick<Campaign, 'name' | 'source_name' | 'event_date' | 'status' | 'notes' | 'event_binding' | 'cancellation_reason' | 'cancellation_source'>;
 type CampaignMemberPatch = Partial<Pick<CampaignMember, 'stage' | 'invite_result' | 'round2_notes'>> & {
   expected_updated_at?: string | null;
 };
 
 function campaignFields(input: CreateCampaignInput | UpdateCampaignInput, current?: Campaign): CampaignFields {
-  return {
+  const fields: CampaignFields = {
     name: input.name ?? current!.name,
     source_name: input.source_name === undefined ? current?.source_name ?? null : input.source_name,
     event_date: input.event_date === undefined ? current?.event_date ?? null
       : input.event_date === null ? null : new Date(input.event_date).toISOString(),
     status: input.status ?? current?.status ?? 'active',
     notes: input.notes === undefined ? current?.notes ?? null : input.notes,
+    cancellation_reason: input.cancellation_reason === undefined ? current?.cancellation_reason ?? null : input.cancellation_reason,
+    cancellation_source: input.cancellation_source === undefined ? current?.cancellation_source ?? null : input.cancellation_source,
+    event_binding: input.event_binding === undefined ? current?.event_binding ?? null : input.event_binding,
   };
+  if (fields.status === 'cancelled' && (!fields.cancellation_reason || !fields.cancellation_source)) {
+    throw new ValidationError('整场取消需要记录原因和决定来源');
+  }
+  return fields;
+}
+
+function bindingKey(binding?: EventBinding | null) {
+  return binding ? JSON.stringify([binding.calendar_id, binding.event_uid, binding.recurrence_id ?? null]) : null;
 }
 
 function sameCampaignFields(current: Record<string, unknown> | Campaign, fields: CampaignFields) {
   return current.name === fields.name && current.source_name === fields.source_name &&
-    current.event_date === fields.event_date && current.status === fields.status && current.notes === fields.notes;
+    current.event_date === fields.event_date && current.status === fields.status && current.notes === fields.notes &&
+    (current.cancellation_reason ?? null) === fields.cancellation_reason &&
+    (current.cancellation_source ?? null) === fields.cancellation_source &&
+    bindingKey(current.event_binding as EventBinding | null) === bindingKey(fields.event_binding) &&
+    ((current.event_binding as EventBinding | null)?.etag ?? null) === (fields.event_binding?.etag ?? null) &&
+    ((current.event_binding as EventBinding | null)?.verified_at ?? null) === (fields.event_binding?.verified_at ?? null);
 }
 
 function replayCampaignCreation(current: Campaign, fields: CampaignFields, initial?: Record<string, unknown> | null) {
@@ -377,6 +413,7 @@ function campaignMemberChanges(member: CampaignMember, patch: CampaignMemberPatc
 }
 
 function shouldWriteCampaignMember(previous: CampaignMember | undefined, patch: CampaignMemberPatch) {
+  if (patch.stage === 'attended' && previous?.stage !== 'attended') throw new ValidationError('请通过专用出席入口登记到场');
   if (previous) {
     const changes = campaignMemberChanges(previous, patch);
     if (changes.stage === previous.stage && changes.invite_result === previous.invite_result &&
@@ -418,16 +455,27 @@ function latestAttendanceMap(orderedInteractions: Interaction[]) {
 
 function prepareAttendance(
   member: CampaignMember, input: CampaignAttendanceInput, actor: ActorContext, previous?: Interaction,
+  previousAudit?: { before_state: Record<string, unknown> | null; metadata: Record<string, unknown> },
 ) {
-  if (previous?.outcome === input.outcome) return { kind: 'replay', attendance: readAttendance(previous)! } as const;
+  if (previous?.outcome === input.outcome) {
+    const previousParent = previousAudit?.metadata.previous_attendance_id ?? null;
+    if (input.previous_attendance_id !== previous.id && input.previous_attendance_id !== previousParent) {
+      throw new ConflictError('出席记录已变化，请重新读取', readAttendance(previous));
+    }
+    return { kind: 'replay', attendance: readAttendance(previous)! } as const;
+  }
   if ((previous?.id ?? null) !== input.previous_attendance_id) {
     throw new ConflictError('到场记录已经变化，请重新读取后再登记', previous ? readAttendance(previous) : null);
   }
+  if (previous && !input.correction_reason) throw new ValidationError('更正出席请说明原因');
   const timestamp = nextWriteTime(previous?.created_at);
   const alreadyAdvanced = ['round2_qualified', 'nurture', 'closed'].includes(member.stage);
-  const stage = input.outcome === 'attended' && !alreadyAdvanced ? 'attended' : member.stage;
+  const priorStage = previousAudit?.before_state?.stage;
+  const restoredStage = CAMPAIGN_STAGES.find(s => s === priorStage && s !== 'attended') ?? 'imported';
+  const stage = input.outcome === 'attended' && !alreadyAdvanced ? 'attended'
+    : input.outcome === 'not_attended' && member.stage === 'attended' ? restoredStage : member.stage;
   const interaction: Interaction = {
-    id: crypto.randomUUID(), customer_id: member.customer_id, campaign_id: member.campaign_id,
+    id: crypto.randomUUID(), external_sync_allowed: false, customer_id: member.customer_id, campaign_id: member.campaign_id,
     channel: 'platform_event', occurred_at: input.occurred_at ? new Date(input.occurred_at).toISOString() : timestamp,
     outcome: input.outcome, summary: input.outcome === 'attended' ? '平台会到场' : '平台会未到场',
     attitude_note: null, need_signals: [], enqueue_kjgx_visit: false,
@@ -438,9 +486,94 @@ function prepareAttendance(
     action: '登记平台会到场结果',
     before_state: { stage: member.stage, attendance: previous?.outcome ?? null },
     after_state: { stage, attendance: interaction.outcome },
-    metadata: { campaign_id: member.campaign_id, customer_id: member.customer_id, interaction_id: interaction.id },
+    metadata: { campaign_id: member.campaign_id, customer_id: member.customer_id, interaction_id: interaction.id,
+      previous_attendance_id: previous?.id ?? null, correction_reason: input.correction_reason ?? null },
   };
   return { kind: 'write', interaction, audit, stage } as const;
+}
+
+function attendanceHistory(rows: Interaction[], audits: { metadata: Record<string, unknown>; before_state: Record<string, unknown> | null }[]) {
+  const byId = new Map(audits.map(a => [a.metadata.interaction_id, a]));
+  const result = new Map<string, AttendanceHistoryItem[]>();
+  for (const row of rows) {
+    const attendance = readAttendance(row);
+    if (!attendance || !row.campaign_id) continue;
+    const audit = byId.get(row.id);
+    const previous = audit?.before_state?.attendance;
+    const key = row.campaign_id + '/' + row.customer_id;
+    const group = result.get(key) ?? [];
+    group.push({ ...attendance, recorded_by_actor: row.recorded_by_actor, created_at: row.created_at,
+      previous_attendance_id: typeof audit?.metadata.previous_attendance_id === 'string' ? audit.metadata.previous_attendance_id : null,
+      previous_outcome: previous === 'attended' || previous === 'not_attended' ? previous : null,
+      correction_reason: typeof audit?.metadata.correction_reason === 'string' ? audit.metadata.correction_reason : null });
+    result.set(key, group);
+  }
+  return result;
+}
+
+function reviewHash(campaignId: string, customerId: string, input: MemberReviewInput) {
+  return crypto.createHash('sha256').update(JSON.stringify([campaignId, customerId, input.quote ?? null,
+    input.judgment ?? null, input.stage ?? null, input.followup_id ?? null])).digest('hex');
+}
+
+async function checkEventBinding(tx: Pick<DbClient, 'execute' | 'select'>, campaignId: string, binding?: EventBinding | null) {
+  const key = bindingKey(binding);
+  if (!key || !binding) return;
+  await requestLock(tx, key);
+  const [prior] = await tx.select({ id: campaigns.id }).from(campaigns).where(and(ne(campaigns.id, campaignId),
+    sql`${campaigns.event_binding}->>'calendar_id' = ${binding.calendar_id}`,
+    sql`${campaigns.event_binding}->>'event_uid' = ${binding.event_uid}`,
+    sql`COALESCE(${campaigns.event_binding}->>'recurrence_id', '') = ${binding.recurrence_id ?? ''}`)).limit(1);
+  if (prior) throw new ConflictError('该日历事件已关联其他活动');
+}
+
+async function requestLock(tx: Pick<DbClient, 'execute'>, id: string) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 121))`);
+}
+
+function memoView(row: typeof crmMemos.$inferSelect, summary: string | null): Memo {
+  const body = row.customer_id ? summary : row.body;
+  if (body == null) throw new Error('Missing stored memo content');
+  return { id: row.id, title: row.title, customer_id: row.customer_id, body,
+    created_at: row.created_at.toISOString(), recorded_by_actor: row.recorded_by_actor };
+}
+
+function replayMemo(previous: Memo, input: CreateMemoInput): Memo {
+  if (previous.customer_id !== (input.customer_id ?? null) || previous.title !== (input.title ?? '') || previous.body !== input.body) {
+    throw new ConflictError('同一编号已用于其他备忘');
+  }
+  return previous;
+}
+
+function replayAnnotation(previous: InteractionAnnotation, interactionId: string, input: AnnotationInput) {
+  if (previous.interaction_id !== interactionId || previous.text !== input.text) throw new ConflictError('同一编号已用于其他通话补充');
+  return previous;
+}
+
+function reviewAudit(member: CampaignMember, actor: ActorContext, review: MemberReview, priorStage: CampaignMember['stage'],
+  nextStage = member.stage) {
+  return { actor_id: actor.actorId, actor_type: actor.actorType, entity_id: member.id, entity_type: 'campaign_member',
+    action: '记录逐客户会后判断', before_state: { stage: priorStage }, after_state: { stage: nextStage },
+    metadata: { campaign_id: member.campaign_id, customer_id: member.customer_id,
+      interaction_id: review.interaction_id, followup_id: review.followup_id } };
+}
+
+function reviewSummary(input: MemberReviewInput) {
+  return input.quote ?? (input.judgment ? '会后顾问判断' : '会后跟进');
+}
+
+function timelineEntry(id: string, customerId: string, summary: string, actor: ActorContext,
+  campaignId: string | null = null, judgment: string | null = null): Interaction {
+  const time = nowIso();
+  return { id, record_kind: campaignId ? 'member_review' : 'customer_memo', external_sync_allowed: false, customer_id: customerId, campaign_id: campaignId, channel: 'other', outcome: 'followed_up',
+    occurred_at: time, created_at: time, summary, attitude_note: judgment, need_signals: [], enqueue_kjgx_visit: false,
+    recorded_by_actor: actor.actorId };
+}
+
+function guardGenericAttendance(channel: string, outcome: string) {
+  if (channel === 'platform_event' && (outcome === 'attended' || outcome === 'not_attended')) {
+    throw new ValidationError('出席记录只能通过活动成员专用入口登记或更正');
+  }
 }
 
 function computeDiff(beforeObj: Record<string, unknown>, afterObj: Record<string, unknown>, labels: Record<string, string>): KjgxFieldDiffItem[] {
@@ -468,6 +601,9 @@ export class InMemoryDemoStore implements CrmStore {
   private campaigns: Campaign[];
   private campaignMembers: CampaignMember[];
   private interactions: Interaction[];
+  private memos = new Map<string, Omit<Memo, 'body'> & { body: string | null }>();
+  private annotations = new Map<string, InteractionAnnotation>();
+  private reviews = new Map<string, { memberId: string; hash: string; review: MemberReview }>();
   private followups: Followup[];
   private externalLinks: ExternalLink[];
   private kjgxJobs: KjgxWritebackJob[];
@@ -563,6 +699,11 @@ export class InMemoryDemoStore implements CrmStore {
     if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
     return {
       customer,
+      campaign_review_links: this.campaignMembers.filter(m => m.customer_id === customerId).flatMap(m =>
+        [...this.reviews.values()].filter(r => r.memberId === m.id).map(({review}) => ({
+          campaign_id: m.campaign_id, member_id: m.id, interaction_id: review.interaction_id, followup_id: review.followup_id,
+        }))),
+      interaction_annotations: [...this.annotations.values()].filter(a => this.interactions.some(i => i.id === a.interaction_id && i.customer_id === customerId)),
       policies: this.policies.filter((p) => p.customer_id === customerId),
       interactions: this.interactions
         .filter((i) => i.customer_id === customerId)
@@ -805,7 +946,7 @@ export class InMemoryDemoStore implements CrmStore {
   }
 
   private async logSourceCall(customerId: string, input: CreateInteractionInput, sourceId: string, actor: ActorContext) {
-    const { fields, hash } = sourceCallData(customerId, input);
+    const { fields, hash } = sourceCallData(customerId, input, actor.crmOnly === true || input.crm_only === true);
     const prior = this.callReceipts.get(sourceId);
     if (prior) {
       return replaySourceCall(prior, hash, this.interactions.find((row) => row.id === prior.interaction_id));
@@ -826,12 +967,17 @@ export class InMemoryDemoStore implements CrmStore {
   }
 
   async logInteraction(customerId: string, input: CreateInteractionInput, actor: ActorContext) {
+    guardGenericAttendance(input.channel, input.outcome);
+    if ((actor.crmOnly || input.crm_only) && (input.followup_title || input.followup_due_at || input.enqueue_kjgx_visit)) {
+      throw new ValidationError('只记 CRM 的沟通不能触发待办或外部写入');
+    }
     if (input.source_call_id) return this.logSourceCall(customerId, input, input.source_call_id, actor);
     const customer = this.customers.find((c) => c.id === customerId && !c.deleted_at);
     if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
 
     const ts = nowIso();
     const interaction: Interaction = {
+      external_sync_allowed: !(actor.crmOnly || input.crm_only),
       id: crypto.randomUUID(),
       customer_id: customerId,
       campaign_id: input.campaign_id ?? null,
@@ -902,7 +1048,12 @@ export class InMemoryDemoStore implements CrmStore {
   async deleteInteraction(interactionId: string, actor: ActorContext): Promise<{ deleted: true; customer_id: string }> {
     const idx = this.interactions.findIndex((i) => i.id === interactionId);
     if (idx === -1) throw new NotFoundError(`Interaction ${interactionId} not found`);
+    const target = this.interactions[idx]!;
+    guardGenericAttendance(target.channel, target.outcome);
+    if (this.reviews.has(target.id)) throw new ValidationError('会后判断须在原活动追加更正');
     const [removed] = this.interactions.splice(idx, 1);
+    this.memos.delete(target.id);
+    for (const item of this.annotations.values()) if (item.interaction_id === target.id) this.annotations.delete(item.id);
     for (const f of this.followups) {
       if (f.interaction_id === interactionId) f.interaction_id = null;
     }
@@ -942,6 +1093,7 @@ export class InMemoryDemoStore implements CrmStore {
       const nextStatus = input.status ?? existing.status;
       const updated: Followup = {
         ...existing,
+        external_sync_allowed: actor.crmOnly ? false : existing.external_sync_allowed,
         title: input.title ?? existing.title,
         action_type: input.action_type ?? existing.action_type,
         due_at: input.due_at !== undefined ? input.due_at : existing.due_at,
@@ -961,6 +1113,7 @@ export class InMemoryDemoStore implements CrmStore {
     }
 
     const created: Followup = {
+      external_sync_allowed: !actor.crmOnly,
       id: crypto.randomUUID(),
       customer_id: input.customer_id,
       interaction_id: input.interaction_id ?? null,
@@ -987,6 +1140,7 @@ export class InMemoryDemoStore implements CrmStore {
 
   async listCampaigns() {
     const attendance = latestAttendanceMap(this.interactions);
+    const history = attendanceHistory(this.interactions, this.auditLogs);
     return this.campaigns.map((camp) => ({
       ...camp,
       members: this.campaignMembers
@@ -995,12 +1149,88 @@ export class InMemoryDemoStore implements CrmStore {
           ...m,
           customer_name: this.customers.find((c) => c.id === m.customer_id)?.name ?? '-',
           attendance: attendance.get(`${camp.id}/${m.customer_id}`),
+          attendance_history: history.get(`${camp.id}/${m.customer_id}`) ?? [],
+          reviews: [...this.reviews.values()].filter(r => r.memberId === m.id).map(r => r.review).reverse(),
         })),
     }));
   }
 
+  private readMemo(row: Omit<Memo, 'body'> & { body: string | null }): Memo {
+    const body = row.customer_id ? this.interactions.find(i => i.id === row.id)?.summary : row.body;
+    if (body == null) throw new Error('Missing stored memo content');
+    return { ...row, body };
+  }
+
+  async listMemos(params: { id?: string; customer_id?: string; limit?: number } = {}): Promise<Memo[]> {
+    return [...this.memos.values()].filter(m => (!params.id || m.id === params.id) && (!params.customer_id || m.customer_id === params.customer_id) &&
+      (!m.customer_id || this.customers.some(c => c.id === m.customer_id && !c.deleted_at)))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+      .slice(0, params.limit ?? 100).map(row => this.readMemo(row));
+  }
+
+  async createMemo(input: CreateMemoInput, actor: ActorContext): Promise<Memo> {
+    const customerId = input.customer_id ?? null;
+    if (customerId && !this.customers.some(c => c.id === customerId && !c.deleted_at)) throw new NotFoundError('未找到有效客户');
+    const previous = this.memos.get(input.request_id);
+    if (previous) return replayMemo(this.readMemo(previous), input);
+    if (this.auditLogs.some(a => a.entity_type === 'interaction' && a.entity_id === input.request_id && a.action.startsWith('删除沟通记录'))) {
+      throw new ConflictError('该记录已删除，请核对后再操作');
+    }
+    if (this.interactions.some(i => i.id === input.request_id)) throw new ConflictError('记录编号已使用');
+    const memo = { id: input.request_id, customer_id: customerId, title: input.title ?? '', body: input.body,
+      recorded_by_actor: actor.actorId, created_at: nowIso() };
+    if (customerId) this.interactions.unshift(timelineEntry(memo.id, customerId, input.body, actor));
+    this.memos.set(memo.id, { ...memo, body: customerId ? null : memo.body });
+    return memo;
+  }
+
+  async appendInteractionAnnotation(interactionId: string, input: AnnotationInput, actor: ActorContext) {
+    const interaction = this.interactions.find(i => i.id === interactionId);
+    if (!interaction || !this.customers.some(c => c.id === interaction.customer_id && !c.deleted_at)) throw new NotFoundError('未找到原通话');
+    if (interaction.channel !== 'phone') throw new ValidationError('只能为原通话追加详情');
+    const previous = this.annotations.get(input.request_id);
+    if (previous) return replayAnnotation(previous, interactionId, input);
+    const item = { id: input.request_id, interaction_id: interactionId, text: input.text,
+      recorded_by_actor: actor.actorId, created_at: nowIso() };
+    this.annotations.set(item.id, item);
+    return item;
+  }
+
+  async reviewCampaignMember(campaignId: string, customerId: string, input: MemberReviewInput, actor: ActorContext) {
+    const index = this.campaignMembers.findIndex(m => m.campaign_id === campaignId && m.customer_id === customerId);
+    const member = this.campaignMembers[index];
+    if (!member || !this.customers.some(c => c.id === customerId && !c.deleted_at)) throw new NotFoundError('请先将有效客户加入该活动');
+    const hash = reviewHash(campaignId, customerId, input);
+    const prior = this.reviews.get(input.request_id);
+    if (prior) {
+      if (prior.hash !== hash) throw new ConflictError('同一编号已用于其他会后判断');
+      return { ...prior.review, member };
+    }
+    if (new Date(input.expected_updated_at).toISOString() !== member.updated_at) throw new ConflictError('成员已变化，请重新核对', member);
+    if (input.followup_id && !this.followups.some(f => f.id === input.followup_id && f.customer_id === customerId)) {
+      throw new ValidationError('请关联同一客户的原待办');
+    }
+    if (this.interactions.some(i => i.id === input.request_id)) throw new ConflictError('记录编号已使用');
+    const entry = timelineEntry(input.request_id, customerId, reviewSummary(input), actor, campaignId, input.judgment ?? null);
+    const updated = { ...member, stage: input.stage ?? member.stage, updated_at: nextWriteTime(member.updated_at) };
+    const review = { interaction_id: entry.id, followup_id: input.followup_id ?? null,
+      quote: input.quote ?? null, judgment: input.judgment ?? null, created_at: entry.created_at };
+    this.interactions.unshift(entry);
+    this.reviews.set(entry.id, { memberId: member.id, hash, review });
+    this.campaignMembers[index] = updated;
+    await this.appendAudit(reviewAudit(updated, actor, review, member.stage));
+    return { ...review, member: updated };
+  }
+
+  private checkEventBinding(id: string, binding?: EventBinding | null) {
+    if (binding && this.campaigns.some(c => c.id !== id && bindingKey(c.event_binding) === bindingKey(binding))) {
+      throw new ConflictError('该日历事件已关联其他活动');
+    }
+  }
+
   async createCampaign(input: CreateCampaignInput, actor: ActorContext): Promise<Campaign> {
     const fields = campaignFields(input);
+    this.checkEventBinding(input.request_id, fields.event_binding);
     const previous = this.campaigns.find((campaign) => campaign.id === input.request_id);
     if (previous) {
       const initial = this.auditLogs.find((entry) => entry.entity_type === 'campaign' &&
@@ -1019,6 +1249,7 @@ export class InMemoryDemoStore implements CrmStore {
     const previous = this.campaigns[index];
     if (!previous) throw new NotFoundError('未找到指定平台会');
     const fields = campaignFields(input, previous);
+    this.checkEventBinding(campaignId, fields.event_binding);
     if (sameCampaignFields(previous, fields)) return previous;
     if (new Date(input.expected_updated_at).toISOString() !== previous.updated_at) {
       throw new ConflictError('平台会已被更新，请重新读取后再保存', previous);
@@ -1104,7 +1335,9 @@ export class InMemoryDemoStore implements CrmStore {
     }
     const previous = this.interactions.find((row) => row.campaign_id === campaignId &&
       row.customer_id === customerId && readAttendance(row));
-    const planned = prepareAttendance(member, input, actor, previous);
+    const previousAudit = previous && this.auditLogs.find(a => a.entity_id === member.id &&
+      a.action === '登记平台会到场结果' && a.metadata.interaction_id === previous.id);
+    const planned = prepareAttendance(member, input, actor, previous, previousAudit);
     if (planned.kind === 'replay') return planned.attendance;
     this.interactions.unshift(planned.interaction);
     this.campaignMembers[index] = { ...member, stage: planned.stage, updated_at: nextWriteTime(member.updated_at) };
@@ -1420,12 +1653,13 @@ export class InMemoryDemoStore implements CrmStore {
   async listRecentInteractionsByCustomerIds(
     customerIds: string[],
     perCustomer = 3,
+    excludeLocalOnly = false,
   ): Promise<Map<string, Interaction[]>> {
     const out = new Map<string, Interaction[]>();
     if (customerIds.length === 0 || perCustomer <= 0) return out;
     const idSet = new Set(customerIds);
     const matching = this.interactions
-      .filter((i) => idSet.has(i.customer_id))
+      .filter((i) => idSet.has(i.customer_id) && (!excludeLocalOnly || i.external_sync_allowed !== false))
       .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
     for (const it of matching) {
       const arr = out.get(it.customer_id);
@@ -1601,6 +1835,7 @@ function mapCustomerRow(r: typeof customers.$inferSelect): Customer {
 
 function mapFollowupRow(r: typeof followups.$inferSelect): Followup {
   return {
+    external_sync_allowed: r.external_sync_allowed,
     id: r.id,
     customer_id: r.customer_id,
     interaction_id: r.interaction_id,
@@ -1646,7 +1881,7 @@ function mapPolicyRow(p: typeof policies.$inferSelect): Policy {
 
 function mapInteractionRow(i: typeof interactions.$inferSelect): Interaction {
   return {
-    id: i.id,
+    id: i.id, external_sync_allowed: i.external_sync_allowed, record_kind: i.record_kind as Interaction['record_kind'],
     customer_id: i.customer_id,
     campaign_id: i.campaign_id,
     channel: i.channel as Interaction['channel'],
@@ -1806,7 +2041,7 @@ export class PostgresStore implements CrmStore {
       .where(and(eq(customers.id, customerId), isNull(customers.deleted_at)));
     if (!row) throw new NotFoundError(`Customer ${customerId} not found`);
 
-    const [pols, ints, fus, links, jobs, cfs] = await Promise.all([
+    const [pols, ints, fus, links, jobs, cfs, annotations, reviewLinks] = await Promise.all([
       this.db.select().from(policies).where(eq(policies.customer_id, customerId)),
       this.db
         .select()
@@ -1824,10 +2059,19 @@ export class PostgresStore implements CrmStore {
         .select()
         .from(syncConflicts)
         .where(and(eq(syncConflicts.entity_id, customerId), eq(syncConflicts.status, 'open'))),
+      this.db.select({ a: interactionAnnotations }).from(interactionAnnotations)
+        .innerJoin(interactions, eq(interactions.id, interactionAnnotations.interaction_id))
+        .where(eq(interactions.customer_id, customerId)).orderBy(interactionAnnotations.created_at),
+      this.db.select({ campaign_id: campaignMembers.campaign_id, member_id: memberReviews.member_id,
+        interaction_id: memberReviews.interaction_id, followup_id: memberReviews.followup_id }).from(memberReviews)
+        .innerJoin(campaignMembers, eq(campaignMembers.id, memberReviews.member_id))
+        .where(eq(campaignMembers.customer_id, customerId)).orderBy(desc(memberReviews.created_at)),
     ]);
 
     return {
       customer: mapCustomerRow(row),
+      interaction_annotations: annotations.map(({ a }) => ({ ...a, created_at: a.created_at.toISOString() })),
+      campaign_review_links: reviewLinks,
       policies: pols.map(mapPolicyRow),
       interactions: ints.map(mapInteractionRow),
       followups: fus.map(mapFollowupRow),
@@ -2075,7 +2319,7 @@ export class PostgresStore implements CrmStore {
   }
 
   private async logSourceCall(customerId: string, input: CreateInteractionInput, sourceId: string, actor: ActorContext) {
-    const { fields, hash } = sourceCallData(customerId, input);
+    const { fields, hash } = sourceCallData(customerId, input, actor.crmOnly === true || input.crm_only === true);
     return this.db.transaction(async (tx) => {
       const [receipt] = await tx.insert(callIntakeReceipts).values({
         source_call_id: sourceId, request_hash: hash, interaction_id: crypto.randomUUID(),
@@ -2104,6 +2348,10 @@ export class PostgresStore implements CrmStore {
   }
 
   async logInteraction(customerId: string, input: CreateInteractionInput, actor: ActorContext) {
+    guardGenericAttendance(input.channel, input.outcome);
+    if ((actor.crmOnly || input.crm_only) && (input.followup_title || input.followup_due_at || input.enqueue_kjgx_visit)) {
+      throw new ValidationError('只记 CRM 的沟通不能触发待办或外部写入');
+    }
     if (input.source_call_id) return this.logSourceCall(customerId, input, input.source_call_id, actor);
     const [cust] = await this.db.select().from(customers).where(eq(customers.id, customerId));
     if (!cust) throw new NotFoundError(`Customer ${customerId} not found`);
@@ -2111,6 +2359,7 @@ export class PostgresStore implements CrmStore {
     const [row] = await this.db
       .insert(interactions)
       .values({
+        external_sync_allowed: !(actor.crmOnly || input.crm_only),
         customer_id: customerId,
         campaign_id: input.campaign_id ?? null,
         channel: input.channel,
@@ -2125,6 +2374,7 @@ export class PostgresStore implements CrmStore {
       .returning();
 
     const interaction: Interaction = {
+      external_sync_allowed: row!.external_sync_allowed,
       id: row!.id,
       customer_id: row!.customer_id,
       campaign_id: row!.campaign_id,
@@ -2178,22 +2428,22 @@ export class PostgresStore implements CrmStore {
   }
 
   async deleteInteraction(interactionId: string, actor: ActorContext): Promise<{ deleted: true; customer_id: string }> {
-    const [removed] = await this.db
-      .delete(interactions)
-      .where(eq(interactions.id, interactionId))
-      .returning();
-    if (!removed) throw new NotFoundError(`Interaction ${interactionId} not found`);
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'interaction',
-      entity_id: removed.id,
-      action: `删除沟通记录 (${removed.outcome})`,
-      before_state: { customer_id: removed.customer_id, channel: removed.channel, outcome: removed.outcome, summary: removed.summary },
-      after_state: null,
-      metadata: {},
+    return this.db.transaction(async tx => {
+      const [removed] = await tx.select().from(interactions).where(eq(interactions.id, interactionId)).for('update');
+      if (!removed) throw new NotFoundError(`Interaction ${interactionId} not found`);
+      guardGenericAttendance(removed.channel, removed.outcome);
+      const [review] = await tx.select({ id: memberReviews.interaction_id }).from(memberReviews)
+        .where(eq(memberReviews.interaction_id, interactionId));
+      if (review) throw new ValidationError('会后判断须在原活动追加更正');
+      await tx.delete(interactions).where(eq(interactions.id, interactionId));
+      await tx.insert(auditLogs).values({
+        actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'interaction', entity_id: removed.id,
+        action: `删除沟通记录 (${removed.outcome})`,
+        before_state: { customer_id: removed.customer_id, campaign_id: removed.campaign_id, channel: removed.channel,
+          outcome: removed.outcome, summary: removed.summary }, after_state: null, metadata: {},
+      });
+      return { deleted: true as const, customer_id: removed.customer_id };
     });
-    return { deleted: true, customer_id: removed.customer_id };
   }
 
   async listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]> {
@@ -2216,6 +2466,7 @@ export class PostgresStore implements CrmStore {
       const [updated] = await this.db
         .update(followups)
         .set({
+          ...(actor.crmOnly ? { external_sync_allowed: false } : {}),
           title: input.title ?? existing.title,
           action_type: input.action_type ?? existing.action_type,
           due_at: input.due_at !== undefined ? (input.due_at ? new Date(input.due_at) : null) : existing.due_at,
@@ -2238,6 +2489,7 @@ export class PostgresStore implements CrmStore {
     const [created] = await this.db
       .insert(followups)
       .values({
+        external_sync_allowed: !actor.crmOnly,
         customer_id: input.customer_id,
         interaction_id: input.interaction_id ?? null,
         title: input.title.trim(),
@@ -2256,6 +2508,97 @@ export class PostgresStore implements CrmStore {
     return mapFollowupRow(created!);
   }
 
+  async listMemos(params: { id?: string; customer_id?: string; limit?: number } = {}): Promise<Memo[]> {
+    const rows = await this.db.select({ memo: crmMemos, summary: interactions.summary }).from(crmMemos)
+      .leftJoin(interactions, eq(interactions.id, crmMemos.interaction_id))
+      .leftJoin(customers, eq(customers.id, crmMemos.customer_id))
+      .where(and(isNull(customers.deleted_at), params.id ? eq(crmMemos.id, params.id) : undefined,
+        params.customer_id ? eq(crmMemos.customer_id, params.customer_id) : undefined))
+      .orderBy(desc(crmMemos.created_at), desc(crmMemos.id)).limit(params.limit ?? 100);
+    return rows.map(({ memo, summary }) => memoView(memo, summary));
+  }
+
+  async createMemo(input: CreateMemoInput, actor: ActorContext): Promise<Memo> {
+    return this.db.transaction(async tx => {
+      await requestLock(tx, input.request_id);
+      const customerId = input.customer_id ?? null;
+      if (customerId) {
+        const [customer] = await tx.select({ id: customers.id }).from(customers)
+          .where(and(eq(customers.id, customerId), isNull(customers.deleted_at))).for('share');
+        if (!customer) throw new NotFoundError('未找到有效客户');
+      }
+      const [prior] = await tx.select({ memo: crmMemos, summary: interactions.summary }).from(crmMemos)
+        .leftJoin(interactions, eq(interactions.id, crmMemos.interaction_id)).where(eq(crmMemos.id, input.request_id));
+      if (prior) return replayMemo(memoView(prior.memo, prior.summary), input);
+      const [deleted] = await tx.select({ id: auditLogs.id }).from(auditLogs)
+        .where(and(eq(auditLogs.entity_type, 'interaction'), eq(auditLogs.entity_id, input.request_id),
+          ilike(auditLogs.action, '删除沟通记录%'))).limit(1);
+      if (deleted) throw new ConflictError('该记录已删除，请核对后再操作');
+      if (customerId) {
+        const [row] = await tx.insert(interactions).values({ id: input.request_id, customer_id: customerId,
+          channel: 'other', outcome: 'followed_up', record_kind: 'customer_memo', external_sync_allowed: false, summary: input.body, recorded_by_actor: actor.actorId })
+          .onConflictDoNothing({ target: interactions.id }).returning({ id: interactions.id });
+        if (!row) throw new ConflictError('记录编号已使用');
+      }
+      const [memo] = await tx.insert(crmMemos).values({ id: input.request_id, customer_id: customerId,
+        interaction_id: customerId ? input.request_id : null, title: input.title ?? '',
+        body: customerId ? null : input.body, recorded_by_actor: actor.actorId }).returning();
+      return memoView(memo!, input.body);
+    });
+  }
+
+  async appendInteractionAnnotation(interactionId: string, input: AnnotationInput, actor: ActorContext) {
+    return this.db.transaction(async tx => {
+      await requestLock(tx, input.request_id);
+      const [target] = await tx.select({ channel: interactions.channel }).from(interactions)
+        .innerJoin(customers, eq(interactions.customer_id, customers.id))
+        .where(and(eq(interactions.id, interactionId), isNull(customers.deleted_at))).for('share');
+      if (!target) throw new NotFoundError('未找到原通话');
+      if (target.channel !== 'phone') throw new ValidationError('只能为原通话追加详情');
+      const [prior] = await tx.select().from(interactionAnnotations).where(eq(interactionAnnotations.id, input.request_id));
+      if (prior) return replayAnnotation({ ...prior, created_at: prior.created_at.toISOString() }, interactionId, input);
+      const [row] = await tx.insert(interactionAnnotations).values({ id: input.request_id, interaction_id: interactionId,
+        text: input.text, recorded_by_actor: actor.actorId }).returning();
+      return { ...row!, created_at: row!.created_at.toISOString() };
+    });
+  }
+
+  async reviewCampaignMember(campaignId: string, customerId: string, input: MemberReviewInput, actor: ActorContext) {
+    return this.db.transaction(async tx => {
+      await requestLock(tx, input.request_id);
+      const [campaign] = await tx.select({ id: campaigns.id }).from(campaigns).where(eq(campaigns.id, campaignId)).for('update');
+      if (!campaign) throw new NotFoundError('未找到活动');
+      const [memberRow] = await tx.select({ member: campaignMembers }).from(campaignMembers)
+        .innerJoin(customers, eq(customers.id, campaignMembers.customer_id)).where(and(eq(campaignMembers.campaign_id, campaignId),
+          eq(campaignMembers.customer_id, customerId), isNull(customers.deleted_at))).for('update');
+      if (!memberRow) throw new NotFoundError('请先将有效客户加入该活动');
+      const member = mapCampaignMemberRow(memberRow.member);
+      const hash = reviewHash(campaignId, customerId, input);
+      const [prior] = await tx.select().from(memberReviews).where(eq(memberReviews.interaction_id, input.request_id));
+      if (prior && prior.request_hash !== hash) throw new ConflictError('同一编号已用于其他会后判断');
+      const review = { interaction_id: input.request_id, followup_id: input.followup_id ?? null,
+        quote: input.quote ?? null, judgment: input.judgment ?? null };
+      if (prior) return { ...review, created_at: prior.created_at.toISOString(), member };
+      if (new Date(input.expected_updated_at).toISOString() !== member.updated_at) throw new ConflictError('成员已变化，请重新核对', member);
+      if (input.followup_id) {
+        const [followup] = await tx.select({ id: followups.id }).from(followups)
+          .where(and(eq(followups.id, input.followup_id), eq(followups.customer_id, customerId))).for('share');
+        if (!followup) throw new ValidationError('请关联同一客户的原待办');
+      }
+      const [entry] = await tx.insert(interactions).values({ id: input.request_id, customer_id: customerId, campaign_id: campaignId,
+        channel: 'other', outcome: 'followed_up', record_kind: 'member_review', external_sync_allowed: false, summary: reviewSummary(input), attitude_note: input.judgment ?? null,
+        recorded_by_actor: actor.actorId }).onConflictDoNothing({ target: interactions.id }).returning({ id: interactions.id });
+      if (!entry) throw new ConflictError('记录编号已使用');
+      const [link] = await tx.insert(memberReviews).values({ interaction_id: entry.id, member_id: member.id,
+        has_quote: !!input.quote, request_hash: hash, followup_id: input.followup_id ?? null }).returning();
+      const [updated] = await tx.update(campaignMembers).set({ stage: input.stage ?? member.stage,
+        updated_at: new Date(nextWriteTime(member.updated_at)) }).where(eq(campaignMembers.id, member.id)).returning();
+      const result = { ...review, created_at: link!.created_at.toISOString() };
+      await tx.insert(auditLogs).values(reviewAudit(member, actor, result, member.stage, input.stage));
+      return { ...result, member: mapCampaignMemberRow(updated!) };
+    });
+  }
+
   async listCampaigns(): Promise<CampaignListItem[]> {
     return this.db.transaction(async (tx) => {
       const campaignRows = await tx.select().from(campaigns);
@@ -2267,10 +2610,21 @@ export class PostgresStore implements CrmStore {
         inArray(interactions.outcome, ['attended', 'not_attended']),
       )).orderBy(desc(interactions.created_at), desc(interactions.id));
       const attendance = latestAttendanceMap(attendanceRows.map(mapInteractionRow));
+      const logs = await tx.select({ metadata: auditLogs.metadata, before_state: auditLogs.before_state }).from(auditLogs)
+        .where(and(eq(auditLogs.entity_type, 'campaign_member'), eq(auditLogs.action, '登记平台会到场结果')));
+      const history = attendanceHistory(attendanceRows.map(mapInteractionRow), logs);
+      const reviews = await tx.select({ link: memberReviews, summary: interactions.summary, judgment: interactions.attitude_note })
+        .from(memberReviews).innerJoin(interactions, eq(interactions.id, memberReviews.interaction_id))
+        .orderBy(desc(memberReviews.created_at), desc(memberReviews.interaction_id));
       return campaignRows.map((campaign) => ({
         ...mapCampaignRow(campaign),
         members: memberRows.filter(({ row }) => row.campaign_id === campaign.id).map(({ row, customer_name }) => ({
           ...mapCampaignMemberRow(row), customer_name, attendance: attendance.get(`${row.campaign_id}/${row.customer_id}`),
+          attendance_history: history.get(`${row.campaign_id}/${row.customer_id}`) ?? [],
+          reviews: reviews.filter(r => r.link.member_id === row.id).map(({ link, summary, judgment }) => ({
+            interaction_id: link.interaction_id, followup_id: link.followup_id,
+            quote: link.has_quote ? summary : null, judgment, created_at: link.created_at.toISOString(),
+          })),
         })),
       }));
     }, { isolationLevel: 'repeatable read', accessMode: 'read only' });
@@ -2279,6 +2633,7 @@ export class PostgresStore implements CrmStore {
   async createCampaign(input: CreateCampaignInput, actor: ActorContext): Promise<Campaign> {
     const fields = campaignFields(input);
     return this.db.transaction(async (tx) => {
+      await checkEventBinding(tx, input.request_id, fields.event_binding);
       const [row] = await tx.insert(campaigns).values({
         ...fields, id: input.request_id, event_date: fields.event_date ? new Date(fields.event_date) : null,
       }).onConflictDoNothing({ target: campaigns.id }).returning();
@@ -2306,6 +2661,7 @@ export class PostgresStore implements CrmStore {
       if (new Date(input.expected_updated_at).toISOString() !== previous.updated_at) {
         throw new ConflictError('平台会已被更新，请重新读取后再保存', previous);
       }
+      await checkEventBinding(tx, campaignId, fields.event_binding);
       const [updated] = await tx.update(campaigns).set({
         ...fields, event_date: fields.event_date ? new Date(fields.event_date) : null,
         updated_at: new Date(nextWriteTime(previous.updated_at)),
@@ -2398,7 +2754,10 @@ export class PostgresStore implements CrmStore {
         eq(interactions.channel, 'platform_event'), inArray(interactions.outcome, ['attended', 'not_attended']),
       )).orderBy(desc(interactions.created_at), desc(interactions.id)).limit(1);
       const member = mapCampaignMemberRow(memberRow.row);
-      const planned = prepareAttendance(member, input, actor, previous ? mapInteractionRow(previous) : undefined);
+      const [previousAudit] = previous ? await tx.select({ before_state: auditLogs.before_state, metadata: auditLogs.metadata })
+        .from(auditLogs).where(and(eq(auditLogs.entity_id, member.id), eq(auditLogs.action, '登记平台会到场结果'),
+          sql`${auditLogs.metadata}->>'interaction_id' = ${previous.id}`)).limit(1) : [];
+      const planned = prepareAttendance(member, input, actor, previous ? mapInteractionRow(previous) : undefined, previousAudit);
       if (planned.kind === 'replay') return planned.attendance;
       const { interaction } = planned;
       await tx.insert(interactions).values({
@@ -2880,6 +3239,7 @@ export class PostgresStore implements CrmStore {
   async listRecentInteractionsByCustomerIds(
     customerIds: string[],
     perCustomer = 3,
+    excludeLocalOnly = false,
   ): Promise<Map<string, Interaction[]>> {
     const out = new Map<string, Interaction[]>();
     const uniq = Array.from(new Set(customerIds.filter(Boolean)));
@@ -2887,7 +3247,7 @@ export class PostgresStore implements CrmStore {
     const rows = await this.db
       .select()
       .from(interactions)
-      .where(inArray(interactions.customer_id, uniq))
+      .where(and(inArray(interactions.customer_id, uniq), excludeLocalOnly ? eq(interactions.external_sync_allowed, true) : undefined))
       .orderBy(desc(interactions.occurred_at));
     for (const r of rows) {
       const mapped = mapInteractionRow(r);

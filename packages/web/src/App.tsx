@@ -1,7 +1,8 @@
-import { MotionConfig, motion } from 'motion/react';
-import { EASE_OUT } from './components/Motion.js';
+import { MotionConfig } from 'motion/react';
+import { CalendarDays, Settings, UsersRound } from 'lucide-react';
+import type { TodayResult } from '@insurance-crm/shared';
 import { LogOut, Moon, Sun } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ApiUnauthorizedError,
   type DashboardResponse,
@@ -15,18 +16,102 @@ import { BottomToastHost } from './components/BottomToastHost.js';
 import { CampaignsPage } from './components/CampaignsPage.js';
 import { DeskPage } from './components/DeskPage.js';
 import { KjgxCapsule, KjgxPanel } from './components/KjgxPanel.js';
+import { TodayPage, type TodayView } from './components/TodayPage.js';
+import { IntakePanel, type IntakeStart } from './components/IntakePanel.js';
+import {
+  CallRecorder,
+  callStorageKey,
+  newCall,
+  readCall,
+  type CallDraft,
+  type CallOutcome,
+} from './components/CallRecorder.js';
+import type { PersonRef } from './components/CustomerPicker.js';
+import { ConnectionDetails } from './components/ConnectionDetails.js';
 import { SyncPage } from './components/SyncPage.js';
 import { useKjgxConnection } from './lib/kjgx.js';
 import { useScheme } from './lib/theme.js';
 import { pushToast } from './lib/toast-bus.js';
 import { btnPrimary, inputCls } from './lib/ui.js';
 
-type Page = 'desk' | 'campaigns' | 'sync';
+type Page = 'today' | 'desk' | 'campaigns' | 'sync';
 
 export function App() {
   const { scheme, toggle } = useScheme();
   const [auth, setAuth] = useState<'checking' | 'ok' | 'required'>('checking');
-  const [page, setPage] = useState<Page>('desk');
+  const [page, setPage] = useState<Page>(() => (readCall() ? 'desk' : 'today'));
+  const [view, setView] = useState<TodayView>('home');
+  const [cameFromDesk, setCameFromDesk] = useState(false);
+  const [focus, setFocus] = useState<{ id: string; sequence: number } | null>(null);
+  const [campaignFocus, setCampaignFocus] = useState<{ id: string; sequence: number } | null>(null);
+  const [source, setSource] = useState<TodayResult | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [intake, setIntake] = useState<IntakeStart | null>(null);
+  const [call, setCall] = useState<CallDraft | null>(readCall);
+  const [showCall, setShowCall] = useState(() => Boolean(readCall()));
+  const [authFailure, setAuthFailure] = useState('');
+  const callRef = useRef<CallDraft | null>(call);
+  function saveCall(d: CallDraft) {
+    sessionStorage.setItem(callStorageKey, JSON.stringify(d));
+    callRef.current = d;
+    setCall(d);
+  }
+  function closeCall() {
+    if (callRef.current?.pending) return;
+    sessionStorage.removeItem(callStorageKey);
+    callRef.current = null;
+    setCall(null);
+    setShowCall(false);
+  }
+  function startCall(c: PersonRef | null, outcome: CallOutcome | '' = '') {
+    if (callRef.current) {
+      setShowCall(true);
+      return;
+    }
+    saveCall(newCall(c, outcome));
+    setShowCall(true);
+  }
+  const pendingDial = useRef(false);
+  function dial(c: PersonRef) {
+    if (callRef.current) {
+      setShowCall(true);
+      return false;
+    }
+    saveCall(newCall(c));
+    pendingDial.current = true;
+    return true;
+  }
+  useEffect(() => {
+    const returned = () => {
+      if (document.visibilityState === 'visible' && pendingDial.current && callRef.current) {
+        pendingDial.current = false;
+        setShowCall(true);
+      }
+    };
+    document.addEventListener('visibilitychange', returned);
+    window.addEventListener('focus', returned);
+    window.addEventListener('pageshow', returned);
+    return () => {
+      document.removeEventListener('visibilitychange', returned);
+      window.removeEventListener('focus', returned);
+      window.removeEventListener('pageshow', returned);
+    };
+  }, []);
+  const changed = useCallback(() => setRevision((n) => n + 1), []);
+  function customer(id: string) {
+    setPage('desk');
+    setFocus({ id, sequence: Date.now() });
+  }
+  function activity(id?: string) {
+    setCampaignFocus(id ? { id, sequence: Date.now() } : null);
+    goto('campaigns');
+  }
+  function openCalendar() {
+    setCameFromDesk(true);
+    setView('calendar');
+    setPage('today');
+  }
+
   const [campaignsMounted, setCampaignsMounted] = useState(false);
   const [syncMounted, setSyncMounted] = useState(false);
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
@@ -45,10 +130,11 @@ export function App() {
       const [d, st] = await Promise.all([api.getDashboard(), api.getSyncStatus().catch(() => null)]);
       setStats(d.stats);
       if (st) setSyncStatus(st);
+      setAuthFailure('');
       setAuth('ok');
     } catch (err) {
       if (err instanceof ApiUnauthorizedError) setAuth('required');
-      else setAuth((prev) => (prev === 'checking' ? 'ok' : prev));
+      else setAuthFailure(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
@@ -115,89 +201,165 @@ export function App() {
     );
   }
 
-  const pendingCount = (stats?.pending_kjgx_jobs ?? 0) + (stats?.open_conflicts ?? 0);
-  const NAV: ReadonlyArray<{ id: Page; label: string }> = [
-    { id: 'desk', label: '筛客外呼' },
-    { id: 'campaigns', label: '平台会' },
-    { id: 'sync', label: '同步与回写' },
+  if (auth === 'checking')
+    return (
+      <main className="crm-today" role="status">
+        {authFailure ? '无法连接 CRM · ' + authFailure : '正在连接 CRM…'}{' '}
+        {authFailure && (
+          <button className="crm-link" onClick={() => void refreshMeta()}>
+            重新连接
+          </button>
+        )}
+      </main>
+    );
+  const NAV = [
+    { id: 'today' as const, label: '今日', icon: CalendarDays },
+    { id: 'desk' as const, label: '客户', icon: UsersRound },
   ];
-
+  const primary = page === 'campaigns' ? 'today' : page;
+  function navigate(p: 'today' | 'desk') {
+    setCameFromDesk(false);
+    if (p === 'today') setView('home');
+    goto(p);
+  }
   return (
     <MotionConfig reducedMotion="user">
-      <header className="sticky top-0 z-40 grid grid-cols-[1fr_auto] items-center gap-x-2 border-b border-[var(--card-border)] bg-[color-mix(in_srgb,var(--surface-elevated)_92%,transparent)] px-3.5 backdrop-blur min-[480px]:h-12 min-[480px]:grid-cols-[auto_1fr_auto] min-[480px]:gap-x-3 md:gap-x-8 md:px-6">
-          <span className="flex h-11 items-center whitespace-nowrap text-[16px] font-semibold tracking-tight">保顾 CRM</span>
-          <nav aria-label="主导航" className="col-span-2 row-start-2 flex h-10 items-center gap-0.5 min-[480px]:col-span-1 min-[480px]:row-start-1 min-[480px]:h-full md:gap-1">
-            {NAV.map((n) => (
-              <button
-                key={n.id}
-                type="button"
-                aria-current={page === n.id ? 'page' : undefined}
-                onClick={() => goto(n.id)}
-                className={`relative flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2 text-[13px] transition-colors md:px-3 ${
-                  page === n.id
-                    ? 'font-medium text-[color:var(--foreground)]'
-                    : 'text-[color:var(--muted-foreground)] hover:text-[color:var(--foreground)]'
-                }`}
-              >
-                {n.label}
-                {n.id === 'sync' && pendingCount > 0 && (
-                  <span className="tnum inline-flex h-5 min-w-5 items-center justify-center rounded-full border border-[var(--primary-soft-border)] bg-[var(--primary-soft-bg)] px-1.5 text-[13px] font-medium text-[color:var(--primary-soft-fg)]">
-                    {pendingCount}
-                  </span>
-                )}
-                {page === n.id && (
-                  <motion.span
-                    layoutId="nav-underline"
-                    className="absolute inset-x-1.5 bottom-0 h-0.5 bg-[var(--primary)] md:inset-x-2"
-                    transition={{ duration: 0.16, ease: EASE_OUT }}
-                  />
-                )}
-              </button>
-            ))}
-          </nav>
-        <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-1.5 min-[480px]:col-start-3 md:gap-2">
-          <KjgxCapsule state={kjgx.state} status={kjgx.status} onClick={() => setKjgxOpen(true)} />
+      <header className="crm-bar">
+        <span className="crm-brand">保顾 CRM</span>
+        <nav aria-label="主导航" className="crm-main-nav">
+          {NAV.map((n) => (
+            <button key={n.id} onClick={() => navigate(n.id)} aria-current={primary === n.id ? 'page' : undefined}>
+              <n.icon size={18} />
+              {n.label}
+            </button>
+          ))}
+        </nav>
+        <div className="crm-bar-tools">
           <button
-            type="button"
-            onClick={toggle}
-            aria-label={scheme === 'dark' ? '切换到浅色' : '切换到深色'}
-            className="touch-icon-hit grid size-8 cursor-pointer place-items-center rounded-md border border-[var(--btn-border)] bg-[var(--btn-bg)] text-[color:var(--btn-fg)] transition-colors duration-120 hover:bg-[var(--btn-hover)] hover:text-[color:var(--foreground)]"
+            aria-label="设置 · 连接与同步"
+            aria-current={page === 'sync' ? 'page' : undefined}
+            onClick={() => goto('sync')}
           >
-            {scheme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            <Settings size={18} />
+            <span>设置</span>
+          </button>
+          <button aria-label={scheme === 'dark' ? '切换到浅色' : '切换到深色'} onClick={toggle}>
+            {scheme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>
           {getBearerToken() && (
             <button
-              type="button"
+              aria-label="退出登录"
               onClick={() => {
                 clearBearerToken();
+                sessionStorage.removeItem(callStorageKey);
+                sessionStorage.removeItem('crm.v1.intake');
+                sessionStorage.removeItem('crm.v1.composer');
+                callRef.current = null;
+                setCall(null);
+                setShowCall(false);
+                setIntake(null);
+                setFocus(null);
+                setCampaignFocus(null);
+                setSource(null);
+                setPage('today');
+                setView('home');
                 setAuth('required');
               }}
-              aria-label="退出登录"
-              title="退出登录"
-              className="touch-icon-hit grid size-8 cursor-pointer place-items-center rounded-md border border-[var(--btn-border)] bg-[var(--btn-bg)] text-[color:var(--btn-fg)] transition-colors duration-120 hover:bg-[var(--btn-hover)] hover:text-[color:var(--foreground)]"
             >
-              <LogOut className="size-4" />
+              <LogOut size={17} />
             </button>
           )}
         </div>
       </header>
-
-      <main>
+      <main className="crm-content">
+        {page === 'today' && (
+          <TodayPage
+            view={view}
+            onView={setView}
+            onDesk={() => navigate('desk')}
+            onIntake={setIntake}
+            onCampaign={activity}
+            onCustomer={customer}
+            onSource={setSource}
+            revision={revision}
+            onBack={
+              cameFromDesk
+                ? () => {
+                    setCameFromDesk(false);
+                    setPage('desk');
+                  }
+                : undefined
+            }
+          />
+        )}
         <div hidden={page !== 'desk'}>
-          {auth === 'ok' && <DeskPage syncStatus={syncStatus} onToast={toast} onUnauthorized={onUnauthorized} />}
+          <DeskPage
+            active={page === 'desk'}
+            focus={focus}
+            revision={revision}
+            onOpenMemo={(person) => setIntake({ person })}
+            onCalendar={openCalendar}
+            onCampaign={activity}
+            onCall={startCall}
+            onDial={dial}
+            syncStatus={syncStatus}
+            onToast={toast}
+            onUnauthorized={onUnauthorized}
+          />
         </div>
         {campaignsMounted && (
           <div hidden={page !== 'campaigns'}>
-            {auth === 'ok' && <CampaignsPage onToast={toast} onUnauthorized={onUnauthorized} />}
+            <div className="crm-subnav">
+              <button
+                className="crm-link"
+                onClick={() => {
+                  setPage('today');
+                  setView('calendar');
+                }}
+              >
+                ← 返回工作日历
+              </button>
+            </div>
+            <CampaignsPage
+              focus={campaignFocus}
+              onCustomer={customer}
+              onToast={toast}
+              onUnauthorized={onUnauthorized}
+            />
           </div>
         )}
         {syncMounted && (
           <div hidden={page !== 'sync'}>
+            <div className="crm-desk-header">
+              <div>
+                <p className="crm-eyebrow">设置</p>
+                <h1>连接与同步</h1>
+              </div>
+              <KjgxCapsule state={kjgx.state} status={kjgx.status} onClick={() => setKjgxOpen(true)} />
+            </div>
+            {stats && (
+              <p className="crm-subnav">
+                {stats.pending_kjgx_jobs} 项待回写 · {stats.open_conflicts} 项待核对
+              </p>
+            )}
+            <ConnectionDetails />
             <SyncPage sync={syncStatus} onToast={toast} onChanged={() => void refreshMeta()} />
           </div>
         )}
       </main>
-
+      {showCall && call && <CallRecorder draft={call} onChange={saveCall} onClose={closeCall} onSaved={changed} />}
+      {intake && (
+        <IntakePanel
+          start={intake}
+          source={source}
+          onClose={() => setIntake(null)}
+          onSaved={changed}
+          onCustomer={(id) => {
+            setIntake(null);
+            customer(id);
+          }}
+        />
+      )}
       <KjgxPanel
         open={kjgxOpen}
         onClose={() => setKjgxOpen(false)}

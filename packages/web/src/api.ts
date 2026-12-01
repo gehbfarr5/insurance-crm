@@ -64,6 +64,8 @@ export interface Customer360Response {
   policies: Policy[];
   interactions: Interaction[];
   followups: Followup[];
+  campaign_review_links?: Array<{campaign_id:string;member_id:string;interaction_id:string;followup_id:string|null}>;
+  interaction_annotations?: Array<{ id: string; interaction_id: string; text: string; created_at: string; recorded_by_actor: string }>;
   external_links: ExternalLink[];
   pending_jobs: KjgxWritebackJob[];
   open_conflicts: SyncConflict[];
@@ -85,7 +87,7 @@ export interface DeskQueryParams {
   offset?: number;
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getBearerToken();
   const headers: Record<string, string> = {
     ...(init?.body !== undefined ? { 'content-type': 'application/json' } : {}),
@@ -306,8 +308,15 @@ export const api = {
       summary: string;
       followup_title?: string;
       enqueue_kjgx_visit?: boolean;
+      occurred_at?: string;
+      source_call_id?: string;
+      crm_only?: boolean;
     },
-  ) => req(`api/v1/customers/${id}/interactions`, { method: 'POST', body: JSON.stringify(body) }),
+  ) => req<{ interaction: Interaction }>(`api/v1/customers/${id}/interactions`, { method: 'POST', body: JSON.stringify(body) }),
+  annotateCall: (id: string, request_id: string, text: string) =>
+    req<{ id: string; interaction_id: string; text: string }>(`api/v1/interactions/${id}/annotations`, { method: 'POST', body: JSON.stringify({ request_id, text }) }),
+  reviewMember: (id: string, customerId: string, body: {request_id: string; expected_updated_at: string; quote?: string; judgment?: string; followup_id?: string; stage?:'round2_qualified'|'nurture'|'closed'}) =>
+    req<{ interaction_id: string; followup_id: string | null; member: CampaignMember }>(`api/v1/campaigns/${id}/members/${customerId}/reviews`, { method: 'POST', body: JSON.stringify(body) }),
   toggleFollowup: (id: string, status: Followup['status'], expected_version: number) =>
     req<Followup>(`api/v1/followups/${id}`, {
       method: 'PATCH',

@@ -60,6 +60,7 @@ def serialize_reminder(rem, list_title: str | None = None) -> dict:
         "title": rem.title,
         "desc": getattr(rem, "desc", "") or "",
         "completed": bool(rem.completed),
+        "all_day": rem.all_day,
         "due_date": rem.due_date.isoformat() if getattr(rem, "due_date", None) else None,
         "priority": getattr(rem, "priority", 0),
         "flagged": bool(getattr(rem, "flagged", False)),
@@ -226,7 +227,9 @@ class CloudKitRemindersState:
         due_dt = None
         if body.get("due_date"):
             due_dt = datetime.fromisoformat(str(body["due_date"]))
-        all_day = bool(body.get("all_day", False))
+        all_day = body.get("all_day", False)
+        if not isinstance(all_day, bool):
+            return 400, {"error": "INVALID_INPUT", "message": "all_day must be boolean"}
         time_zone = body.get("time_zone")
         if due_dt is not None and not all_day and not time_zone:
             time_zone = "Asia/Shanghai"
@@ -278,6 +281,14 @@ class CloudKitRemindersState:
                 rem.priority = int(body["priority"])
             if "flagged" in body and body["flagged"] is not None:
                 rem.flagged = bool(body["flagged"])
+            if "all_day" in body:
+                if not isinstance(body["all_day"], bool):
+                    return 400, {"error": "INVALID_INPUT", "message": "all_day must be boolean"}
+                rem.all_day = body["all_day"]
+                if rem.all_day:
+                    rem.time_zone = None
+                elif body.get("due_date") or rem.due_date:
+                    rem.time_zone = "Asia/Shanghai"
             if "due_date" in body:
                 if body["due_date"] is None:
                     rem.due_date = None
@@ -442,6 +453,13 @@ def run_self_test() -> int:
         }
     )
     state_unlocked = CloudKitRemindersState(cfg_unlocked)
+    from types import SimpleNamespace
+    fixture = SimpleNamespace(id="fixture", list_id="list", title="synthetic", completed=False, due_date=None, all_day=True)
+    assert serialize_reminder(fixture)["all_day"] is True
+    fixture.all_day = False
+    assert serialize_reminder(fixture)["all_day"] is False
+    code_invalid, _ = state_unlocked.create_reminder({"list_title":"MUSE-R1-04-SYNTEST","title":"x","all_day":"false"})
+    assert code_invalid == 400
     code_unlisted, err_unlisted = state_unlocked.create_reminder({"list_title": "工作待办 Work", "title": "x"})
     assert code_unlisted == 403 and err_unlisted["error"] == "LIST_NOT_IN_WRITE_ALLOWLIST"
 

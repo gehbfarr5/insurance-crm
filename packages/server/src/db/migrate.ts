@@ -6,6 +6,8 @@ const migrations = [
   '0002_google_write_attempts',
   '0003_call_intake_receipts',
   '0004_campaign_workflow',
+  '0005_crm_workflow',
+  '0006_intake_receipts',
 ];
 
 export async function migrateCrmDatabase(pool: Pool): Promise<void> {

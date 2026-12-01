@@ -8,6 +8,7 @@ import { IdVault } from './crypto/id-vault.js';
 import { createDbClient } from './db/client.js';
 import { migrateCrmDatabase } from './db/migrate.js';
 import { registerApiRoutes } from './routes/api.js';
+import {registerIntakeWorkerRoutes} from './routes/intake-worker.js';
 import { registerMcpRoute } from './routes/mcp.js';
 import { type CardDavTransport, DirectIcloudCardDavClient } from './services/carddav-client.js';
 import { type GoogleSyncOptions, GoogleSyncService } from './services/google-sync.js';
@@ -21,6 +22,10 @@ import {
 } from './services/icloud-sync.js';
 import { KjgxWritebackService } from './services/kjgx-worker-api.js';
 import { RemindersSyncService } from './services/reminders-sync.js';
+import {PlannerIntake} from './services/planner-intake.js';
+import {IntakeJournal} from './services/intake-journal.js';
+import {configuredIntakeModel,type IntakeModel} from './services/intake-model.js';
+import {AppleWorkCalendar,type WorkCalendar} from './services/work-calendar.js';
 import { type CrmStore, InMemoryDemoStore, PostgresStore } from './services/store.js';
 
 export interface BuildAppOptions {
@@ -37,6 +42,9 @@ export interface BuildAppOptions {
   remindersBridgeToken?: string;
   remindersFetch?: typeof fetch;
   remindersAutoSyncIntervalSec?: number;
+  workCalendar?: WorkCalendar;
+  calendarWriteEnabled?: boolean;
+  intakeModel?: IntakeModel;
   googleSync?: GoogleSyncOptions;
   vault?: IdVault;
   logger?: boolean;
@@ -89,6 +97,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
 
   let store: CrmStore;
   let googleWriteGuard: GoogleWriteGuard | undefined;
+  let intakeJournal=new IntakeJournal();
   let pgPoolEnd: (() => Promise<void>) | undefined;
 
   if (storage === 'postgres') {
@@ -105,6 +114,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     }
     store = new PostgresStore(db, vault);
     googleWriteGuard = new GoogleWriteGuard(new PostgresWriteJournal(pool));
+    intakeJournal=new IntakeJournal(pool);
     pgPoolEnd = () => pool.end();
   } else {
     store = new InMemoryDemoStore(vault);
@@ -176,9 +186,17 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
 
   const app = Fastify({ logger: opts.logger ?? false });
   await app.register(cors, { origin: true });
+  registerIntakeWorkerRoutes(app);
 
-  registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap });
-  registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap });
+  const email=process.env.ICLOUD_ACCOUNT_EMAIL?.trim(), appPassword=process.env.ICLOUD_CARDDAV_APP_PASSWORD?.trim();
+  const calendar=opts.workCalendar ?? (email && appPassword && !email.includes('example.com') && appPassword!=='replace-me'
+    ? new AppleWorkCalendar(email,appPassword) : undefined);
+  const model:NonNullable<ConstructorParameters<typeof PlannerIntake>[0]['model']> =
+    provider=>opts.intakeModel??configuredIntakeModel(provider);
+  const planner=new PlannerIntake({store,journal:intakeJournal,calendar,cardDav,contactsWrite:contactsWriteEnabled,
+    calendarWrite:opts.calendarWriteEnabled??process.env.ICLOUD_CALENDAR_WRITE_ENABLED==='true',reminders:remindersSync,model});
+  registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
+  registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
 
   // Serve built React PWA when present
   const __dirname = path.dirname(fileURLToPath(import.meta.url));

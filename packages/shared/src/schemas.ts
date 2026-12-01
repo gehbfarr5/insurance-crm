@@ -1,3 +1,4 @@
+import { EventBindingSchema, type MemberReview } from './crm-workflow.js';
 import { z } from 'zod';
 
 export const GENDER_VALUES = ['男', '女', '未知'] as const;
@@ -178,6 +179,8 @@ export const PolicySchema = z.object({
 export type Policy = z.infer<typeof PolicySchema>;
 
 export const InteractionSchema = z.object({
+  record_kind: z.enum(['customer_memo', 'member_review']).nullable().optional(),
+  external_sync_allowed: z.boolean().optional(),
   id: z.string(),
   customer_id: z.string(),
   campaign_id: z.string().nullable().default(null),
@@ -207,6 +210,7 @@ export const CallIntakePreviewInputSchema = z.object({
 export type CallIntakePreviewInput = z.infer<typeof CallIntakePreviewInputSchema>;
 
 export const CreateInteractionInputSchema = z.object({
+  crm_only: z.boolean().optional(),
   campaign_id: z.string().nullable().optional(),
   channel: z.enum(INTERACTION_CHANNELS),
   occurred_at: z.string().optional(),
@@ -222,6 +226,7 @@ export const CreateInteractionInputSchema = z.object({
 export type CreateInteractionInput = z.infer<typeof CreateInteractionInputSchema>;
 
 export const FollowupSchema = z.object({
+  external_sync_allowed: z.boolean().optional(),
   id: z.string(),
   customer_id: z.string(),
   interaction_id: z.string().nullable().default(null),
@@ -266,7 +271,10 @@ export const CampaignSchema = z.object({
   name: z.string(),
   source_name: z.string().nullable().default(null),
   event_date: z.string().nullable().default(null),
-  status: z.enum(['draft', 'active', 'completed', 'archived']).default('active'),
+  status: z.enum(['draft', 'active', 'completed', 'archived', 'cancelled']).default('active'),
+  cancellation_reason: z.string().nullable().optional(),
+  cancellation_source: z.string().nullable().optional(),
+  event_binding: EventBindingSchema.nullable().optional(),
   notes: z.string().nullable().default(null),
   created_at: z.string(),
   updated_at: z.string(),
@@ -294,6 +302,9 @@ const CampaignEditableFields = z.object({
   event_date: CampaignTransferDate.nullable().optional(),
   status: CampaignSchema.shape.status.removeDefault().optional(),
   notes: z.string().max(20000).nullable().optional(),
+  cancellation_reason: z.string().trim().min(1).max(2000).nullable().optional(),
+  cancellation_source: z.string().trim().min(1).max(500).nullable().optional(),
+  event_binding: EventBindingSchema.nullable().optional(),
 });
 
 export const CreateCampaignInputSchema = CampaignEditableFields.extend({
@@ -309,6 +320,7 @@ export type UpdateCampaignInput = z.infer<typeof UpdateCampaignInputSchema>;
 export const CampaignAttendanceInputSchema = z.object({
   outcome: z.enum(['attended', 'not_attended']),
   previous_attendance_id: z.string().uuid().nullable(),
+  correction_reason: z.string().trim().min(1).max(2000).optional(),
   occurred_at: CampaignTransferDate.optional(),
 }).strict();
 export type CampaignAttendanceInput = z.infer<typeof CampaignAttendanceInputSchema>;
@@ -319,8 +331,16 @@ export interface CampaignAttendance {
   occurred_at: string;
 }
 
+export interface AttendanceHistoryItem extends CampaignAttendance {
+  created_at: string;
+  recorded_by_actor: string;
+  previous_attendance_id: string | null;
+  previous_outcome: CampaignAttendance['outcome'] | null;
+  correction_reason: string | null;
+}
+
 export interface CampaignListItem extends Campaign {
-  members: Array<CampaignMember & { customer_name: string; attendance?: CampaignAttendance }>;
+  members: Array<CampaignMember & { customer_name: string; attendance?: CampaignAttendance; reviews?: MemberReview[]; attendance_history?: AttendanceHistoryItem[] }>;
 }
 
 export const CampaignMemberInputSchema = z.object({

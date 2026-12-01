@@ -25,3 +25,5 @@ migration-reports/
 
 # The original MUSE receipt is retained locally. Public rules live in the sync contract.
 /docs/muse-writing-standards-2026-12-02.md
+
+__pycache__/

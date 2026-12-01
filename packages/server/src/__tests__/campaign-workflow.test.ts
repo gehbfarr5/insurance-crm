@@ -193,7 +193,7 @@ describe('CRM campaign workflow through REST', () => {
     });
     expect(staleInvitation.statusCode).toBe(409);
 
-    const correction = { outcome: 'not_attended', previous_attendance_id: attendance.id, occurred_at: occurredAt };
+    const correction = { outcome: 'not_attended', previous_attendance_id: attendance.id, occurred_at: occurredAt, correction_reason: '顾问复核签到记录' };
     expect((await recordAttendance(campaign.id, otherCustomer.id, correction)).statusCode).toBe(409);
     expect((await recordAttendance(otherCampaign.id, customer.id, correction)).statusCode).toBe(409);
 

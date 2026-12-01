@@ -1,0 +1,77 @@
+import { z } from 'zod';
+
+export const intakeDestination = z.enum([
+  'crm_timeline', 'crm_work_memo', 'icloud_reminder', 'icloud_calendar', 'contact_note', 'apple_note',
+]);
+export const intakeItemInput = z.object({
+  id: z.string().uuid().optional(),
+  destination: intakeDestination,
+  operation: z.enum(['create', 'update']).default('create'),
+  target_id: z.string().min(1).max(2000).optional(),
+  customer_id: z.string().uuid().optional(),
+  campaign_id: z.string().uuid().optional(),
+  title: z.string().trim().max(500).optional(),
+  body: z.string().max(16000).optional(),
+  due_at: z.string().max(64).nullable().optional(),
+  start: z.string().datetime({offset:true}).optional(),
+  end: z.string().datetime({offset:true}).optional(),
+  status: z.enum(['open', 'done', 'cancelled']).optional(),
+  outcome: z.enum(['connected','no_answer','rejected','invited','followed_up']).optional(),
+  etag: z.string().max(500).optional(),
+});
+export type IntakeItemInput = z.infer<typeof intakeItemInput>;
+export type IntakeItem = IntakeItemInput & {
+  id: string;
+  ready: boolean;
+  message?: string;
+  before?: { title?: string; body?: string; due_at?: string | null; start?: string; end?: string; status?: string };
+  target_label?: string;
+};
+export const intakePreviewInput = z.object({
+  provider:z.enum(['deepseek','antigravity','custom']).optional(),
+  text: z.string().trim().min(1).max(16000),
+  customer_id: z.string().uuid().optional(),
+  campaign_id: z.string().uuid().optional(),
+  phone: z.string().trim().min(1).max(64).optional(),
+  occurred_at: z.string().datetime({offset:true}).optional(),
+  time_precision: z.enum(['minute','second']).default('minute'),
+  source_call_id: z.string().max(200).optional(),
+  draft_id: z.string().uuid().optional(),
+  revision: z.number().int().positive().optional(),
+  items: z.array(intakeItemInput).max(12).optional(),
+});
+export type IntakePreviewInput = z.infer<typeof intakePreviewInput>;
+export interface IntakePreview {
+  draft_id: string;
+  revision: number;
+  text: string;
+  model_status: 'configured' | 'unavailable' | 'manual';
+  items: IntakeItem[];
+  question?: string;
+}
+export const intakeConfirmInput = z.object({
+  draft_id: z.string().uuid(), revision: z.number().int().positive(), confirmed: z.literal(true),
+  item_ids: z.array(z.string().uuid()).min(1).max(12),
+}).strict();
+export interface IntakeReceipt {
+  id: string;
+  status: 'verified' | 'blocked' | 'needs_review';
+  record_id?: string;
+  message?: string;
+}
+export interface CalendarEntry {
+  id: string; calendar_id: string; uid: string; etag: string | null;
+  title: string; description: string; start: string; end: string; all_day: boolean; location: string;
+  status: string; recurrence_id?: string; editable: boolean;
+}
+export interface WorkReminder {
+  id: string; list_id: string; title: string; notes: string; due_at: string | null;
+  completed: boolean; all_day?: boolean | null; editable: boolean; customer_id: string | null; followup_id: string | null;
+}
+export interface TodaySource<T> {
+  status: 'ready' | 'unavailable'; last_success_at: string | null; message?: string; items: T[];
+}
+export interface TodayResult {
+  calendar: TodaySource<CalendarEntry>;
+  reminders: TodaySource<WorkReminder>;
+}

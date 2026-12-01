@@ -465,7 +465,7 @@ export class GoogleSyncService {
   private async buildV14CustomerNoteBundle(customer: Customer) {
     const [idMap, interactionsMap] = await Promise.all([
       this.store.getDecryptedIdMap([customer.id]),
-      this.store.listRecentInteractionsByCustomerIds([customer.id], 20),
+      this.store.listRecentInteractionsByCustomerIds([customer.id], 20, true),
     ]);
     const decryptedIdNo = idMap.get(customer.id) ?? null;
     const interactions = interactionsMap.get(customer.id) ?? [];
@@ -1147,7 +1147,7 @@ export class GoogleSyncService {
       this.store.listFollowups(),
       this.store.listExternalLinks(),
     ]);
-    const followups = followupId ? allFollowups.filter((followup) => followup.id === followupId) : allFollowups;
+    const followups = allFollowups.filter(f => f.external_sync_allowed !== false && (!followupId || f.id === followupId));
     if (followupId && followups.length === 0) throw new NotFoundError('未找到指定的 CRM 待办');
 
     const listByTitle = new Map(taskLists.map((l) => [l.title, l]));

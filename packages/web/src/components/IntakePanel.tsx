@@ -1,0 +1,623 @@
+import { useEffect, useRef, useState } from 'react';
+import type { IntakeItem, IntakeItemInput, IntakePreview, IntakeReceipt, TodayResult } from '@insurance-crm/shared';
+import { req } from '../api.js';
+import { useDialogControl } from '../lib/dialog.js';
+import { btn, btnPrimary, inputCls } from '../lib/ui.js';
+import { ProviderChoice, chosenProvider } from './ProviderChoice.js';
+import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
+export type IntakeStart = { person?: PersonRef; text?: string; item?: IntakeItemInput };
+export const destLabels: Record<IntakeItemInput['destination'], string> = {
+  crm_timeline: 'CRM · 客户时间轴',
+  crm_work_memo: 'CRM · 工作备忘',
+  icloud_reminder: 'iCloud · 工作待办',
+  icloud_calendar: 'iCloud · 工作日历',
+  contact_note: '联系人 · 备注',
+  apple_note: 'Apple · 备忘录',
+};
+const beforeLabels: Record<string, string> = {
+  title: '标题',
+  body: '正文',
+  due_at: '到期',
+  start: '开始',
+  end: '结束',
+  status: '状态',
+};
+type Editable = IntakeItemInput & { id: string };
+const localDraftKey = 'crm.v1.composer';
+type LocalDraft = {
+  text: string;
+  person: PersonRef | null;
+  items: Editable[];
+  phone: string;
+  occurred: string;
+  origin: string;
+  draft: IntakePreview | null;
+  receipts: IntakeReceipt[];
+  dirty: boolean;
+  selected: string[];
+  uncertain: boolean;
+};
+function storedDraft(origin: string): LocalDraft | null {
+  const raw = sessionStorage.getItem(localDraftKey);
+  if (!raw) return null;
+  try {
+    const d = JSON.parse(raw) as LocalDraft;
+    return d.origin === origin ? d : null;
+  } catch {
+    return null;
+  }
+}
+function clean(item: IntakeItem): Editable {
+  const { ready: _ready, message: _message, before: _before, target_label: _label, ...fields } = item;
+  return fields;
+}
+function timeInput(value: string | undefined) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.valueOf())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+export function IntakePanel({
+  start,
+  source,
+  onClose,
+  onSaved,
+  onCustomer,
+}: {
+  start: IntakeStart;
+  source: TodayResult | null;
+  onClose: () => void;
+  onSaved: () => void;
+  onCustomer: (id: string) => void;
+}) {
+  const origin = start.item
+    ? start.item.destination + ':' + (start.item.target_id ?? '')
+    : (start.person?.id ?? 'today');
+  const [initial] = useState(() => storedDraft(origin));
+  const { ref } = useDialogControl(true, onClose);
+  const [person, setPerson] = useState<PersonRef | null>(initial?.person ?? start.person ?? null);
+  const [provider, setProvider] = useState(chosenProvider);
+  const [phone, setPhone] = useState(initial?.phone ?? start.person?.phone ?? '');
+  const [occurred, setOccurred] = useState(initial?.occurred ?? '');
+  const [savedId, setSavedId] = useState(() => sessionStorage.getItem('crm.v1.intake'));
+  const [text, setText] = useState(initial?.text ?? start.text ?? '');
+  const [items, setItems] = useState<Editable[]>(
+    () => initial?.items ?? (start.item ? [{ ...start.item, id: crypto.randomUUID() }] : []),
+  );
+  const [draft, setDraft] = useState<IntakePreview | null>(initial?.draft ?? null);
+  const [dirty, setDirty] = useState(initial?.dirty ?? true);
+  const [receipts, setReceipts] = useState<IntakeReceipt[]>(initial?.receipts ?? []);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(initial?.uncertain ?? false);
+  const locked = useRef(false);
+  const [addDest, setAddDest] = useState<IntakeItemInput['destination']>('crm_work_memo');
+  const [selected, setSelected] = useState<string[]>(initial?.selected ?? []);
+  useEffect(() => {
+    if (items.length > 0 && items.every((i) => receipts.some((r) => r.id === i.id && r.status === 'verified'))) {
+      sessionStorage.removeItem(localDraftKey);
+      return;
+    }
+    if (!text && !items.length) return;
+    sessionStorage.setItem(
+      localDraftKey,
+      JSON.stringify({ origin, person, text, items, phone, occurred, draft, receipts, dirty, selected, uncertain }),
+    );
+  }, [origin, person, text, items, phone, occurred, draft, receipts, dirty, selected, uncertain]);
+  const update = (id: string, patch: Partial<Editable>) => {
+    setItems((rows) => rows.map((i) => (i.id === id ? { ...i, ...patch } : i)));
+    setDirty(true);
+  };
+  const resultFor = (id: string) => receipts.find((i) => i.id === id);
+  const finished = (id: string) => ['verified', 'needs_review'].includes(resultFor(id)?.status ?? '');
+  async function preview() {
+    if (locked.current || !text.trim()) return;
+    locked.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await req<IntakePreview>('api/v1/intake/preview', {
+        method: 'POST',
+        body: JSON.stringify({
+          text,
+          ...(provider === 'manual' ? {} : { provider }),
+          ...(items.some((i) => i.outcome)
+            ? { phone, occurred_at: occurred ? new Date(occurred).toISOString() : undefined }
+            : {}),
+          ...(person ? { customer_id: person.id } : {}),
+          ...(draft ? { draft_id: draft.draft_id, revision: draft.revision } : {}),
+          ...(items.length || provider === 'manual'
+            ? {
+                items: items.map((i) => ({
+                  ...i,
+                  ...(!i.customer_id && person && i.destination === 'crm_timeline' ? { customer_id: person.id } : {}),
+                })),
+              }
+            : {}),
+        }),
+      });
+      sessionStorage.setItem('crm.v1.intake', result.draft_id);
+      setSavedId(result.draft_id);
+      setDraft(result);
+      setItems(result.items.map(clean));
+      setSelected(result.items.filter((i) => i.ready && !finished(i.id)).map((i) => i.id));
+      setDirty(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
+  async function confirm() {
+    if (!draft || dirty || !selected.length || locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      setUncertain(true);
+      const result = await req<{ items: IntakeReceipt[] }>('api/v1/intake/confirm', {
+        method: 'POST',
+        body: JSON.stringify({
+          draft_id: draft.draft_id,
+          revision: draft.revision,
+          item_ids: selected,
+          confirmed: true,
+        }),
+      });
+      setReceipts((old) => [...old.filter((r) => !result.items.some((x) => x.id === r.id)), ...result.items]);
+      setSelected([]);
+      setUncertain(false);
+      onSaved();
+    } catch (e) {
+      setUncertain(true);
+      setError('未取得执行回执，请用原编号核对。' + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (!initial && start.item && start.text) void preview();
+  }, []); // A calendar/task action starts with an explicit path.
+  async function restore() {
+    if (!savedId || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const data = await req<
+        IntakePreview & {
+          context?: { customer_id?: string; phone?: string; occurred_at?: string };
+          receipts: IntakeReceipt[];
+        }
+      >('api/v1/intake/' + savedId);
+      setDraft(data);
+      setText(data.text);
+      setItems(data.items.map(clean));
+      setReceipts(data.receipts);
+      setSelected(data.items.filter((i) => i.ready && !data.receipts.some((r) => r.id === i.id)).map((i) => i.id));
+      setDirty(false);
+      setPhone(data.context?.phone ?? '');
+      setOccurred(timeInput(data.context?.occurred_at));
+      if (data.context?.customer_id) {
+        const d = await req<{ customer: PersonRef }>('api/v1/customers/' + data.context.customer_id);
+        setPerson({ id: d.customer.id, name: d.customer.name });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function reconcile() {
+    if (!draft || locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await req('api/v1/intake/' + draft.draft_id + '/reconcile', { method: 'POST', body: '{}' });
+      const read = await req<IntakePreview & { receipts: IntakeReceipt[] }>('api/v1/intake/' + draft.draft_id);
+      setReceipts(read.receipts);
+      setSelected(read.items.filter((i) => i.ready && !read.receipts.some((r) => r.id === i.id)).map((i) => i.id));
+      setUncertain(false);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
+  }
+  const opts = Object.entries(destLabels);
+  const frozen = busy || uncertain;
+  return (
+    <dialog aria-label="记一笔" ref={ref} className="crm-modal crm-intake">
+      <div className="crm-modal-inner">
+        <header className="crm-section-head">
+          <h2>记一笔</h2>
+          <button className={btn} onClick={onClose} disabled={busy}>
+            收起
+          </button>
+        </header>
+        {savedId && !draft && !start.item && (
+          <button className="crm-link" onClick={() => void restore()}>
+            恢复上次预览和回执
+          </button>
+        )}
+        <ProviderChoice
+          value={provider}
+          onChange={(p) => {
+            setProvider(p);
+            setDirty(true);
+          }}
+          disabled={frozen || receipts.length > 0}
+        />
+        <label>
+          原始输入
+          <textarea
+            autoFocus
+            className={inputCls}
+            rows={3}
+            disabled={frozen || receipts.length > 0}
+            placeholder="例如：这段话只记到客户时间轴；周五回电写进 iCloud 工作待办。"
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              setDirty(true);
+            }}
+          />
+        </label>
+        <fieldset disabled={frozen || receipts.length > 0}>
+          <legend>关联客户（可选）</legend>
+          <CustomerPicker
+            person={person}
+            onChange={(p) => {
+              setPerson(p);
+              setPhone(p?.phone ?? '');
+              setItems((rows) =>
+                rows.map((x) => (x.destination === 'crm_timeline' ? { ...x, customer_id: p?.id } : x)),
+              );
+              setDirty(true);
+            }}
+          />
+        </fieldset>
+        {items.some((i) => i.outcome) && (
+          <fieldset disabled={frozen} className="crm-pair">
+            <label>
+              本次通话实际号码
+              <input
+                className={inputCls}
+                value={phone}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  setDirty(true);
+                }}
+              />
+            </label>
+            <label>
+              本次通话实际时间
+              <input
+                type="datetime-local"
+                className={inputCls}
+                value={occurred}
+                onChange={(e) => {
+                  setOccurred(e.target.value);
+                  setDirty(true);
+                }}
+              />
+            </label>
+          </fieldset>
+        )}
+        {draft?.question && <p className="crm-status">{draft.question}</p>}
+        {draft?.model_status === 'unavailable' && (
+          <p className="crm-status">模型尚未接通。可以手动指定事项、路径和最终原文。</p>
+        )}
+        {items.map((item, index) => {
+          const checked = draft?.items.find((i) => i.id === item.id);
+          const receipt = resultFor(item.id);
+          const immutable = finished(item.id);
+          const targetEntries =
+            item.destination === 'icloud_calendar'
+              ? source?.calendar.items.filter((e) => e.editable)
+              : item.destination === 'icloud_reminder'
+                ? source?.reminders.items
+                : undefined;
+          return (
+            <section key={item.id} className="crm-intake-item">
+              <div className="crm-section-head">
+                <h3>
+                  {index + 1}. {destLabels[item.destination]}
+                </h3>
+                {!immutable && (
+                  <button
+                    className="crm-link"
+                    disabled={frozen}
+                    onClick={() => {
+                      setItems((rows) => rows.filter((x) => x.id !== item.id));
+                      setDirty(true);
+                    }}
+                  >
+                    移除此项
+                  </button>
+                )}
+              </div>
+              <fieldset className="crm-fields" disabled={frozen || immutable}>
+                <div className="crm-pair">
+                  <label>
+                    写入路径
+                    <select
+                      value={item.destination}
+                      className={inputCls}
+                      onChange={(e) => {
+                        const dest = e.target.value as Editable['destination'];
+                        update(item.id, {
+                          destination: dest,
+                          operation: dest === 'icloud_calendar' ? 'update' : 'create',
+                          target_id: undefined,
+                          etag: undefined,
+                          customer_id: dest === 'crm_timeline' ? person?.id : undefined,
+                        });
+                      }}
+                    >
+                      {opts.map(([k, v]) => (
+                        <option value={k} key={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    操作
+                    <select
+                      className={inputCls}
+                      value={item.operation}
+                      onChange={(e) =>
+                        update(item.id, {
+                          operation: e.target.value as Editable['operation'],
+                          target_id: undefined,
+                          etag: undefined,
+                        })
+                      }
+                    >
+                      <option value="create">新建</option>
+                      <option value="update">更新原记录</option>
+                    </select>
+                  </label>
+                </div>
+                {item.operation === 'update' &&
+                  (targetEntries ? (
+                    <label>
+                      原对象
+                      <select
+                        className={inputCls}
+                        value={item.target_id ?? ''}
+                        onChange={(e) => {
+                          const target = targetEntries.find((x) => x.id === e.target.value);
+                          update(item.id, {
+                            target_id: target?.id,
+                            etag: target && 'etag' in target ? (target.etag ?? undefined) : undefined,
+                          });
+                        }}
+                      >
+                        <option value="">选择原对象</option>
+                        {item.target_id && !targetEntries.some((x) => x.id === item.target_id) && (
+                          <option value={item.target_id}>{checked?.target_label ?? item.target_id}</option>
+                        )}
+                        {targetEntries.map((x) => (
+                          <option key={x.id} value={x.id}>
+                            {x.title} · {'start' in x ? x.start : (x.due_at ?? '未定日期')}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <label>
+                      原对象编号
+                      <input
+                        className={inputCls}
+                        value={item.target_id ?? ''}
+                        onChange={(e) => update(item.id, { target_id: e.target.value || undefined })}
+                      />
+                    </label>
+                  ))}
+                {item.destination === 'crm_timeline' && (
+                  <label>
+                    沟通类型
+                    <select
+                      className={inputCls}
+                      value={item.outcome ?? ''}
+                      onChange={(e) =>
+                        update(item.id, { outcome: (e.target.value || undefined) as Editable['outcome'] })
+                      }
+                    >
+                      <option value="">普通客户备注</option>
+                      <option value="connected">电话 · 已接通</option>
+                      <option value="no_answer">电话 · 未接</option>
+                      <option value="invited">电话 · 已发出邀约</option>
+                      <option value="rejected">电话 · 拒绝本次</option>
+                    </select>
+                  </label>
+                )}
+                {checked?.before && (
+                  <details>
+                    <summary>原对象写前内容</summary>
+                    {Object.entries(checked.before).map(([k, v]) => (
+                      <p className="crm-note-line" key={k}>
+                        {beforeLabels[k] ?? k} · {v ?? '—'}
+                      </p>
+                    ))}
+                  </details>
+                )}
+                {item.destination !== 'crm_timeline' && (
+                  <label>
+                    最终标题
+                    <input
+                      className={inputCls}
+                      value={item.title ?? ''}
+                      onChange={(e) => update(item.id, { title: e.target.value })}
+                    />
+                  </label>
+                )}
+                {item.destination === 'icloud_calendar' && item.status === 'cancelled' && (
+                  <small>在原描述首段补充取消原因和决定来源，保留之前的联络历史。</small>
+                )}
+                <label>
+                  最终正文
+                  <textarea
+                    rows={3}
+                    className={inputCls}
+                    value={item.body ?? ''}
+                    onChange={(e) => update(item.id, { body: e.target.value })}
+                  />
+                </label>
+                {item.destination === 'icloud_reminder' && (
+                  <label>
+                    到期日期或时刻
+                    <input
+                      className={inputCls}
+                      placeholder="YYYY-MM-DD 或带时区的 ISO 时间"
+                      value={item.due_at ?? ''}
+                      onChange={(e) => update(item.id, { due_at: e.target.value || null })}
+                    />
+                  </label>
+                )}
+                {item.destination === 'icloud_calendar' && (
+                  <div className="crm-pair">
+                    {(['start', 'end'] as const).map((k) => (
+                      <label key={k}>
+                        {k === 'start' ? '开始' : '结束'}
+                        <input
+                          type="datetime-local"
+                          className={inputCls}
+                          value={timeInput(item[k])}
+                          onChange={(e) =>
+                            update(item.id, {
+                              [k]: e.target.value ? new Date(e.target.value).toISOString() : undefined,
+                            })
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {(item.destination === 'icloud_reminder' || item.destination === 'icloud_calendar') && (
+                  <label>
+                    状态
+                    <select
+                      className={inputCls}
+                      value={item.status ?? ''}
+                      onChange={(e) => update(item.id, { status: (e.target.value || undefined) as Editable['status'] })}
+                    >
+                      <option value="">沿用</option>
+                      {item.destination === 'icloud_reminder' && <option value="open">进行中</option>}
+                      {item.destination === 'icloud_reminder' && <option value="done">已完成</option>}
+                      {item.destination === 'icloud_calendar' && <option value="cancelled">取消原场次</option>}
+                    </select>
+                  </label>
+                )}
+              </fieldset>
+              {checked && !dirty && (
+                <label className="crm-check">
+                  <input
+                    type="checkbox"
+                    disabled={!checked.ready || immutable || frozen}
+                    checked={selected.includes(item.id)}
+                    onChange={(e) =>
+                      setSelected((ids) => (e.target.checked ? [...ids, item.id] : ids.filter((x) => x !== item.id)))
+                    }
+                  />
+                  {checked.ready ? '确认此项' : '保留草稿'} · {checked.target_label ?? destLabels[item.destination]}{' '}
+                  {checked.message}
+                </label>
+              )}
+              {receipt && (
+                <p role="status" className="crm-receipt">
+                  {receipt.status === 'verified'
+                    ? '已写入并读回'
+                    : receipt.status === 'needs_review'
+                      ? '需要核对'
+                      : '未执行'}{' '}
+                  · {receipt.message || receipt.record_id}
+                  {receipt.status === 'verified' && item.customer_id && (
+                    <button className="crm-link" onClick={() => onCustomer(item.customer_id!)}>
+                      查看原客户
+                    </button>
+                  )}
+                </p>
+              )}
+            </section>
+          );
+        })}
+        <div className="crm-actions">
+          <select
+            aria-label="添加事项的路径"
+            className={inputCls}
+            value={addDest}
+            disabled={frozen}
+            onChange={(e) => setAddDest(e.target.value as Editable['destination'])}
+          >
+            {opts.map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+          <button
+            className={btn}
+            disabled={frozen || items.length >= 12}
+            onClick={() => {
+              setItems((prev) => [
+                ...prev,
+                {
+                  id: crypto.randomUUID(),
+                  destination: addDest,
+                  operation: addDest === 'icloud_calendar' ? 'update' : 'create',
+                  body: text,
+                  ...(addDest === 'crm_timeline' && person ? { customer_id: person.id } : {}),
+                },
+              ]);
+              setDirty(true);
+            }}
+          >
+            添加指定事项
+          </button>
+        </div>
+        {error && (
+          <p className="crm-error" role="alert">
+            {error}
+          </p>
+        )}
+        {(uncertain || receipts.some((r) => r.status === 'needs_review')) && (
+          <button className={btn} disabled={busy} onClick={() => void reconcile()}>
+            核对原编号执行状态
+          </button>
+        )}
+        <div className="crm-actions crm-modal-footer">
+          {dirty || !draft ? (
+            <button
+              className={btnPrimary}
+              disabled={busy || !text.trim() || (provider === 'manual' && !items.length)}
+              onClick={() => void preview()}
+            >
+              {busy ? '正在整理…' : '预览最终原文'}
+            </button>
+          ) : (
+            <button
+              className={btnPrimary}
+              disabled={busy || uncertain || !selected.length}
+              onClick={() => void confirm()}
+            >
+              {busy
+                ? '核对中…'
+                : uncertain
+                  ? '用原编号核对'
+                  : selected.length
+                    ? '确认写入所选 ' + selected.length + ' 项'
+                    : '无待确认事项'}
+            </button>
+          )}
+        </div>
+      </div>
+    </dialog>
+  );
+}

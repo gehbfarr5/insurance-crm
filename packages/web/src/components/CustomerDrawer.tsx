@@ -27,6 +27,7 @@ import {
 import { pushToast } from '../lib/toast-bus.js';
 import { badgeCls, btn, btnPrimary, inputCls, selectCls } from '../lib/ui.js';
 import { CallSummary, QuickActions, type QuickOutcome } from './DeskTable.js';
+import type { PersonRef } from './CustomerPicker.js';
 import { EditCustomerDialog } from './EditCustomerDialog.js';
 
 const NOTE_KINDS: ReadonlyArray<{
@@ -36,10 +37,9 @@ const NOTE_KINDS: ReadonlyArray<{
   outcome: Interaction['outcome'];
 }> = [
   { value: 'note', label: '仅备注', channel: 'other', outcome: 'followed_up' },
-  { value: 'connected', label: '电话 · 已接通', channel: 'phone', outcome: 'connected' },
-  { value: 'no_answer', label: '电话 · 未接', channel: 'phone', outcome: 'no_answer' },
-  { value: 'rejected', label: '电话 · 拒绝', channel: 'phone', outcome: 'rejected' },
-  { value: 'invited', label: '电话 · 邀约成功', channel: 'phone', outcome: 'invited' },
+  { value: 'wechat', label: '微信沟通', channel: 'wechat', outcome: 'followed_up' },
+  { value: 'visit', label: '当面沟通', channel: 'in_person_visit', outcome: 'followed_up' },
+  { value: 'policy_review', label: '保单检视', channel: 'policy_review', outcome: 'followed_up' },
 ];
 
 type TimelineItem =
@@ -68,13 +68,13 @@ export function CustomerDrawer({
   sync,
   onToast,
   onChanged,
-  refreshSignal = 0,
+  refreshSignal = 0, onOpenMemo, onCalendar, onCampaign,
 }: {
   customer: DeskCustomer | null;
   open: boolean;
   onClose: () => void;
-  onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
-  onDial: (c: DeskCustomer) => void;
+  onQuick: (c: DeskCustomer, o?: QuickOutcome) => void;
+  onDial: (c: DeskCustomer) => boolean;
   onUpdateField?: (
     c: DeskCustomer,
     patch: Partial<Pick<Customer, 'rapport_tag' | 'visit_priority' | 'next_followup_at'>>,
@@ -84,11 +84,24 @@ export function CustomerDrawer({
   sync: SyncStatusResponse | null;
   onToast: (msg: string) => void;
   onChanged: () => void;
-  refreshSignal?: number;
+  refreshSignal?: number; onOpenMemo:(c:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
 }) {
-  const { ref, close } = useDialogControl(open, onClose);
+  const [docked,setDocked]=useState(()=>window.matchMedia('(min-width: 1000px)').matches);
+  useEffect(()=>{const query=window.matchMedia('(min-width: 1000px)');const change=()=>setDocked(query.matches);query.addEventListener('change',change);return ()=>query.removeEventListener('change',change);},[]);
+  const { ref, close } = useDialogControl(open, onClose,docked);
   const titleId = useId();
   const [detail, setDetail] = useState<Customer360Response | null>(null);
+  const [annotation,setAnnotation]=useState<{interactionId:string;requestId:string;text:string;pending:boolean}|null>(null);
+  async function submitAnnotation(){
+    if(!annotation?.text.trim() || !customer || busy)return;
+    setBusy(true);setAnnotation({...annotation,pending:true});
+    try{
+      const res=await api.annotateCall(annotation.interactionId,annotation.requestId,annotation.text.trim());
+      const refreshed=await api.getCustomer360(customer.id);
+      if(!refreshed.interaction_annotations?.some(a=>a.id===res.id && a.text===annotation.text.trim()))throw new Error('原通话补充尚未读回，请用原编号重试。');
+      setDetail(refreshed);setAnnotation(null);onToast('已在原通话读回补充');
+    }catch(e){onToast(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+  }
   const [tick, setTick] = useState(0);
   const [copied, setCopied] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -98,10 +111,20 @@ export function CustomerDrawer({
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
 
   const customerId = customer?.id;
+  const [campaigns,setCampaigns]=useState<Array<{id:string;name:string}>>([]);
+  const [campaignError,setCampaignError]=useState('');
+  useEffect(()=>{
+    if(!open || !customerId) return;
+    let active=true;
+    setCampaigns([]);setCampaignError('');
+    api.getCampaigns().then(rows=>{if(active)setCampaigns(rows.filter(c=>c.members.some(m=>m.customer_id===customerId)));})
+      .catch((e: Error)=>{if(active)setCampaignError(e.message);});
+    return ()=>{active=false;};
+  },[customerId,open,refreshSignal]);
 
   useEffect(() => {
     setDetail(null);
-    setNoteText('');
+    setNoteText('');setAnnotation(null);
     setNoteKind('note');
     setCopied(false);
     setPendingDeleteIds(new Set());
@@ -148,6 +171,7 @@ export function CustomerDrawer({
     setBusy(true);
     try {
       await api.logInteraction(customer.id, {
+        crm_only:true,
         channel: kind.channel,
         outcome: kind.outcome,
         summary: noteText.trim(),
@@ -225,7 +249,7 @@ export function CustomerDrawer({
 
   return (
     <>
-      <dialog ref={ref} className="drawer" aria-labelledby={titleId}>
+      <dialog ref={ref} className="drawer crm-customer-drawer" aria-labelledby={titleId}>
         {customer && (
           <div className="flex min-h-full flex-col pb-[env(safe-area-inset-bottom)]">
             <header className="sticky top-0 z-10 space-y-3 border-b border-[var(--card-border)] bg-[var(--surface-elevated)] px-4 py-3.5 md:px-6 md:py-4">
@@ -282,6 +306,9 @@ export function CustomerDrawer({
                 </button>
               </div>
 
+              <div className="crm-actions"><button className={btnPrimary} onClick={()=>onOpenMemo({id:customer.id,name:customer.name,phone:customer.primary_phone??undefined})}>记一笔</button><button className={btn} onClick={onCalendar}>查看空档</button>
+                {campaigns.map(c=><button key={c.id} className={btn} onClick={()=>onCampaign(c.id)}>{c.name}</button>)}
+                {campaignError && <small role="status">相关活动未读到 · {campaignError}</small>}</div>
               <div className="flex flex-col gap-1.5 md:flex-row md:flex-wrap md:items-center">
                 <button
                   type="button"
@@ -418,7 +445,10 @@ export function CustomerDrawer({
                     placeholder="记录沟通要点或客户反馈（Cmd/Ctrl + Enter 提交）"
                     className="w-full resize-none rounded-md border border-[var(--btn-border)] bg-[var(--card)] px-2.5 py-2 text-[13px] text-[color:var(--foreground)] placeholder:text-[color:var(--muted-foreground)] outline-none transition-[border-color,box-shadow] duration-120 focus-visible:border-[var(--primary)] focus-visible:ring-[3px] focus-visible:ring-[var(--ring)]"
                   />
-                  <div className="flex items-center justify-end">
+                  <div className="flex items-center justify-between gap-2">
+                    <button type="button" className={btn} onClick={() => onQuick(customer)}>
+                      <Phone className="size-3.5" aria-hidden="true" /> 记通话
+                    </button>
                     <button type="submit" disabled={busy || !noteText.trim()} className={btnPrimary}>
                       保存跟进
                     </button>
@@ -435,7 +465,7 @@ export function CustomerDrawer({
                       <span className="inline-flex items-center justify-end gap-1.5">
                         <a
                           href={`tel:${customer.primary_phone}`}
-                          onClick={() => onDial(customer)}
+                          onClick={e => {if(!onDial(customer)) e.preventDefault();}}
                           className="tnum inline-flex items-center gap-1.5 text-[color:var(--foreground)] transition-colors duration-120 hover:text-[color:var(--primary-soft-fg)] hover:underline"
                         >
                           <Phone className="size-3.5 text-[color:var(--muted-foreground)]" aria-hidden="true" />
@@ -478,7 +508,7 @@ export function CustomerDrawer({
                 </h3>
                 {detail && detail.policies.length === 0 && (
                   <p className="rounded-lg border border-[var(--card-border)] px-3.5 py-3 text-[13px] text-[color:var(--muted-foreground)]">
-                    暂无保单
+                    暂无逐单明细。可经科技个险或获客户授权后向人工服务核实。
                   </p>
                 )}
                 {detail && detail.policies.length > 0 && (
@@ -521,13 +551,13 @@ export function CustomerDrawer({
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className={badgeCls(OUTCOME_TONE[it.outcome] ?? 'neutral')}>
-                                    {CHANNEL_LABEL[it.channel] ?? it.channel} · {OUTCOME_LABEL[it.outcome] ?? it.outcome}
+                                    {it.record_kind==='member_review'?'会后沟通':it.record_kind==='customer_memo'?'客户备忘':(CHANNEL_LABEL[it.channel] ?? it.channel)+' · '+(OUTCOME_LABEL[it.outcome] ?? it.outcome)}
                                   </span>
                                   <span className="text-[13px] text-[color:var(--muted-foreground)]">
                                     {it.recorded_by_actor}
                                   </span>
                                 </div>
-                                <button
+                                {it.outcome !== 'attended' && it.outcome !== 'not_attended' && it.record_kind !== 'member_review' && <button
                                   type="button"
                                   onClick={() => handleDeleteInteraction(it)}
                                   aria-label="删除此记录"
@@ -535,11 +565,19 @@ export function CustomerDrawer({
                                 >
                                   <Trash2 className="size-3.5" />
                                   删除
-                                </button>
+                                </button>}
                               </div>
                               <p className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed">
                                 {it.summary}
                               </p>
+                              {it.campaign_id && <button className="crm-link" onClick={()=>onCampaign(it.campaign_id!)}>原活动</button>}
+                              {detail?.campaign_review_links?.filter(l=>l.interaction_id===it.id && l.followup_id).map(l=>{
+                                const f=detail.followups.find(t=>t.id===l.followup_id);return f?<a className="crm-link" key={f.id} href={'#followup-'+f.id}>原待办 · {f.title}</a>:null;
+                              })}
+                              {it.channel==='phone' && <button className="crm-link" onClick={()=>setAnnotation({interactionId:it.id,requestId:crypto.randomUUID(),text:'',pending:false})}>补充原通话</button>}
+                              {annotation?.interactionId===it.id && <div className="crm-review"><label>补充原通话<textarea className={inputCls} value={annotation.text} disabled={busy || annotation.pending} onChange={e=>setAnnotation({...annotation,text:e.target.value})}/></label><div className="crm-actions"><button className={btn} disabled={busy} onClick={()=>setAnnotation(null)}>收起</button><button className={btnPrimary} disabled={busy || !annotation.text.trim()} onClick={()=>void submitAnnotation()}>{annotation.pending?'用原编号重试':'保存补充'}</button></div></div>}
+                              {it.attitude_note && it.attitude_note!==it.summary && <p>顾问判断 · {it.attitude_note}</p>}
+                              {detail?.interaction_annotations?.filter(a=>a.interaction_id===it.id).map(a=><p key={a.id} className="crm-note-line">补充 · {a.text}</p>)}
                               <div className="mt-1.5 flex justify-end">
                                 <span className="tnum text-[13px] text-[color:var(--muted-foreground)]">
                                   {fmtDateTime(it.occurred_at)}
@@ -552,7 +590,7 @@ export function CustomerDrawer({
 
                       const fu = item.data;
                       return (
-                        <li key={`fu-${fu.id}`} className="relative">
+                        <li id={'followup-'+fu.id} key={`fu-${fu.id}`} className="relative">
                           <span
                             aria-hidden="true"
                             className={`absolute -left-5 top-1.5 size-3.5 rounded-full border-2 border-[var(--surface-elevated)] ${

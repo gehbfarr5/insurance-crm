@@ -1,5 +1,9 @@
+import { canAccessCrmWorkflow, runWorkflowTool, workflowTools } from './workflow.js';
+import {canUsePlannerTool,plannerTools,runPlannerTool} from './planner.js';
+import type {PlannerIntake} from '../services/planner-intake.js';
 import {
   CallIntakePreviewInputSchema,
+  CampaignMemberInputSchema,
   CreateCustomerInputSchema,
   CreateInteractionInputSchema,
   EnqueueKjgxJobInputSchema,
@@ -167,6 +171,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
         outcome: { type: 'string' },
         summary: { type: 'string' },
         source_call_id: { type: 'string', minLength: 1, maxLength: 200 },
+        crm_only: { type: 'boolean' },
         followup_title: { type: 'string' },
         enqueue_kjgx_visit: { type: 'boolean' },
       },
@@ -201,6 +206,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
         stage: { type: 'string' },
         invite_result: { type: 'string' },
         round2_notes: { type: 'string' },
+        expected_updated_at: { type: ['string', 'null'], format: 'date-time' },
       },
     },
   },
@@ -381,6 +387,7 @@ export function registerMcpRoute(
     kjgxService: KjgxWritebackService;
     authMode: 'bearer' | 'dev';
     keyMap: Map<string, string>;
+    planner:PlannerIntake;
   },
 ) {
   const { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap } = deps;
@@ -449,7 +456,8 @@ export function registerMcpRoute(
       return {
         jsonrpc: '2.0',
         id,
-        result: { tools: CRM_MCP_TOOLS },
+        result: { tools: [...CRM_MCP_TOOLS, ...workflowTools.filter(tool => canAccessCrmWorkflow(actor, tool.name)),
+          ...plannerTools.filter(tool=>canUsePlannerTool(actor,tool.name))] },
       };
     }
 
@@ -459,7 +467,16 @@ export function registerMcpRoute(
 
       try {
         let data: unknown;
-        switch (name) {
+        if (plannerTools.some(tool=>tool.name===name)) {
+          data=await runPlannerTool(deps.planner,name,args,actor);
+        } else if (workflowTools.some(tool => tool.name === name)) {
+          if (!canAccessCrmWorkflow(actor, name)) {
+            return { jsonrpc: '2.0', id, result: { isError: true, content: [{type:'text', text: JSON.stringify({
+              error: 'FORBIDDEN', message: '该身份尚未获得此操作权限',
+            })}] } };
+          }
+          data = await runWorkflowTool(name, args, store, actor);
+        } else switch (name) {
           case 'crm_search_customers':
             data = await store.searchCustomers(args as never);
             break;
@@ -533,14 +550,12 @@ export function registerMcpRoute(
             }
             break;
           }
-          case 'crm_update_campaign_member':
-            data = await store.updateCampaignMember(
-              String(args.campaign_id ?? ''),
-              String(args.customer_id ?? ''),
-              args as never,
-              actor,
-            );
+          case 'crm_update_campaign_member': {
+            const { campaign_id, ...patch } = args;
+            const input = CampaignMemberInputSchema.parse(patch);
+            data = await store.updateCampaignMember(z.string().uuid().parse(campaign_id), input.customer_id, input, actor);
             break;
+          }
           case 'crm_stage_import_draft':
             data = await store.stageImportDraft(args as never, actor);
             break;

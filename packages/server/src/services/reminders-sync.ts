@@ -1,4 +1,5 @@
-import { type Customer, type Followup, formatMuseReminderPayload } from '@insurance-crm/shared';
+import { type Customer, type Followup, type IntakeItem, type WorkReminder, formatMuseReminderPayload } from '@insurance-crm/shared';
+import { z } from 'zod';
 import { IcloudWriteLockedError } from './icloud-sync.js';
 import { type ActorContext, type CrmStore, ValidationError } from './store.js';
 
@@ -7,6 +8,15 @@ export interface RemindersSyncOptions {
   bridgeToken?: string;
   writeEnabled?: boolean;
   fetchImpl?: typeof fetch;
+}
+
+export function matchesWorkReminder(item: IntakeItem, row: WorkReminder) {
+  const dueMatches = item.due_at === undefined || (item.due_at === null && row.due_at === null) ||
+    (!!item.due_at && !!row.due_at && (item.due_at.length === 10
+      ? row.all_day === true && row.due_at.slice(0,10) === item.due_at
+      : row.all_day !== true && Date.parse(row.due_at) === Date.parse(item.due_at)));
+  return dueMatches && (item.title === undefined || item.title === row.title) &&
+    (item.body === undefined || item.body === row.notes) && (item.status === undefined || (item.status === 'done') === row.completed);
 }
 
 export class RemindersSyncService {
@@ -43,6 +53,51 @@ export class RemindersSyncService {
 
   get writeEnabled(): boolean {
     return this._writeEnabled;
+  }
+
+  async listWork(): Promise<WorkReminder[]> {
+    const list = '工作待办 Work';
+    const res = await this.callBridge('/reminders?list_title='+encodeURIComponent(list)+'&include_completed=true');
+    if (!res.ok) throw new Error('iCloud 工作待办读取失败 HTTP '+res.status);
+    const data = z.object({list_id:z.string().min(1),list_title:z.literal(list),reminders:z.array(z.object({
+      id:z.string().min(1),title:z.string(),desc:z.string().default(''),due_date:z.string().nullable(),
+      completed:z.boolean(),all_day:z.boolean().nullable().optional(),
+    }))}).parse(await res.json());
+    const links = new Map((await this.store.listFollowups()).filter(f=>f.icloud_reminder_id).map(f=>[f.icloud_reminder_id,f]));
+    return data.reminders.map(r=>{
+      const linked=links.get(r.id);
+      return {id:r.id,list_id:data.list_id,title:r.title,notes:r.desc,completed:r.completed,
+        due_at:r.all_day && r.due_date ? r.due_date.slice(0,10) : r.due_date,all_day:r.all_day??null,editable:this.writeEnabled,
+        customer_id:linked?.customer_id ?? null,followup_id:linked?.id ?? null};
+    });
+  }
+
+  async executeWork(item: IntakeItem, remember:(id:string)=>Promise<void>,dispatch:()=>void) {
+    if (!this.writeEnabled) throw new IcloudWriteLockedError('iCloud 工作待办写入已关闭');
+    const rows=await this.listWork();
+    const old=item.target_id ? rows.find(r=>r.id===item.target_id) : undefined;
+    if (item.operation==='update' && (!old || !item.before || old.title!==item.before.title || old.notes!==item.before.body ||
+        old.due_at!==item.before.due_at || (old.completed?'done':'open')!==item.before.status)) {
+      throw new ValidationError('原待办已变化，请重新预览');
+    }
+    if (item.operation==='create' && rows.some(r=>r.title===item.title && !r.completed)) throw new ValidationError('已有同标题工作待办，请重新预览原事项');
+    const payload: Record<string,unknown>={title:item.title,desc:item.body};
+    if (item.due_at !== undefined) {
+      payload.due_date=item.due_at;
+      payload.all_day=!!item.due_at && /^\d{4}-\d{2}-\d{2}$/.test(item.due_at);
+    }
+    if (item.status) payload.completed=item.status==='done';
+    dispatch();
+    const res=await this.callBridge(old ? '/reminders/'+encodeURIComponent(old.id) : '/reminders',{
+      method:old?'PATCH':'POST',body:JSON.stringify({...payload,list_title:'工作待办 Work'}),
+    });
+    if (!res.ok) throw new Error('iCloud 工作待办写入 HTTP '+res.status);
+    const id=z.object({id:z.string().min(1)}).parse(await res.json()).id;
+    if (old && old.id!==id) throw new Error('待办返回了不同对象');
+    await remember(id);
+    const read=(await this.listWork()).find(r=>r.id===id);
+    if (!read || !matchesWorkReminder(item,read)) throw new Error('原工作待办写后读回未通过');
+    return read;
   }
 
   startAutoSync(intervalSec: number): void {
@@ -171,7 +226,7 @@ export class RemindersSyncService {
     customer: Pick<Customer, 'name' | 'legacy_group_key'>,
     actor: ActorContext,
   ): Promise<{ synced: boolean; skipped?: boolean; followup?: Followup; error?: string }> {
-    if (!this.isConfigured || !this._writeEnabled) {
+    if (!this.isConfigured || !this._writeEnabled || followup.external_sync_allowed === false) {
       return { synced: false, skipped: true };
     }
 
@@ -302,6 +357,7 @@ export class RemindersSyncService {
     const errors: string[] = [];
 
     for (const f of allFollowups) {
+      if (f.external_sync_allowed === false) continue;
       const shouldPush = f.sync_state === 'pending_push' || (f.status === 'open' && !f.icloud_reminder_id);
       if (!shouldPush) continue;
       const cust = await resolveCustomer(f.customer_id);
@@ -320,6 +376,7 @@ export class RemindersSyncService {
     const linkedByRemoteId = new Map<string, Followup>();
     const listTitles = new Set<string>(['工作待办 Work']);
     for (const f of refreshedFollowups) {
+      if (f.external_sync_allowed === false) continue;
       if (f.icloud_reminder_id) {
         linkedByRemoteId.set(f.icloud_reminder_id, f);
       }

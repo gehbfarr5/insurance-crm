@@ -50,14 +50,14 @@ export function QuickActions({ onQuick }: { onQuick: (o: QuickOutcome) => void }
     <div className="flex items-center gap-1">
       <QuickButton label="未接" tone="ghost" onClick={() => onQuick('no_answer')} />
       <QuickButton label="拒绝" tone="danger" onClick={() => onQuick('rejected')} />
-      <QuickButton label="邀约 ✓" tone="primary" onClick={() => onQuick('invited')} />
+      <QuickButton label="已邀约" tone="primary" onClick={() => onQuick('invited')} />
     </div>
   );
 }
 
 export function CallSummary({ c }: { c: DeskCustomer }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+    <div className="crm-call-summary flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
       <span className="tnum whitespace-nowrap font-medium">
         <RollingNumber value={c.call_count} /> <span className="font-normal text-[color:var(--muted-foreground)]">次</span>
       </span>
@@ -75,6 +75,8 @@ export function CallSummary({ c }: { c: DeskCustomer }) {
           </span>
         </span>
       )}
+      {c.manual_summary && <span className="call-summary-line" title={c.manual_summary}>顾问备注 · {c.manual_summary}</span>}
+      {c.last_call_summary && <span className="call-summary-line" title={c.last_call_summary}>{c.last_call_summary}</span>}
       {c.ever_rejected && c.last_call_outcome !== 'rejected' && (
         <span className={badgeCls('error')}>曾拒绝</span>
       )}
@@ -112,18 +114,18 @@ export function DialLink({
   compact = false,
 }: {
   customer: DeskCustomer;
-  onDial: (c: DeskCustomer) => void;
+  onDial: (c: DeskCustomer) => boolean;
   compact?: boolean;
 }) {
   if (!customer.primary_phone) {
-    return <span className="text-[color:var(--muted-foreground)]">—</span>;
+    return <span className="text-[color:var(--muted-foreground)]">电话待补</span>;
   }
   return (
     <a
       href={`tel:${customer.primary_phone}`}
       onClick={(e) => {
         e.stopPropagation();
-        onDial(customer);
+        if (!onDial(customer)) e.preventDefault();
       }}
       title="点击直接拨号"
       className={
@@ -150,7 +152,7 @@ export function DeskTable({
   loading: boolean;
   onOpen: (c: DeskCustomer) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
-  onDial: (c: DeskCustomer) => void;
+  onDial: (c: DeskCustomer) => boolean;
   onChangeStage: (c: DeskCustomer, tag: Customer['rapport_tag']) => void;
 }) {
   return (
@@ -213,7 +215,7 @@ export function DeskTable({
               </td>
               <td className="max-w-[16rem]">
                 <div className="truncate" title={c.address ?? undefined}>
-                  {c.address ?? <span className="text-[color:var(--muted-foreground)]">—</span>}
+                  {c.address ?? <span className="text-[color:var(--muted-foreground)]">地址待补</span>}
                 </div>
               </td>
               <td>

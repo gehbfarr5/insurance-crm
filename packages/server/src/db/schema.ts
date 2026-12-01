@@ -1,3 +1,4 @@
+import type { EventBinding } from '@insurance-crm/shared';
 import {
   boolean,
   customType,
@@ -110,11 +111,16 @@ export const campaigns = pgTable('campaigns', {
   event_date: timestamp('event_date', { withTimezone: true }),
   status: text('status').notNull().default('active'),
   notes: text('notes'),
+  cancellation_reason: text('cancellation_reason'),
+  cancellation_source: text('cancellation_source'),
+  event_binding: jsonb('event_binding').$type<EventBinding>(),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const interactions = pgTable('interactions', {
+  record_kind: text('record_kind'),
+  external_sync_allowed: boolean('external_sync_allowed').notNull().default(true),
   id: uuid('id').defaultRandom().primaryKey(),
   customer_id: uuid('customer_id')
     .notNull()
@@ -139,6 +145,7 @@ export const callIntakeReceipts = pgTable('crm_call_intake_receipts', {
 });
 
 export const followups = pgTable('followups', {
+  external_sync_allowed: boolean('external_sync_allowed').notNull().default(true),
   id: uuid('id').defaultRandom().primaryKey(),
   customer_id: uuid('customer_id')
     .notNull()
@@ -287,4 +294,31 @@ export const kjgxSessions = pgTable('kjgx_sessions', {
   emp_name: text('emp_name'),
   source: text('source').notNull().default('server_login'),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const crmMemos = pgTable('crm_memos', {
+  id: uuid('id').primaryKey(),
+  customer_id: uuid('customer_id').references(() => customers.id, { onDelete: 'cascade' }),
+  interaction_id: uuid('interaction_id').unique().references(() => interactions.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  body: text('body'),
+  recorded_by_actor: text('recorded_by_actor').notNull(),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const interactionAnnotations = pgTable('crm_interaction_annotations', {
+  id: uuid('id').primaryKey(),
+  interaction_id: uuid('interaction_id').notNull().references(() => interactions.id, { onDelete: 'cascade' }),
+  text: text('text').notNull(),
+  recorded_by_actor: text('recorded_by_actor').notNull(),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const memberReviews = pgTable('crm_member_reviews', {
+  interaction_id: uuid('interaction_id').primaryKey().references(() => interactions.id, { onDelete: 'restrict' }),
+  member_id: uuid('member_id').notNull().references(() => campaignMembers.id, { onDelete: 'cascade' }),
+  followup_id: uuid('followup_id').references(() => followups.id, { onDelete: 'restrict' }),
+  request_hash: text('request_hash').notNull(),
+  has_quote: boolean('has_quote').notNull(),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

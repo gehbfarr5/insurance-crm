@@ -220,7 +220,6 @@ export class IcloudSyncService {
     if (filter.customerId) {
       const detail = await this.store.getCustomer360(filter.customerId);
       targets.push(detail.customer);
-      singleCustomerLatestInteractionAt = detail.interactions[0]?.occurred_at ?? null;
     } else {
       const search = await this.store.searchCustomers({
         customer_ids: filter.customerIds,
@@ -251,9 +250,10 @@ export class IcloudSyncService {
       this.loadCardDavLookup(),
       this.store.getDecryptedIdMap(targetIds),
       this.store.listPoliciesByCustomerIds(targetIds),
-      this.store.listRecentInteractionsByCustomerIds(targetIds, 3),
+      this.store.listRecentInteractionsByCustomerIds(targetIds, 3, true),
     ]);
 
+    if (scopedCustomerId) singleCustomerLatestInteractionAt = interactionsMap.get(scopedCustomerId)?.[0]?.occurred_at ?? null;
     const todayUtc = new Date().toISOString().slice(0, 10);
     const gateStatus: IcloudPreviewItem['write_gate_status'] = this.contactsWriteEnabled
       ? 'enabled'
@@ -323,7 +323,7 @@ export class IcloudSyncService {
       };
       const diff = computeThreeWayDiff(baseNormalized, crmComparable, remote, CONTACT_SYNC_FIELDS);
 
-      const custFollowups = allFollowups.filter((f: Followup) => f.customer_id === c.id);
+      const custFollowups = allFollowups.filter((f: Followup) => f.customer_id === c.id && f.external_sync_allowed !== false);
       const primaryFollowup = custFollowups[0];
       const pendingReminders = custFollowups.map((f) =>
         formatMuseReminderPayload(f, c.name, c.legacy_group_key),
