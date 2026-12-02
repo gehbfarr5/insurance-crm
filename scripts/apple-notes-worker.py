@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
-from apple_notes_adapter import AppleNotesAdapter
+from apple_notes_adapter import AppleNotesAdapter, startup_probe
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -38,8 +38,9 @@ def run(config_file):
     root = config["crm"].rstrip("/") + "/notes-worker/v1/"
     adapter = AppleNotesAdapter(account=config["account"], folder=config.get("folder"),
                                 state_dir=config_file.parent / "state")
-    startup = adapter.execute({"op": "probe"})
-    print("Native Notes probe:", startup["status"], flush=True)
+    print("Native Notes startup: waiting for automation access", flush=True)
+    startup = startup_probe(adapter)
+    print("Native Notes probe:", startup["status"], startup.get("message", ""), flush=True)
     opener = build_opener(NoRedirects())
     pending = None
     idle_interval = 3

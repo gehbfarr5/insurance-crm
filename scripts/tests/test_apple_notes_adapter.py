@@ -2,12 +2,46 @@ import re
 import sys
 import tempfile
 import unittest
+import subprocess
+from unittest.mock import Mock, patch
 from html import unescape
 from pathlib import Path
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from apple_notes_adapter import AppleNotesAdapter, NotesUnavailable
+from apple_notes_adapter import AppleNotesAdapter, NotesUnavailable, startup_probe, run_native
+
+
+class StartupTests(unittest.TestCase):
+    @patch("apple_notes_adapter.subprocess.run")
+    def test_only_startup_waits_for_consent_and_then_checks_the_bound_folder(self, run):
+        adapter = Mock(account="iCloud")
+        adapter.execute.return_value = {"status": "ready", "folder": "Notes"}
+        run.return_value = subprocess.CompletedProcess([], 0, "1\n", "")
+        self.assertEqual(startup_probe(adapter)["status"], "ready")
+        args, kwargs = run.call_args
+        apple_timeout = int(re.search(r"with timeout of (\d+) seconds", args[0][2])[1])
+        self.assertGreaterEqual(apple_timeout, 300)
+        self.assertGreater(kwargs["timeout"], apple_timeout)
+        self.assertEqual(args[0][-1], "iCloud")
+        adapter.execute.assert_called_once_with({"op":"probe"})
+        run.return_value = subprocess.CompletedProcess([], 0, "{}", "")
+        run_native({"action":"probe"})
+        self.assertEqual(run.call_args.kwargs["timeout"], 28)
+
+    @patch("apple_notes_adapter.subprocess.run")
+    def test_denial_cancellation_and_timeout_do_not_expose_osascript_stderr(self, run):
+        adapter = Mock(account="iCloud")
+        for code in (-1743, -1712, -128):
+            with self.subTest(code=code):
+                run.return_value = subprocess.CompletedProcess([], 1, "", f"PRIVATE CONTENT ({code})")
+                result = startup_probe(adapter)
+                self.assertEqual(result["status"], "error")
+                self.assertIn(str(code), result["message"])
+                self.assertNotIn("PRIVATE", result["message"])
+        run.side_effect = subprocess.TimeoutExpired("osascript", 375)
+        self.assertIn("超时", startup_probe(adapter)["message"])
+        adapter.execute.assert_not_called()
 
 
 class Fixture:

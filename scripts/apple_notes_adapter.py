@@ -76,6 +76,45 @@ def system_trash(folder_id):
         return bool(row[0])
 
 
+# The first Apple Event can display a system consent sheet. Set both the Apple Event
+# timeout and the child process timeout; normal CRM requests keep their shorter limit.
+STARTUP_APPLE_EVENT_SECONDS = 360
+STARTUP_PERMISSION_PROBE = f"""on run argv
+    set wantedAccount to item 1 of argv
+    with timeout of {STARTUP_APPLE_EVENT_SECONDS} seconds
+        tell application id "com.apple.Notes"
+            set matchingAccounts to every account whose name is wantedAccount
+            return count of matchingAccounts
+        end tell
+    end timeout
+end run"""
+
+
+def startup_probe(adapter):
+    try:
+        process = subprocess.run(
+            ["/usr/bin/osascript", "-e", STARTUP_PERMISSION_PROBE, "--", adapter.account],
+            capture_output=True, text=True, timeout=STARTUP_APPLE_EVENT_SECONDS + 15,
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "error", "message": "启动探测等待系统授权或备忘录响应超时"}
+    except OSError:
+        return {"status": "error", "message": "启动探测无法调用系统 osascript"}
+    if process.returncode:
+        if re.search(r"(?<!\d)-1743(?!\d)", process.stderr):
+            reason = "macOS 拒绝工作机访问备忘录（-1743）"
+        elif re.search(r"(?<!\d)-1712(?!\d)", process.stderr):
+            reason = "启动探测等待 Apple Events 响应超时（-1712）"
+        elif re.search(r"(?<!\d)-128(?!\d)", process.stderr):
+            reason = "用户取消了启动探测（-128）"
+        else:
+            reason = "启动时未能核对备忘录自动化权限"
+        return {"status": "error", "message": reason}
+    if process.stdout.strip() != "1":
+        return {"status": "error", "message": "启动时未能唯一定位配置的 iCloud 账户"}
+    return adapter.execute({"op": "probe"})
+
+
 def run_native(payload):
     script = Path(__file__).with_name("apple_notes_jxa.js")
     process = subprocess.run(
