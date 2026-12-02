@@ -12,6 +12,7 @@ import { IdVault } from './crypto/id-vault.js';
 import { createDbClient } from './db/client.js';
 import { migrateCrmDatabase } from './db/migrate.js';
 import { registerApiRoutes } from './routes/api.js';
+import { registerHealthRoutes } from './routes/health.js';
 import {CloudAppleNotes} from './services/apple-notes.js';
 import {registerAppleNotesWorker} from './routes/apple-notes-worker.js';
 import {registerIntakeWorkerRoutes} from './routes/intake-worker.js';
@@ -209,6 +210,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
 
   const app = Fastify({ logger: opts.logger ?? false });
   await app.register(cors, { origin: true });
+  registerHealthRoutes(app, poolForWork);
   registerIntakeWorkerRoutes(app);
   const notesToken = (opts.notesWorkerToken ?? process.env.CRM_NOTES_WORKER_TOKEN ?? '').trim();
   if (notesToken && (notesToken === 'replace-me' || keyMap.has(notesToken) || notesToken === process.env.CRM_INTAKE_WORKER_TOKEN)) {

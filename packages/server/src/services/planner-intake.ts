@@ -9,7 +9,7 @@ import type { CardDavTransport, CardDavContactRecord } from './carddav-client.js
 import { AppleNotesUnavailable, type AppleNotesProvider } from './apple-notes.js';
 import { z } from 'zod';
 import {createdEventMatches, type WorkCalendar} from './work-calendar.js';
-import { matchesWorkReminder, type RemindersSyncService } from './reminders-sync.js';
+import { matchesWorkReminder, workReminderRecordId, type RemindersSyncService } from './reminders-sync.js';
 import {appendContactFacts, checkWorkReminder} from './intake-writing-rules.js';
 import { IntakeJournal, type StoredIntake } from './intake-journal.js';
 import type { IntakeModel } from './intake-model.js';
@@ -469,7 +469,7 @@ export class PlannerIntake {
     try {
       nativeId=await this.execute(item,data.input,actor,async recordId=>{
         nativeId=recordId;
-        await this.o.journal.finish(draftId,{id:key,status:'needs_review',delivery_mode:mode,record_id:recordId,message:'已取得原事项编号，待独立读回'});
+        await this.o.journal.finish(draftId,{id:key,status:'needs_review',delivery_mode:mode,record_id:recordId,message:'已登记原事项编号，待核对实际写入'});
       },()=>{dispatched=true;},observed);
       receipt={id:key,status:'verified',delivery_mode:mode,record_id:nativeId};
     } catch (error) {
@@ -567,7 +567,9 @@ export class PlannerIntake {
       // Only a known native ID establishes identity. A coincidentally identical title is insufficient.
       const id=nativeId??item.target_id;
       if (!id) return undefined;
-      const row=(await this.o.reminders.listWork()).find(r=>r.id===id);
+      const row = item.operation==='create' && id===workReminderRecordId(item.id)
+        ? await this.o.reminders.readIdentifiedWorkReminder(id)
+        : (await this.o.reminders.listWork()).find(r=>r.id===id);
       if(row) Object.assign(observed,reminderReadback(row));
       return row && matchesWorkReminder(item,row) ? row.id:undefined;
     }

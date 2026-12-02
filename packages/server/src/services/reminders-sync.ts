@@ -14,7 +14,18 @@ export interface RemindersSyncOptions {
   fetchImpl?: typeof fetch;
 }
 
+const workList = '工作待办 Work';
+const workReminderRow = z.object({id:z.string().min(1),title:z.string(),desc:z.string().default(''),
+  due_date:z.string().nullable(),completed:z.boolean(),all_day:z.boolean().nullable().optional()});
+
+export function workReminderRecordId(itemId: string) {
+  return 'Reminder/' + itemId.toUpperCase();
+}
+
 export function matchesWorkReminder(item: IntakeItem, row: WorkReminder) {
+  if (item.operation === 'create') {
+    item = {...item,body:item.body ?? '',due_at:item.due_at ?? null,status:item.status ?? 'open'};
+  }
   const dueMatches = item.due_at === undefined || (item.due_at === null && row.due_at === null) ||
     (!!item.due_at && !!row.due_at && (item.due_at.length === 10
       ? row.all_day === true && row.due_at.slice(0,10) === item.due_at
@@ -94,13 +105,9 @@ export class RemindersSyncService {
   }
 
   async listWork(timeoutMs = 15_000): Promise<WorkReminder[]> {
-    const list = '工作待办 Work';
-    const res = await this.callBridge('/reminders?list_title='+encodeURIComponent(list)+'&include_completed=true', {}, timeoutMs);
+    const res = await this.callBridge('/reminders?list_title='+encodeURIComponent(workList)+'&include_completed=true', {}, timeoutMs);
     if (!res.ok) throw new Error('iCloud 工作待办读取失败 HTTP '+res.status);
-    const data = z.object({list_id:z.string().min(1),list_title:z.literal(list),reminders:z.array(z.object({
-      id:z.string().min(1),title:z.string(),desc:z.string().default(''),due_date:z.string().nullable(),
-      completed:z.boolean(),all_day:z.boolean().nullable().optional(),
-    }))}).parse(await res.json());
+    const data = z.object({list_id:z.string().min(1),list_title:z.literal(workList),reminders:z.array(workReminderRow)}).parse(await res.json());
     const links = new Map((await this.store.listFollowups()).filter(f=>f.icloud_reminder_id).map(f=>[f.icloud_reminder_id,f]));
     return data.reminders.map(r=>{
       const linked=links.get(r.id);
@@ -108,6 +115,23 @@ export class RemindersSyncService {
         due_at:r.all_day && r.due_date ? r.due_date.slice(0,10) : r.due_date,all_day:r.all_day??null,editable:this.writeEnabled,
         customer_id:linked?.customer_id ?? null,followup_id:linked?.id ?? null};
     });
+  }
+
+  async readIdentifiedWorkReminder(id: string): Promise<WorkReminder | undefined> {
+    const query = new URLSearchParams({list_title:workList,record_id:id});
+    const res = await this.callBridge('/reminders/identified?'+query.toString());
+    if (res.status === 404) {
+      const missing = z.object({error:z.string()}).parse(await res.json());
+      if (missing.error === 'REMINDER_NOT_FOUND') return;
+    }
+    if (!res.ok) throw new Error('原工作待办读取 HTTP '+res.status);
+    const row = workReminderRow.extend({list_id:z.string().min(1),list_title:z.literal(workList)}).parse(await res.json());
+    if (row.id !== id) throw new Error('原工作待办编号不一致');
+    return {
+      id:row.id,list_id:row.list_id,title:row.title,notes:row.desc,completed:row.completed,
+      due_at:row.all_day && row.due_date ? row.due_date.slice(0,10) : row.due_date,all_day:row.all_day ?? null,
+      editable:this.writeEnabled,customer_id:null,followup_id:null,
+    };
   }
 
   async executeWork(item: IntakeItem, remember:(id:string)=>Promise<void>,dispatch:()=>void) {
@@ -128,15 +152,20 @@ export class RemindersSyncService {
     if (old) payload.expected = {title:old.title,desc:old.notes,completed:old.completed,
       due_date:old.due_at,...(old.all_day === null ? {} : {all_day:old.all_day})};
     if (item.status) payload.completed=item.status==='done';
+    const plannedId = item.operation === 'create' ? workReminderRecordId(item.id) : undefined;
+    if (plannedId) {
+      payload.record_id = plannedId;
+      await remember(plannedId);
+    }
     dispatch();
-    const res=await this.callBridge(old ? '/reminders/'+encodeURIComponent(old.id) : '/reminders',{
-      method:old?'PATCH':'POST',body:JSON.stringify({...payload,list_title:'工作待办 Work'}),
+    const res=await this.callBridge(old ? '/reminders/'+encodeURIComponent(old.id) : '/reminders/identified',{
+      method:old?'PATCH':'POST',body:JSON.stringify({...payload,list_title:workList}),
     });
     if (!res.ok) throw new Error('iCloud 工作待办写入 HTTP '+res.status);
     const id=z.object({id:z.string().min(1)}).parse(await res.json()).id;
-    if (old && old.id!==id) throw new Error('待办返回了不同对象');
-    await remember(id);
-    const read=(await this.listWork()).find(r=>r.id===id);
+    if ((old?.id ?? plannedId) !== id) throw new Error('待办返回了不同对象');
+    if (!plannedId) await remember(id);
+    const read = plannedId ? await this.readIdentifiedWorkReminder(id) : (await this.listWork()).find(r=>r.id===id);
     if (!read || !matchesWorkReminder(item,read)) throw new Error('原工作待办写后读回未通过');
     return read;
   }

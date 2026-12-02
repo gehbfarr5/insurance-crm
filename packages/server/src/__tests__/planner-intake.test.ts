@@ -10,7 +10,7 @@ import {IntakeJournal} from '../services/intake-journal.js';
 import {PlannerIntake, type PlannerOptions} from '../services/planner-intake.js';
 import {parseVcard} from '../services/carddav-client.js';
 import {appendContactFacts} from '../services/intake-writing-rules.js';
-import {RemindersSyncService} from '../services/reminders-sync.js';
+import {RemindersSyncService,workReminderRecordId} from '../services/reminders-sync.js';
 import {AppleWorkCalendar} from '../services/work-calendar.js';
 import {buildApp} from '../app.js';
 
@@ -20,13 +20,21 @@ function fixture(opts:{journal?:IntakeJournal; readbackBreak?:boolean; model?:Pl
   const reminders:Array<Record<string,unknown>>=[];
   let interrupted=opts.readbackBreak;
   const bridge=vi.fn(async(path:URL|string|Request,init?:RequestInit)=>{
+    const url = new URL(String(path));
+    const list = {list_title:'工作待办 Work',list_id:'work-list'};
     if(init?.method==='POST') {
-      const data=JSON.parse(String(init.body)); const row={...data,id:'native-1',completed:false};
+      expect(url.pathname).toBe('/reminders/identified');
+      const data=JSON.parse(String(init.body));
+      const row={...data,...list,id:data.record_id,completed:false,due_date:data.due_date??null};
       reminders.push(row); return Response.json(row);
     }
     if(interrupted && reminders.length) { interrupted=false;return new Response(null,{status:503}); }
-    if (!String(path).includes('include_completed=true')) throw new Error('Unexpected bridge request');
-    return Response.json({list_title:'工作待办 Work',list_id:'work-list',reminders});
+    if (url.pathname==='/reminders/identified') {
+      const match=reminders.find(row=>row.id===url.searchParams.get('record_id'));
+      return match ? Response.json(match) : Response.json({error:'REMINDER_NOT_FOUND'},{status:404});
+    }
+    if (url.searchParams.get('include_completed')!=='true') throw new Error('Unexpected bridge request');
+    return Response.json({...list,reminders});
   });
   const service=new PlannerIntake({store,journal:opts.journal??new IntakeJournal(),calendarWrite:false,contactsWrite:!!opts.cardDav,
     model:opts.model,cardDav:opts.cardDav,
@@ -177,7 +185,7 @@ describe('confirmed planner intake',()=>{
     expect(p.items.map(i=>i.ready)).toEqual([true,true,false]);
     const submit=()=>service.confirm(p.draft_id,p.revision,p.items.map(i=>i.id),human);
     expect((await submit()).items.map(r=>r.status)).toEqual(['verified','needs_review','blocked']);
-    expect((await submit()).items[1].record_id).toBe('native-1');
+    expect((await submit()).items[1].record_id).toBe(workReminderRecordId(p.items[1].id));
     expect((await service.reconcile(p.draft_id,human)).items.find(r=>r.id===p.items[1].id)?.status).toBe('verified');
     expect(bridge.mock.calls.filter(c=>c[1]?.method==='POST')).toHaveLength(1);
   });

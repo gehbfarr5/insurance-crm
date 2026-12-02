@@ -9,7 +9,7 @@ import {DEMO_IDS} from '../services/seed-demo.js';
 import {IntakeJournal} from '../services/intake-journal.js';
 import {PlannerIntake,type PlannerOptions} from '../services/planner-intake.js';
 import {AppleDeliveryJournal} from '../services/apple-deliveries.js';
-import {RemindersSyncService} from '../services/reminders-sync.js';
+import {RemindersSyncService,workReminderRecordId} from '../services/reminders-sync.js';
 import {AppleWorkCalendar} from '../services/work-calendar.js';
 import {parseVcard,patchVcardSurgical,type CardDavTransport} from '../services/carddav-client.js';
 
@@ -91,6 +91,64 @@ describe('confirmed Apple delivery paths',()=>{
     expect(apple.writes()).toBe(1);
     expect((await deliveries.get(draft.items[0].id))?.status).toBe('verified');
   });
+  it('remembers the reminder ID before dispatch and recovers from a lost create reply after restart',async()=>{
+    const database = process.env.CRM_INTAKE_TEST_DATABASE;
+    const pool = database ? new pg.Pool({connectionString:database}) : undefined;
+    const journal = new IntakeJournal(pool);
+    const deliveries = new AppleDeliveryJournal(pool);
+    if (pool) await migrateCrmDatabase(pool);
+    const first = fixture({journal,deliveries});
+    const list = '工作待办 Work', list_id = 'List/fixture';
+    const records = new Map<string,{id:string;title:string;desc:string;completed:boolean;due_date:string;all_day:boolean}>();
+    let accepted = 0, draftId: string;
+    const mock: typeof fetch = async (request,init) => {
+      const url = new URL(String(request));
+      if (url.pathname === '/reminders') return Response.json({list_title:list,list_id,reminders:[...records.values()]});
+      expect(url.pathname).toBe('/reminders/identified');
+      if (init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        const [receipt] = await journal.results(draftId,advisor.actorId);
+        expect(receipt.record_id).toBe(body.record_id);
+        expect(receipt.status).toBe('needs_review');
+        ++accepted;
+        const row={id:body.record_id,title:body.title,desc:body.desc,completed:false,all_day:true,
+          due_date:body.due_date+'T00:00:00Z'};
+        records.set(row.id,row);
+        const decoy={...row,id:'Reminder/'+randomUUID().toUpperCase()};
+        records.set(decoy.id,decoy);
+        throw new Error('fixture dropped HTTP reply after accepting the record');
+      }
+      const row = records.get(url.searchParams.get('record_id')!);
+      return row ? Response.json({...row,list_title:list,list_id}) :
+        Response.json({error:'REMINDER_NOT_FOUND'},{status:404});
+    };
+    const reminders = new RemindersSyncService(first.store,{bridgeUrl:'https://reminder.fixture.invalid',
+      bridgeToken:'fixture',writeEnabled:true,fetchImpl:mock});
+    const serve = (receipts: IntakeJournal) => fixture({store:first.store,journal:receipts,reminders,deliveries}).service;
+    try {
+      const service = serve(journal);
+      const draft=await service.preview(intakePreviewInput.parse({text:'合成独立提醒',items:[
+        {destination:'icloud_reminder',title:'检查合成归档',body:'合成工作核验',due_at:'2026-12-12'}]}),advisor);
+      draftId=draft.draft_id;
+      const item=draft.items[0];
+      expect(item.ready).toBe(true);
+      const id=workReminderRecordId(item.id);
+      const submit = (process:PlannerIntake) => process.confirm(draftId,draft.revision,[item.id],advisor);
+      expect((await submit(service)).items[0]).toMatchObject({status:'needs_review',record_id:id});
+      const restarted = serve(pool ? new IntakeJournal(pool) : journal);
+      expect((await submit(restarted)).items[0]).toMatchObject({status:'needs_review',record_id:id});
+      const original = records.get(id)!;
+      records.delete(id);
+      expect((await restarted.reconcile(draftId,advisor)).items[0]).toMatchObject({status:'needs_review',record_id:id});
+      records.set(id,{...original,desc:'手机已经修改'});
+      expect((await restarted.reconcile(draftId,advisor)).items[0].status).toBe('needs_review');
+      records.set(id,original);
+      expect((await restarted.reconcile(draftId,advisor)).items[0]).toMatchObject({status:'verified',record_id:id});
+      expect((await deliveries.get(item.id))?.observed).toMatchObject({id,body:'合成工作核验',due_at:'2026-12-12'});
+      expect(accepted).toBe(1);
+    } finally { await pool?.end(); }
+  });
+
   it.skipIf(!process.env.CRM_INTAKE_TEST_DATABASE)('resumes a durable confirmation from another worker and records attempts in the same PostgreSQL transaction',async()=>{
     const pool=new pg.Pool({connectionString:process.env.CRM_INTAKE_TEST_DATABASE}),apple=workCalendar();
     try {

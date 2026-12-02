@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import type { Pool } from 'pg';
 
-const migrations = [
+export const crmMigrations = [
   '0001_google_dual_track_links',
   '0002_google_write_attempts',
   '0003_call_intake_receipts',
@@ -28,7 +28,7 @@ export async function migrateCrmDatabase(pool: Pool): Promise<void> {
     `);
     const { rows } = await client.query<{ name: string }>('SELECT name FROM crm_schema_migrations');
     const applied = new Set(rows.map(({ name }) => name));
-    for (const name of migrations) {
+    for (const name of crmMigrations) {
       if (applied.has(name)) continue;
       const sql = await readFile(new URL(`../../drizzle/${name}.sql`, import.meta.url), 'utf8');
       await client.query(sql);

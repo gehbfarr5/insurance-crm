@@ -20,6 +20,7 @@ import urllib.parse
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import UUID
 
 TRACKED_COOKIE_NAMES = (
     "X-APPLE-WEBAUTH-TOKEN",
@@ -83,6 +84,55 @@ def matches_expected_reminder(rem, list_title, expected):
         if current != value:
             return False
     return True
+
+
+def native_reminder_id(value: str) -> str:
+    prefix, separator, identifier = value.partition("/")
+    if prefix != "Reminder" or not separator:
+        raise ValueError("expected a Reminder record ID")
+    return f"Reminder/{str(UUID(identifier)).upper()}"
+
+
+def lookup_reminder(service, target, record_id):
+    from pyicloud.services.reminders.exceptions import RemindersApiError
+
+    try:
+        return service.get(record_id, list_context=target)
+    except RemindersApiError as error:
+        if isinstance(error.payload, list) and error.payload and all(
+            isinstance(record, dict) and record.get("recordName") == record_id
+            and record.get("serverErrorCode") == "NOT_FOUND" for record in error.payload
+        ):
+            return None
+        raise
+    except LookupError as error:
+        if type(error) is LookupError and str(error) == f"Reminder not found: {record_id}":
+            return None
+        raise
+
+
+def create_with_record_id(service, target, record_id, **fields):
+    from importlib.metadata import version
+    from pyicloud.services.reminders._writes import RemindersWriteAPI
+
+    # 2026.11.2 generates its own recordName. Reuse its create operation, tokens
+    # and CRDT encoding, replacing only the name sent to CloudKit and read back.
+    if version("pyicloud") != "2026.11.2":
+        raise RuntimeError("fixed reminder IDs require the verified PyiCloud 2026.11.2 writer")
+    original = service._apis_for(target)[1]
+
+    class IdentifiedWriter(RemindersWriteAPI):
+        def _write_record(self, **record):
+            if record["record_type"] != "Reminder" or record.get("record_change_tag") is not None:
+                raise RuntimeError("unexpected identified reminder operation")
+            return super()._write_record(**{**record, "record_name": record_id})
+
+        def _lookup_created_reminder(self, _generated_id):
+            return super()._lookup_created_reminder(record_id)
+
+    writer = IdentifiedWriter(original._get_raw, original._mapper, original._logger,
+                              zone_id=original._zone_id, scope=target.scope)
+    return writer.create(target.id, **fields)
 
 
 class BridgeConfig:
@@ -234,7 +284,26 @@ class CloudKitRemindersState:
             }
         return None
 
-    def create_reminder(self, body: dict) -> tuple[int, dict]:
+    def read_identified_reminder(self, list_title: str, record_id: str) -> tuple[int, dict]:
+        if list_title not in self.cfg.read_allowed_lists:
+            return 403, {"error": "LIST_NOT_IN_READ_ALLOWLIST"}
+        try:
+            record_id = native_reminder_id(record_id)
+        except ValueError:
+            return 400, {"error": "INVALID_REMINDER_ID"}
+        with self.lock:
+            service = self._get_api_locked().reminders
+            targets = [row for row in service.lists() if not row.deleted and row.title == list_title]
+            if len(targets) != 1:
+                return 409, {"error": "REMINDER_LIST_NOT_UNIQUE_OR_UNAVAILABLE"}
+            rem = lookup_reminder(service, targets[0], record_id)
+            if rem is None or rem.deleted:
+                return 404, {"error": "REMINDER_NOT_FOUND"}
+            if rem.id != record_id or rem.list_id != targets[0].id:
+                return 409, {"error": "REMINDER_ID_OR_LIST_CHANGED"}
+            return 200, serialize_reminder(rem, list_title)
+
+    def create_reminder(self, body: dict, *, identified: bool = False) -> tuple[int, dict]:
         list_title = str(body.get("list_title") or "").strip()
         gate_err = self._check_write_gate(list_title)
         if gate_err:
@@ -243,6 +312,12 @@ class CloudKitRemindersState:
         if not title:
             return 400, {"error": "INVALID_INPUT", "message": "title is required"}
 
+        record_id = None
+        if identified:
+            try:
+                record_id = native_reminder_id(str(body.get("record_id") or ""))
+            except ValueError:
+                return 400, {"error": "INVALID_REMINDER_ID"}
         due_dt = None
         if body.get("due_date"):
             due_dt = datetime.fromisoformat(str(body["due_date"]))
@@ -255,18 +330,14 @@ class CloudKitRemindersState:
 
         with self.lock:
             api = self._get_api_locked()
-            target = next(
-                (
-                    lst
-                    for lst in api.reminders.lists()
-                    if not getattr(lst, "deleted", False) and lst.title == list_title
-                ),
-                None,
-            )
-            if not target:
+            service = api.reminders
+            targets = [row for row in service.lists() if not row.deleted and row.title == list_title]
+            if not targets:
                 return 404, {"error": "LIST_NOT_FOUND", "message": f"List '{list_title}' not found"}
-            created = api.reminders.create(
-                target.id,
+            if identified and len(targets) != 1:
+                return 409, {"error": "REMINDER_LIST_NOT_UNIQUE"}
+            target = targets[0]
+            fields=dict(
                 title=title,
                 desc=str(body.get("desc") or ""),
                 due_date=due_dt,
@@ -275,6 +346,15 @@ class CloudKitRemindersState:
                 all_day=all_day,
                 time_zone=time_zone,
             )
+            if record_id:
+                # An existing ID, including a deleted record, cannot be overwritten or resurrected.
+                if lookup_reminder(service, target, record_id) is not None:
+                    return 409, {"error": "REMINDER_RECORD_EXISTS"}
+                created = create_with_record_id(service, target, record_id, **fields)
+                if created.id != record_id or created.list_id != target.id:
+                    raise RuntimeError("identified reminder failed its original-record check")
+            else:
+                created = service.create(target.id, **fields)
             return 201, serialize_reminder(created, target.title)
 
     def update_reminder(self, reminder_id: str, body: dict) -> tuple[int, dict]:
@@ -429,6 +509,10 @@ def make_handler(state: CloudKitRemindersState):
                     inc_comp = parse_bool((qs.get("include_completed") or ["false"])[0], False)
                     code, data = state.list_reminders(list_title, inc_comp)
                     self._send_json(code, data)
+                elif path == "/reminders/identified":
+                    code, data = state.read_identified_reminder(
+                        (qs.get("list_title") or [""])[0], (qs.get("record_id") or [""])[0])
+                    self._send_json(code, data)
                 else:
                     self._send_json(404, {"error": "NOT_FOUND"})
             except Exception as exc:
@@ -442,9 +526,9 @@ def make_handler(state: CloudKitRemindersState):
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/")
             try:
-                if path == "/reminders":
+                if path in ("/reminders", "/reminders/identified"):
                     body = self._read_json()
-                    code, data = state.create_reminder(body)
+                    code, data = state.create_reminder(body, identified=path.endswith("/identified"))
                     self._send_json(code, data)
                 else:
                     self._send_json(404, {"error": "NOT_FOUND"})

@@ -31,6 +31,34 @@ describe.skipIf(!databaseUrl)('PostgreSQL concurrent edits and KJGX dispatch', (
   },actor);
   const claim = (deviceId: string) => request('POST','/kjgx/worker/claim',{deviceId,appVersion:'fixture',bundleHash:'test-gate'});
 
+  it('keeps liveness distinct from the live PostgreSQL schema and bounds lock waits', async () => {
+    const ready = () => h.app.inject({url:'/ready'});
+    expect((await ready()).json()).toMatchObject({ok:true,storage:'postgres'});
+    await pool.query('ALTER TABLE customers RENAME TO readiness_test_customers');
+    try {
+      const living = await h.app.inject({url:'/health'});
+      expect(living.statusCode).toBe(200);
+      const unavailable = await ready();
+      expect(unavailable.statusCode).toBe(503);
+      expect(unavailable.json()).toMatchObject({ok:false,storage:'postgres'});
+      expect(unavailable.body).not.toContain('customers');
+    } finally {
+      await pool.query('ALTER TABLE readiness_test_customers RENAME TO customers');
+    }
+    const lock = await pool.connect();
+    try {
+      await lock.query('BEGIN');
+      await lock.query('LOCK TABLE customers IN ACCESS EXCLUSIVE MODE');
+      const start = performance.now();
+      expect((await ready()).statusCode).toBe(503);
+      expect(performance.now()-start).toBeLessThan(2500);
+    } finally {
+      await lock.query('ROLLBACK');
+      lock.release();
+    }
+    expect((await ready()).statusCode).toBe(200);
+  });
+
   it('keeps two independent edits and rejects the stale customer-facing version', async () => {
     const c = await customer();
     const original = await h.store.upsertFollowup({customer_id:c.id,title:'原标题'},actor);

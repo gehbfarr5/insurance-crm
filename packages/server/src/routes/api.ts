@@ -127,13 +127,6 @@ export function registerApiRoutes(
     }
   };
 
-  app.get('/health', async () => ({
-    ok: true,
-    service: 'insurance-crm',
-    storage: process.env.CRM_STORAGE ?? 'memory',
-    timestamp: new Date().toISOString(),
-  }));
-
   app.register(async (v1) => {
     v1.addHook('preHandler', async (req, reply) => {
       const actor = resolveActorFromRequest(req, authMode, keyMap);
