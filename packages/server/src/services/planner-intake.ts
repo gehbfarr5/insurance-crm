@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { normalizePhone, type IntakeItem, type IntakePreviewInput, type IntakePreview,
   type IntakeReceipt, type TodayResult, type TodaySource } from '@insurance-crm/shared';
 import type { CardDavTransport } from './carddav-client.js';
+import { AppleNotesUnavailable, type AppleNotesWorker } from './apple-notes.js';
+import { z } from 'zod';
 import type { WorkCalendar } from './work-calendar.js';
 import { matchesWorkReminder, type RemindersSyncService } from './reminders-sync.js';
 import { IntakeJournal, type StoredIntake } from './intake-journal.js';
@@ -10,6 +12,7 @@ import { ConflictError, ValidationError, type CrmStore, type ActorContext } from
 
 export interface PlannerOptions {
   store: CrmStore; journal: IntakeJournal; reminders: RemindersSyncService; calendar?: WorkCalendar;
+  notes?: AppleNotesWorker;
   cardDav?: CardDavTransport; contactsWrite: boolean; calendarWrite: boolean;
   model?: (provider?: IntakePreviewInput['provider'])=>IntakeModel | undefined;
 }
@@ -74,7 +77,43 @@ export class PlannerIntake {
     assertRule(cards[0].etag,'联系人版本不可用');
     return cards[0];
   }
+  async readAppleNote(id: string) {
+    if (!this.o.notes) throw new AppleNotesUnavailable('当前 CRM 未连接 Mac 原生 Apple 备忘录');
+    return this.o.notes.get(id);
+  }
+
+  private async validateAppleNote(item: IntakeItem) {
+    const notes = this.o.notes;
+    assertRule(notes, '当前 CRM 未连接 Mac 原生 Apple 备忘录，保留本项草稿');
+    if (item.operation === 'create') {
+      assertRule(!item.target_id && !item.etag, '新备忘不能指向已有编号或版本');
+      assertRule(present(item.title), '请填写新备忘的标题');
+      assertRule(typeof item.body === 'string', '请填写新备忘的最终正文');
+      const {folder} = await notes.probe();
+      item.target_label = folder + ' · 新建 · ' + item.title;
+      return;
+    }
+    assertRule(item.target_id && z.string().uuid().safeParse(item.target_id).success, '请指定原工作备忘的 CRM 编号');
+    const original = await notes.get(item.target_id);
+    assertRule(original.status === 'present', '原工作备忘已不存在');
+    assertRule(!item.etag || item.etag === original.etag, '原工作备忘已修改，请重新载入');
+    item.etag = original.etag;
+    item.before = {title:original.title, body:original.body};
+    if (item.operation === 'delete') {
+      assertRule((item.title === undefined || item.title === original.title) &&
+        (item.body === undefined || item.body === original.body), '删除应核对原备忘的标题和正文');
+      item.title = original.title;
+      item.body = original.body;
+    } else {
+      item.title = item.title ?? original.title;
+      item.body = item.body ?? original.body;
+      assertRule(present(item.title), '请填写工作备忘标题');
+    }
+    item.target_label = original.folder + (item.operation === 'delete' ? ' · 删除 · ' : ' · 更新 · ') + original.title;
+  }
+
   private async validate(item:IntakeItem, input:IntakePreviewInput) {
+    assertRule(item.operation !== 'delete' || item.destination === 'apple_note', '仅受管 Apple 工作备忘支持按原编号删除');
     if (item.customer_id) {
       const {customer}=await this.o.store.getCustomer360(item.customer_id);
       item.target_label=customer.name;
@@ -103,7 +142,7 @@ export class PlannerIntake {
       }
       return;
     }
-    if (item.destination==='apple_note') throw new ValidationError('当前 CRM 未连接 Mac 原生 Apple 备忘录，保留本项草稿');
+    if (item.destination==='apple_note') return this.validateAppleNote(item);
     if (item.destination==='icloud_reminder') {
       assertRule(this.o.reminders.isConfigured,'iCloud 工作待办未连接');
       assertRule(item.status!=='cancelled','请选择完成或改期；本入口不删除提醒');
@@ -203,7 +242,10 @@ export class PlannerIntake {
       const item:IntakeItem={...proposed,id:existing?.id??randomUUID(),ready:false,
         customer_id:proposed.destination==='crm_work_memo' ? undefined : proposed.customer_id??input.customer_id,
         campaign_id:proposed.campaign_id??(proposed.destination==='crm_timeline'?input.campaign_id:undefined)};
-      try {await this.validate(item,input);item.ready=true;}
+      try {
+        assertRule(item.destination !== 'apple_note' || actor.actorType === 'human', 'Apple 工作备忘需要顾问核对');
+        await this.validate(item,input);item.ready=true;
+      }
       catch(error){item.message=errorText(error);}
       if (valid.some(i=>i.id===item.id)) throw new ValidationError('同一草稿项重复');
       valid.push(item);
@@ -224,6 +266,30 @@ export class PlannerIntake {
   }
   private async execute(item:IntakeItem,input:IntakePreviewInput,actor:ActorContext,remember:(id:string)=>Promise<void>,dispatch:()=>void):Promise<string> {
     const local={...actor,crmOnly:true};
+    if (item.destination === 'apple_note') {
+      const notes = this.o.notes;
+      assertRule(notes && actor.actorType === 'human', 'Mac 备忘录通道未连接或身份无权写入');
+      const noteId = item.operation === 'create' ? item.id : item.target_id!;
+      const identity = {note_id:noteId, request_id:item.id};
+      let changed: Awaited<ReturnType<typeof notes.mutate>>;
+      if (item.operation === 'delete') {
+        changed = await notes.mutate({op:'delete', ...identity, expected_etag:item.etag!}, dispatch);
+      } else if (item.operation === 'update') {
+        changed = await notes.mutate({op:'update', ...identity, title:item.title!, body:item.body!, expected_etag:item.etag!}, dispatch);
+      } else {
+        changed = await notes.mutate({op:'create', ...identity, title:item.title!, body:item.body!}, dispatch);
+      }
+      await remember(noteId);
+      // A conflict while reading after an acknowledged mutation is uncertain,
+      // unlike a version conflict rejected before the Mac applied that mutation.
+      const read = await this.readAppleResult(item, changed.status === 'present' ? changed.native_id : undefined)
+        .catch((error: unknown) => {
+          if (error instanceof ConflictError) throw new ValidationError('Mac 写后原笔记发生变化，请按原编号核对');
+          throw error;
+        });
+      assertRule(read, 'Mac 备忘录写后独立读回不一致');
+      return read;
+    }
     if (item.destination==='crm_work_memo' || (item.destination==='crm_timeline' && !item.outcome)) {
       dispatch();
       const memo=await this.o.store.createMemo({request_id:item.id,body:item.body!,title:item.title,customer_id:item.customer_id},local);
@@ -303,7 +369,16 @@ export class PlannerIntake {
     }
     return {items:receipts};
   }
+  private async readAppleResult(item: IntakeItem, nativeId?: string): Promise<string | undefined> {
+    const noteId = item.operation === 'create' ? item.id : item.target_id!;
+    const current = await this.readAppleNote(noteId);
+    if (item.operation === 'delete') return current.status === 'absent' ? noteId : undefined;
+    return current.status === 'present' && (!nativeId || current.native_id === nativeId) &&
+      current.title === item.title && current.body === item.body ? noteId : undefined;
+  }
+
   private async readOriginal(item:IntakeItem,data:StoredIntake,nativeId?:string):Promise<string|undefined> {
+    if (item.destination === 'apple_note') return this.readAppleResult(item);
     if (item.destination==='icloud_reminder') {
       // Only a known native ID establishes identity. A coincidentally identical title is insufficient.
       const id=nativeId??item.target_id;

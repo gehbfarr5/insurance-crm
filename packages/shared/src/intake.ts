@@ -19,7 +19,8 @@ export const intakeItemInput = z.object({
   outcome: z.enum(['connected','no_answer','rejected','invited','followed_up']).optional(),
   etag: z.string().max(500).optional(),
 });
-export type IntakeItemInput = z.infer<typeof intakeItemInput>;
+// Apple note deletion enters via the scoped server preview route.
+export type IntakeItemInput = Omit<z.infer<typeof intakeItemInput>, 'operation'> & {operation:'create'|'update'|'delete'};
 export type IntakeItem = IntakeItemInput & {
   id: string;
   ready: boolean;
@@ -40,7 +41,7 @@ export const intakePreviewInput = z.object({
   revision: z.number().int().positive().optional(),
   items: z.array(intakeItemInput).max(12).optional(),
 });
-export type IntakePreviewInput = z.infer<typeof intakePreviewInput>;
+export type IntakePreviewInput = Omit<z.infer<typeof intakePreviewInput>, 'items'> & {items?:IntakeItemInput[]};
 export interface IntakePreview {
   draft_id: string;
   revision: number;

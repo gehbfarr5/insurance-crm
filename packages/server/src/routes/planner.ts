@@ -1,11 +1,16 @@
-import {intakeConfirmInput,intakePreviewInput} from '@insurance-crm/shared';
+import {intakeConfirmInput,intakeItemInput,intakePreviewInput} from '@insurance-crm/shared';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
+import { AppleNotesUnavailable } from '../services/apple-notes.js';
 import {IntakeModelUnavailable,type PlannerIntake} from '../services/planner-intake.js';
 import {intakeProviderStatus,probeIntakeProvider} from '../services/intake-model.js';
 import type {ActorContext} from '../services/store.js';
 import {canAccessCrmWorkflow} from './workflow.js';
 
+const notesDeletion = intakeItemInput.extend({destination:z.literal('apple_note'), operation:z.literal('delete')});
+const serverPreviewInput = intakePreviewInput.extend({
+  items:z.array(z.union([intakeItemInput, notesDeletion])).max(12).optional(),
+});
 const timeRange=z.object({from:z.string().datetime({offset:true}),to:z.string().datetime({offset:true})});
 export const plannerTools=[
   {name:'crm_today_read',description:'Read the iCloud work calendar and reminders; availability is explicit per source.',
@@ -42,6 +47,14 @@ export function registerPlannerRoutes(v1:FastifyInstance, planner:PlannerIntake,
   }
   const params=z.object({id:z.string().uuid()});
   v1.get('/today',handler('crm_today_read',(req,actor)=>runPlannerTool(planner,'crm_today_read',req.query,actor)));
+  v1.get('/apple-notes/:id', async (req, reply) => {
+    if (actorOf(req).actorType !== 'human') return reply.code(403).send({error:'FORBIDDEN'});
+    try { return await planner.readAppleNote(params.parse(req.params).id); }
+    catch (error) {
+      if (error instanceof AppleNotesUnavailable) return reply.code(503).send({error:'NOTES_UNAVAILABLE',message:error.message});
+      return onError(error, reply);
+    }
+  });
   v1.get('/intake/providers',async(req,reply)=>actorOf(req).actorType!=='human' ?
     reply.code(403).send({error:'FORBIDDEN'}) : {providers:await intakeProviderStatus()});
   v1.post('/intake/providers/:id/probe',async(req,reply)=>{
@@ -51,7 +64,7 @@ export function registerPlannerRoutes(v1:FastifyInstance, planner:PlannerIntake,
       return {provider:await probeIntakeProvider(id)};
     } catch (error) {return onError(error,reply);}
   });
-  v1.post('/intake/preview',handler('intake_preview',(req,actor)=>planner.preview(intakePreviewInput.parse(req.body),actor)));
+  v1.post('/intake/preview',handler('intake_preview',(req,actor)=>planner.preview(serverPreviewInput.parse(req.body),actor)));
   v1.get('/intake/:id',handler('intake_preview',(req,actor)=>planner.read(params.parse(req.params).id,actor)));
   v1.post('/intake/confirm',handler('intake_confirm',(req,actor)=>runPlannerTool(planner,'crm_intake_confirm',req.body,actor)));
   v1.post('/intake/:id/reconcile',handler('intake_reconcile',(req,actor)=>planner.reconcile(params.parse(req.params).id,actor)));

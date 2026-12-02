@@ -8,6 +8,7 @@ import { IdVault } from './crypto/id-vault.js';
 import { createDbClient } from './db/client.js';
 import { migrateCrmDatabase } from './db/migrate.js';
 import { registerApiRoutes } from './routes/api.js';
+import {registerAppleNotesWorker} from './routes/apple-notes-worker.js';
 import {registerIntakeWorkerRoutes} from './routes/intake-worker.js';
 import { registerMcpRoute } from './routes/mcp.js';
 import { type CardDavTransport, DirectIcloudCardDavClient } from './services/carddav-client.js';
@@ -45,6 +46,7 @@ export interface BuildAppOptions {
   workCalendar?: WorkCalendar;
   calendarWriteEnabled?: boolean;
   intakeModel?: IntakeModel;
+  notesWorkerToken?: string;
   googleSync?: GoogleSyncOptions;
   vault?: IdVault;
   logger?: boolean;
@@ -187,13 +189,18 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   const app = Fastify({ logger: opts.logger ?? false });
   await app.register(cors, { origin: true });
   registerIntakeWorkerRoutes(app);
+  const notesToken = (opts.notesWorkerToken ?? process.env.CRM_NOTES_WORKER_TOKEN ?? '').trim();
+  if (notesToken && (notesToken === 'replace-me' || keyMap.has(notesToken) || notesToken === process.env.CRM_INTAKE_WORKER_TOKEN)) {
+    throw new Error('Apple Notes requires its own work-machine credential');
+  }
+  const notesWorker = registerAppleNotesWorker(app, notesToken);
 
   const email=process.env.ICLOUD_ACCOUNT_EMAIL?.trim(), appPassword=process.env.ICLOUD_CARDDAV_APP_PASSWORD?.trim();
   const calendar=opts.workCalendar ?? (email && appPassword && !email.includes('example.com') && appPassword!=='replace-me'
     ? new AppleWorkCalendar(email,appPassword) : undefined);
   const model:NonNullable<ConstructorParameters<typeof PlannerIntake>[0]['model']> =
     provider=>opts.intakeModel??configuredIntakeModel(provider);
-  const planner=new PlannerIntake({store,journal:intakeJournal,calendar,cardDav,contactsWrite:contactsWriteEnabled,
+  const planner=new PlannerIntake({store,journal:intakeJournal,calendar,cardDav,notes:notesToken ? notesWorker : undefined,contactsWrite:contactsWriteEnabled,
     calendarWrite:opts.calendarWriteEnabled??process.env.ICLOUD_CALENDAR_WRITE_ENABLED==='true',reminders:remindersSync,model});
   registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
   registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
