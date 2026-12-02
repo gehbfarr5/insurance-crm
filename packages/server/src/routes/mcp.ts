@@ -390,6 +390,7 @@ export function registerMcpRoute(
     authMode: 'bearer' | 'dev';
     keyMap: Map<string, string>;
     planner:PlannerIntake;
+    serverVersion: string;
   },
 ) {
   const { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap } = deps;
@@ -437,7 +438,7 @@ export function registerMcpRoute(
         result: {
           protocolVersion: '2025-03-26',
           capabilities: { tools: {} },
-          serverInfo: { name: 'insurance-crm-mcp', version: '1.3.0' },
+          serverInfo: { name: 'insurance-crm-mcp', version: deps.serverVersion },
         },
       };
     }

@@ -249,7 +249,10 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   contactWorker.start(interval);
   campaignWorker.start(interval);
   registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
-  registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
+  const { version: serverVersion } = JSON.parse(
+    fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
+  ) as { version: string };
+  registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap, planner, serverVersion });
 
   // Serve built React PWA when present
   const __dirname = path.dirname(fileURLToPath(import.meta.url));

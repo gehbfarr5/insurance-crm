@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.js';
 import { DEMO_IDS } from '../services/seed-demo.js';
@@ -429,6 +430,16 @@ describe('Insurance CRM Server REST + MCP + KJGX + iCloud Sync', () => {
       headers: { authorization: 'Bearer test-agy-key' },
     });
     expect(authDel.statusCode).toBe(204);
+
+    const initRes = await handle.app.inject({
+      method: 'POST',
+      url: '/crm-mcp',
+      headers: { authorization: 'Bearer test-agy-key' },
+      payload: { jsonrpc: '2.0', id: 6, method: 'initialize' },
+    });
+    const { version } = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
+    expect(initRes.statusCode).toBe(200);
+    expect(initRes.json().result.serverInfo).toEqual({ name: 'insurance-crm-mcp', version });
 
     const pingRes = await handle.app.inject({
       method: 'POST',
