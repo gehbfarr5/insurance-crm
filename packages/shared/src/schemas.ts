@@ -211,6 +211,7 @@ export const CallIntakePreviewInputSchema = z.object({
 export type CallIntakePreviewInput = z.infer<typeof CallIntakePreviewInputSchema>;
 
 export const CreateInteractionInputSchema = z.object({
+  request_id: z.string().uuid().optional(),
   crm_only: z.boolean().optional(),
   campaign_id: z.string().nullable().optional(),
   channel: z.enum(INTERACTION_CHANNELS),

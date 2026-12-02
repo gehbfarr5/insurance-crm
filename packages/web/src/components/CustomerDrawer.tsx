@@ -6,8 +6,8 @@ import {
   RAPPORT_TAGS,
 } from '@insurance-crm/shared';
 import { Calendar, Check, Contact, Copy, Pencil, Phone, Star, Trash2, X } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { type IcloudPreviewItem, type Customer360Response, type SyncStatusResponse, api } from '../api.js';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type IcloudPreviewItem, type Customer360Response, type SyncStatusResponse, ApiRequestError, api } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
 import {
   buildInfoCard,
@@ -108,6 +108,8 @@ export function CustomerDrawer({
   const [editOpen, setEditOpen] = useState(false);
   const [noteKind, setNoteKind] = useState('note');
   const [noteText, setNoteText] = useState('');
+  const noteRequest = useRef<{ id: string; sending: boolean } | null>(null);
+  const [noteAwaitingReceipt, setNoteAwaitingReceipt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
 
@@ -126,6 +128,8 @@ export function CustomerDrawer({
   useEffect(() => {
     setDetail(null);
     setNoteText('');setAnnotation(null);
+    noteRequest.current = null;
+    setNoteAwaitingReceipt(false);
     setNoteKind('note');
     setCopied(false);
     setPendingDeleteIds(new Set());
@@ -168,23 +172,35 @@ export function CustomerDrawer({
   };
 
   const saveNote = async () => {
-    if (!customer || !noteText.trim()) return;
+    if (!customer || !noteText.trim() || busy || noteRequest.current?.sending) return;
     const kind = NOTE_KINDS.find((k) => k.value === noteKind) ?? NOTE_KINDS[0]!;
+    const request = noteRequest.current ?? { id: crypto.randomUUID(), sending: false };
+    noteRequest.current = request;
+    request.sending = true;
     setBusy(true);
     try {
       await api.logInteraction(customer.id, {
+        request_id: request.id,
         crm_only:true,
         channel: kind.channel,
         outcome: kind.outcome,
         summary: noteText.trim(),
       });
+      if (noteRequest.current !== request) return;
+      noteRequest.current = null;
+      setNoteAwaitingReceipt(false);
       setNoteText('');
       setTick((t) => t + 1);
       onChanged();
       onToast('已保存沟通记录');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+      if (noteRequest.current !== request) return;
+      const rejected = err instanceof ApiRequestError && err.status >= 400 && err.status < 500 && err.status !== 408;
+      if (rejected) noteRequest.current = null;
+      setNoteAwaitingReceipt(!rejected);
+      onToast(rejected ? err.message : '尚未收到保存回执，可以用原编号重试。');
     } finally {
+      request.sending = false;
       setBusy(false);
     }
   };
@@ -422,6 +438,7 @@ export function CustomerDrawer({
                     <span className="text-[13px] font-medium text-[color:var(--foreground)]">快捷写跟进</span>
                     <select
                       aria-label="记录类型"
+                      disabled={busy || noteAwaitingReceipt}
                       value={noteKind}
                       onChange={(e) => setNoteKind(e.target.value)}
                       className={`${selectCls} h-7 leading-7`}
@@ -436,6 +453,7 @@ export function CustomerDrawer({
                   <textarea
                     rows={2}
                     aria-label="沟通内容"
+                    disabled={busy || noteAwaitingReceipt}
                     value={noteText}
                     onChange={(e) => setNoteText(e.target.value)}
                     onKeyDown={(e) => {
@@ -452,7 +470,7 @@ export function CustomerDrawer({
                       <Phone className="size-3.5" aria-hidden="true" /> 记通话
                     </button>
                     <button type="submit" disabled={busy || !noteText.trim()} className={btnPrimary}>
-                      保存跟进
+                      {noteAwaitingReceipt ? '用原编号重试' : '保存跟进'}
                     </button>
                   </div>
                 </form>

@@ -144,6 +144,14 @@ export const callIntakeReceipts = pgTable('crm_call_intake_receipts', {
   interaction_id: uuid('interaction_id').notNull(),
 });
 
+export const interactionReceipts = pgTable('crm_interaction_receipts', {
+  request_id: uuid('request_id').primaryKey(),
+  request_hash: text('request_hash').notNull(),
+  interaction_id: uuid('interaction_id').notNull(),
+  followup_id: uuid('followup_id'),
+  kjgx_job_id: uuid('kjgx_job_id'),
+});
+
 export const followups = pgTable('followups', {
   external_sync_allowed: boolean('external_sync_allowed').notNull().default(true),
   id: uuid('id').defaultRandom().primaryKey(),

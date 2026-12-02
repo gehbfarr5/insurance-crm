@@ -252,8 +252,8 @@ export function registerApiRoutes(
         const { id } = req.params as { id: string };
         const input = CreateInteractionInputSchema.parse(req.body);
         const actor = actorOf(req);
-        const res = await store.logInteraction(id, input, actor);
-        if (res.followup) {
+        const { replayed, ...res } = await store.logInteraction(id, input, actor);
+        if (!replayed && res.followup) {
           res.followup = await autoPushFollowup(res.followup, actor);
         }
         return reply.code(201).send(res);

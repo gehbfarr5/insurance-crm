@@ -10,7 +10,6 @@ import {
   type MemberReview,
   type EventBinding,
   type CallIntakePreviewInput,
-  type CallStats,
   type Campaign,
   type CampaignAttendance,
   CAMPAIGN_STAGES,
@@ -44,6 +43,7 @@ import {
   appleDeliveries,
   auditLogs,
   callIntakeReceipts,
+  interactionReceipts,
   crmMemos, interactionAnnotations, memberReviews,
   campaignMembers,
   campaigns,
@@ -57,6 +57,8 @@ import {
   policies,
   syncConflicts,
 } from '../db/schema.js';
+import type { DeskReader } from './desk.js';
+import { postgresDeskReader } from './desk-postgres.js';
 import { buildDemoSeed } from './seed-demo.js';
 import {newDelivery,type AppleDeliveryJournal} from './apple-deliveries.js';
 import {contactChange} from './contact-delivery.js';
@@ -153,7 +155,7 @@ export interface CrmStore {
     customerId: string,
     input: CreateInteractionInput,
     actor: ActorContext,
-  ): Promise<{ interaction: Interaction; followup?: Followup; kjgx_job?: KjgxWritebackJob }>;
+  ): Promise<InteractionResult>;
   deleteInteraction(interactionId: string, actor: ActorContext): Promise<{ deleted: true; customer_id: string }>;
 
   listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]>;
@@ -225,7 +227,7 @@ export interface CrmStore {
   rejectStaging(stagingId: string, actor: ActorContext): Promise<ImportStagingItem>;
 
   getDecryptedIdMap(customerIds: string[]): Promise<Map<string, string>>;
-  getPhoneCallStats(): Promise<Map<string, CallStats>>;
+  withDeskSnapshot<T>(read: (reader: DeskReader) => Promise<T>): Promise<T>;
   listPoliciesByCustomerIds(customerIds: string[]): Promise<Map<string, Policy[]>>;
   listRecentInteractionsByCustomerIds(
     customerIds: string[],
@@ -303,6 +305,94 @@ function previewCallMatches(
     customer,
     candidates: calls.map(narrowCall),
   };
+}
+
+type InteractionResult = { interaction: Interaction; followup?: Followup; kjgx_job?: KjgxWritebackJob; replayed?: true };
+type InteractionReceipt = typeof interactionReceipts.$inferSelect;
+
+function interactionDate(value: string | null | undefined) {
+  if (!value) return null;
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) throw new ValidationError('沟通或跟进时间无效');
+  return parsed.toISOString();
+}
+
+function regularInteractionData(customerId: string, input: CreateInteractionInput, actor: ActorContext) {
+  const fields = {
+    customer_id: customerId,
+    campaign_id: input.campaign_id ?? null,
+    external_sync_allowed: !(actor.crmOnly || input.crm_only),
+    channel: input.channel,
+    outcome: input.outcome,
+    summary: input.summary.trim(),
+    occurred_at: interactionDate(input.occurred_at),
+    attitude_note: input.attitude_note ?? null,
+    need_signals: input.need_signals ?? [],
+    enqueue_kjgx_visit: input.enqueue_kjgx_visit ?? false,
+  };
+  const title = input.followup_title?.trim();
+  const followup = title ? {
+    customer_id: customerId,
+    title,
+    due_at: interactionDate(input.followup_due_at),
+    priority: 'high' as const,
+    status: 'open' as const,
+  } : null;
+  const key = input.request_id ? {
+    request_id: input.request_id.toLowerCase(),
+    request_hash: crypto.createHash('sha256').update(JSON.stringify([fields, followup])).digest('hex'),
+  } : null;
+  return { fields, followup, key };
+}
+
+function visitJob(
+  interaction: Interaction,
+  customer: Pick<Customer, 'kjgx_customer_no' | 'kjgx_db_customer_id' | 'primary_phone'>,
+) {
+  return {
+    customer_id: interaction.customer_id,
+    job_type: 'log_visit' as const,
+    idempotency_key: `visit-${interaction.id}`,
+    payload_target: {
+      customer_no: customer.kjgx_customer_no,
+      channel: interaction.channel,
+      outcome: interaction.outcome,
+      visit_note: interaction.summary,
+    },
+    field_diff: [{ field: '拜访备注', before: '(追加)', after: interaction.summary.slice(0, 60) }],
+    validation_checks: {
+      identity_matched: Boolean(customer.kjgx_customer_no || customer.kjgx_db_customer_id),
+      phone_valid: Boolean(customer.primary_phone),
+    },
+  };
+}
+
+function interactionAudit(
+  interaction: Interaction, customerName: string, actor: ActorContext,
+): Omit<AuditLogEntry, 'id' | 'created_at'> {
+  return {
+    actor_type: actor.actorType,
+    actor_id: actor.actorId,
+    entity_type: 'interaction',
+    entity_id: interaction.id,
+    action: `新增 ${customerName} 沟通记录 (${interaction.channel})`,
+    before_state: null,
+    after_state: { summary: interaction.summary, outcome: interaction.outcome },
+    metadata: { customer_id: interaction.customer_id },
+  };
+}
+
+function checkInteractionHash(receipt: InteractionReceipt, hash: string) {
+  if (receipt.request_hash !== hash) throw new ConflictError('同一沟通请求编号已用于不同内容');
+}
+
+function replayInteraction(
+  receipt: InteractionReceipt, interaction?: Interaction, followup?: Followup, job?: KjgxWritebackJob,
+): InteractionResult {
+  if (!interaction || (receipt.followup_id && !followup) || (receipt.kjgx_job_id && !job)) {
+    throw new ConflictError('原沟通或关联记录已删除，请核对原记录');
+  }
+  return { interaction, followup, kjgx_job: job, replayed: true };
 }
 
 function sourceCallData(customerId: string, input: CreateInteractionInput, crmOnly: boolean) {
@@ -636,6 +726,7 @@ export class InMemoryDemoStore implements CrmStore {
   private customers: Customer[];
   private idVaultMap = new Map<string, { encrypted: Buffer; hmac: string | null }>();
   private callReceipts = new Map<string, CallIntakeReceipt>();
+  private interactionReceipts = new Map<string, InteractionReceipt>();
   private policies: Policy[];
   private campaigns: Campaign[];
   private campaignMembers: CampaignMember[];
@@ -673,17 +764,22 @@ export class InMemoryDemoStore implements CrmStore {
     this.auditLogs = seed.auditLogs;
   }
 
-  async getPhoneCallStats(): Promise<Map<string, CallStats>> {
-    return aggregateCallStats(
-      this.interactions
-        .filter((i) => i.channel === 'phone')
-        .map((i) => ({
-          customer_id: i.customer_id,
-          occurred_at: i.occurred_at,
-          outcome: i.outcome,
-          summary: i.summary,
-        })),
-    );
+  async withDeskSnapshot<T>(read: (reader: DeskReader) => Promise<T>): Promise<T> {
+    const active = new Map(this.customers.filter(c => c.status === 'active' && !c.deleted_at).map(c => [c.id, { ...c }]));
+    const sealedIds = new Map(this.idVaultMap);
+    const calls = this.interactions.filter(i => i.channel === 'phone');
+    return read({
+      candidates: async () => [...active.values()],
+      activeIds: async ids => ids.filter(id => active.has(id)),
+      callStats: async ids => {
+        const members = new Set(ids);
+        return aggregateCallStats(calls.filter(i => members.has(i.customer_id)));
+      },
+      customersById: async ids => {
+        const documents = await this.getDecryptedIdMap(ids, sealedIds);
+        return new Map(ids.map(id => [id, { ...active.get(id)!, id_no: documents.get(id) ?? null }]));
+      },
+    });
   }
 
   async searchCustomers(params: SearchCustomersParams) {
@@ -725,7 +821,8 @@ export class InMemoryDemoStore implements CrmStore {
     if (params.has_manual_summary) {
       list = list.filter((c) => Boolean(c.manual_summary?.trim()));
     }
-    list = [...list].sort((a, b) => (b.total_premium ?? -1) - (a.total_premium ?? -1));
+    list = [...list].sort((a, b) => (b.total_premium ?? -1) - (a.total_premium ?? -1) ||
+      b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
     return {
       customers: list.slice(offset, offset + limit),
       total: list.length,
@@ -1016,75 +1113,31 @@ export class InMemoryDemoStore implements CrmStore {
     if (input.source_call_id) return this.logSourceCall(customerId, input, input.source_call_id, actor);
     const customer = this.customers.find((c) => c.id === customerId && !c.deleted_at);
     if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
+    const { fields, followup: plannedFollowup, key } = regularInteractionData(customerId, input, actor);
+    if (key) {
+      const receipt = this.interactionReceipts.get(key.request_id);
+      if (receipt) {
+        checkInteractionHash(receipt, key.request_hash);
+        return replayInteraction(receipt, this.interactions.find(row => row.id === receipt.interaction_id),
+          this.followups.find(row => row.id === receipt.followup_id), this.kjgxJobs.find(row => row.id === receipt.kjgx_job_id));
+      }
+    }
 
     const ts = nowIso();
-    const interaction: Interaction = {
-      external_sync_allowed: !(actor.crmOnly || input.crm_only),
-      id: crypto.randomUUID(),
-      customer_id: customerId,
-      campaign_id: input.campaign_id ?? null,
-      channel: input.channel,
-      occurred_at: input.occurred_at ?? ts,
-      outcome: input.outcome,
-      summary: input.summary.trim(),
-      attitude_note: input.attitude_note ?? null,
-      need_signals: input.need_signals ?? [],
-      enqueue_kjgx_visit: input.enqueue_kjgx_visit ?? false,
-      recorded_by_actor: actor.actorId,
-      created_at: ts,
-    };
+    const interaction: Interaction = { ...fields, occurred_at: fields.occurred_at ?? ts,
+      id: crypto.randomUUID(), recorded_by_actor: actor.actorId, created_at: ts };
+    const followup = plannedFollowup ? this.newFollowup({ ...plannedFollowup, interaction_id: interaction.id }, actor, ts) : undefined;
+    const job = interaction.enqueue_kjgx_visit ? this.newKjgxJob(visitJob(interaction, customer), actor, customer.name, ts) : undefined;
+    const audit = { ...interactionAudit(interaction, customer.name, actor), id: crypto.randomUUID(), created_at: ts };
     this.interactions.unshift(interaction);
-
-    let followup: Followup | undefined;
-    if (input.followup_title?.trim()) {
-      followup = await this.upsertFollowup(
-        {
-          customer_id: customerId,
-          interaction_id: interaction.id,
-          title: input.followup_title.trim(),
-          due_at: input.followup_due_at ?? null,
-          priority: 'high',
-          status: 'open',
-        },
-        actor,
-      );
+    if (followup) this.followups.unshift(followup);
+    if (job) this.kjgxJobs.unshift(job);
+    this.auditLogs.unshift(audit);
+    if (key) {
+      this.interactionReceipts.set(key.request_id, { ...key,
+        interaction_id: interaction.id, followup_id: followup?.id ?? null, kjgx_job_id: job?.id ?? null });
     }
-
-    let kjgxJob: KjgxWritebackJob | undefined;
-    if (input.enqueue_kjgx_visit) {
-      kjgxJob = await this.enqueueKjgxJob(
-        {
-          customer_id: customerId,
-          job_type: 'log_visit',
-          idempotency_key: `visit-${interaction.id}`,
-          payload_target: {
-            customer_no: customer.kjgx_customer_no,
-            channel: input.channel,
-            outcome: input.outcome,
-            visit_note: interaction.summary,
-          },
-          field_diff: [{ field: '拜访备注', before: '(追加)', after: interaction.summary.slice(0, 60) }],
-          validation_checks: {
-            identity_matched: Boolean(customer.kjgx_customer_no || customer.kjgx_db_customer_id),
-            phone_valid: Boolean(customer.primary_phone),
-          },
-        },
-        actor,
-      );
-    }
-
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'interaction',
-      entity_id: interaction.id,
-      action: `新增 ${customer.name} 沟通记录 (${input.channel})`,
-      before_state: null,
-      after_state: { summary: interaction.summary, outcome: interaction.outcome },
-      metadata: { customer_id: customerId },
-    });
-
-    return { interaction, followup, kjgx_job: kjgxJob };
+    return { interaction, followup, kjgx_job: job };
   }
 
   async deleteInteraction(interactionId: string, actor: ActorContext): Promise<{ deleted: true; customer_id: string }> {
@@ -1154,7 +1207,13 @@ export class InMemoryDemoStore implements CrmStore {
       return updated;
     }
 
-    const created: Followup = {
+    const created = this.newFollowup(input, actor, ts);
+    this.followups.unshift(created);
+    return created;
+  }
+
+  private newFollowup(input: UpsertFollowupInput, actor: ActorContext, ts: string): Followup {
+    return {
       external_sync_allowed: !actor.crmOnly,
       id: crypto.randomUUID(),
       customer_id: input.customer_id,
@@ -1176,8 +1235,6 @@ export class InMemoryDemoStore implements CrmStore {
       created_at: ts,
       updated_at: ts,
     };
-    this.followups.unshift(created);
-    return created;
   }
 
   async listCampaigns() {
@@ -1452,12 +1509,17 @@ export class InMemoryDemoStore implements CrmStore {
     const customer = this.customers.find((c) => c.id === input.customer_id);
     if (!customer) throw new NotFoundError(`Customer ${input.customer_id} not found`);
 
-    const ts = nowIso();
-    const job: KjgxWritebackJob = {
+    const job = this.newKjgxJob(input, actor, customer.name, nowIso());
+    this.kjgxJobs.unshift(job);
+    return job;
+  }
+
+  private newKjgxJob(input: Parameters<CrmStore['enqueueKjgxJob']>[0], actor: ActorContext, customerName: string, ts: string): KjgxWritebackJob {
+    return {
       id: crypto.randomUUID(),
       batch_id: `batch-${ts.slice(0, 10)}`,
       customer_id: input.customer_id,
-      customer_name: customer.name,
+      customer_name: customerName,
       job_type: input.job_type,
       risk_level: input.risk_level ?? 'L2_profile_write',
       idempotency_key: input.idempotency_key,
@@ -1478,8 +1540,6 @@ export class InMemoryDemoStore implements CrmStore {
       created_at: ts,
       updated_at: ts,
     };
-    this.kjgxJobs.unshift(job);
-    return job;
   }
 
   async updateKjgxJob(jobId: string, patch: Partial<KjgxWritebackJob>, actor: ActorContext): Promise<KjgxWritebackJob> {
@@ -1678,10 +1738,10 @@ export class InMemoryDemoStore implements CrmStore {
     return item;
   }
 
-  async getDecryptedIdMap(customerIds: string[]): Promise<Map<string, string>> {
+  async getDecryptedIdMap(customerIds: string[], sealedIds = this.idVaultMap): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     for (const id of customerIds) {
-      const rec = this.idVaultMap.get(id);
+      const rec = sealedIds.get(id);
       if (!rec?.encrypted) continue;
       try {
         out.set(id, this.vault.decrypt(rec.encrypted));
@@ -2019,24 +2079,10 @@ export class PostgresStore implements CrmStore {
     this.kjgxSessionsTableReady = true;
   }
 
-  async getPhoneCallStats(): Promise<Map<string, CallStats>> {
-    const rows = await this.db
-      .select({
-        customer_id: interactions.customer_id,
-        occurred_at: interactions.occurred_at,
-        outcome: interactions.outcome,
-        summary: interactions.summary,
-      })
-      .from(interactions)
-      .where(eq(interactions.channel, 'phone'));
-    return aggregateCallStats(
-      rows.map((r) => ({
-        customer_id: r.customer_id,
-        occurred_at: r.occurred_at.toISOString(),
-        outcome: r.outcome as Interaction['outcome'],
-        summary: r.summary,
-      })),
-    );
+  withDeskSnapshot<T>(read: (reader: DeskReader) => Promise<T>): Promise<T> {
+    return this.db.transaction(tx =>
+      read(postgresDeskReader(tx, row => ({ ...mapCustomerRow(row), id_no: this.decryptId(row.id_no_encrypted) }))),
+      { isolationLevel: 'repeatable read', accessMode: 'read only' });
   }
 
   async searchCustomers(params: SearchCustomersParams) {
@@ -2078,7 +2124,7 @@ export class PostgresStore implements CrmStore {
         .select()
         .from(customers)
         .where(whereClause)
-        .orderBy(sql`${customers.total_premium} DESC NULLS LAST, ${customers.updated_at} DESC`)
+        .orderBy(sql`${customers.total_premium} DESC NULLS LAST, ${customers.updated_at} DESC, ${customers.id} ASC`)
         .limit(limit)
         .offset(offset),
     ]);
@@ -2227,7 +2273,7 @@ export class PostgresStore implements CrmStore {
   }
 
   async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext): Promise<Customer> {
-    const {existing,updated} = await this.db.transaction(async tx=>{
+    return this.db.transaction(async (tx) => {
       const [existing] = await tx
         .select()
         .from(customers)
@@ -2266,11 +2312,10 @@ export class PostgresStore implements CrmStore {
         .returning();
 
       if (!updatedRow) {
-        const [latest] = await tx.select().from(customers).where(eq(customers.id, customerId));
-        throw new ConflictError(`Version mismatch on customer ${customerId}`, latest ? mapCustomerRow(latest) : undefined);
+        throw new ConflictError(`Version mismatch on customer ${customerId}`, mapCustomerRow(existing));
       }
 
-      const updated=mapCustomerRow(updatedRow);
+      const updated = mapCustomerRow(updatedRow);
       if(this.enqueueContactChanges && !input.crm_only && !actor.crmOnly && (actor.actorType==='human' || actor.actorType==='agent')) {
         const links=await tx.select().from(externalLinks).where(and(eq(externalLinks.customer_id,customerId),
           eq(externalLinks.system,'icloud_contact'),eq(externalLinks.sync_status,'linked'))).limit(2).for('share');
@@ -2279,59 +2324,58 @@ export class PostgresStore implements CrmStore {
           if(row) await tx.insert(appleDeliveries).values(row);
         }
       }
-      return {existing,updated};
+      const before: Record<string, unknown> = {
+        name: existing.name,
+        primary_phone: existing.primary_phone,
+        address: existing.address,
+        birthday: existing.birthday,
+        company_or_occupation: existing.company_or_occupation,
+      };
+
+      const after: Record<string, unknown> = {
+        name: updated.name,
+        primary_phone: updated.primary_phone,
+        address: updated.address,
+        birthday: updated.birthday,
+        company_or_occupation: updated.company_or_occupation,
+      };
+
+      const diffs = computeDiff(before, after, {
+        name: '姓名',
+        primary_phone: '手机',
+        address: '联系地址',
+        birthday: '出生日期',
+        company_or_occupation: '职业/单位',
+      });
+
+      if (!input.crm_only && !actor.crmOnly && input.enqueue_kjgx_writeback && diffs.length > 0) {
+        await this.enqueueKjgxJob(
+          {
+            customer_id: updated.id,
+            job_type: updated.kjgx_customer_no ? 'update_profile' : 'create_customer',
+            idempotency_key: `profile-${updated.id}-v${updated.version}`,
+            payload_before: before,
+            payload_target: after,
+            field_diff: diffs,
+            validation_checks: { phone_valid: Boolean(updated.primary_phone) },
+          },
+          actor,
+          tx,
+        );
+      }
+
+      await tx.insert(auditLogs).values({
+        actor_type: actor.actorType,
+        actor_id: actor.actorId,
+        entity_type: 'customer',
+        entity_id: updated.id,
+        action: `更新客户 ${updated.name} (v${updated.version})`,
+        before_state: before,
+        after_state: after,
+        metadata: {},
+      });
+      return updated;
     });
-    const before: Record<string, unknown> = {
-      name: existing.name,
-      primary_phone: existing.primary_phone,
-      address: existing.address,
-      birthday: existing.birthday,
-      company_or_occupation: existing.company_or_occupation,
-    };
-
-
-    const after: Record<string, unknown> = {
-      name: updated.name,
-      primary_phone: updated.primary_phone,
-      address: updated.address,
-      birthday: updated.birthday,
-      company_or_occupation: updated.company_or_occupation,
-    };
-
-    const diffs = computeDiff(before, after, {
-      name: '姓名',
-      primary_phone: '手机',
-      address: '联系地址',
-      birthday: '出生日期',
-      company_or_occupation: '职业/单位',
-    });
-
-    if (!input.crm_only && !actor.crmOnly && input.enqueue_kjgx_writeback && diffs.length > 0) {
-      await this.enqueueKjgxJob(
-        {
-          customer_id: updated.id,
-          job_type: updated.kjgx_customer_no ? 'update_profile' : 'create_customer',
-          idempotency_key: `profile-${updated.id}-v${updated.version}`,
-          payload_before: before,
-          payload_target: after,
-          field_diff: diffs,
-          validation_checks: { phone_valid: Boolean(updated.primary_phone) },
-        },
-        actor,
-      );
-    }
-
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'customer',
-      entity_id: updated.id,
-      action: `更新客户 ${updated.name} (v${updated.version})`,
-      before_state: before,
-      after_state: after,
-      metadata: {},
-    });
-    return updated;
   }
 
   async deleteCustomer(customerId: string, actor: ActorContext): Promise<{ deleted: true; id: string }> {
@@ -2422,78 +2466,35 @@ export class PostgresStore implements CrmStore {
       throw new ValidationError('只记 CRM 的沟通不能触发待办或外部写入');
     }
     if (input.source_call_id) return this.logSourceCall(customerId, input, input.source_call_id, actor);
-    const [cust] = await this.db.select().from(customers).where(eq(customers.id, customerId));
-    if (!cust) throw new NotFoundError(`Customer ${customerId} not found`);
-
-    const [row] = await this.db
-      .insert(interactions)
-      .values({
-        external_sync_allowed: !(actor.crmOnly || input.crm_only),
-        customer_id: customerId,
-        campaign_id: input.campaign_id ?? null,
-        channel: input.channel,
-        occurred_at: input.occurred_at ? new Date(input.occurred_at) : new Date(),
-        outcome: input.outcome,
-        summary: input.summary.trim(),
-        attitude_note: input.attitude_note ?? null,
-        need_signals: input.need_signals ?? [],
-        enqueue_kjgx_visit: input.enqueue_kjgx_visit ?? false,
-        recorded_by_actor: actor.actorId,
-      })
-      .returning();
-
-    const interaction: Interaction = {
-      external_sync_allowed: row!.external_sync_allowed,
-      id: row!.id,
-      customer_id: row!.customer_id,
-      campaign_id: row!.campaign_id,
-      channel: row!.channel as Interaction['channel'],
-      occurred_at: row!.occurred_at.toISOString(),
-      outcome: row!.outcome as Interaction['outcome'],
-      summary: row!.summary,
-      attitude_note: row!.attitude_note,
-      need_signals: row!.need_signals ?? [],
-      enqueue_kjgx_visit: row!.enqueue_kjgx_visit,
-      recorded_by_actor: row!.recorded_by_actor,
-      created_at: row!.created_at.toISOString(),
-    };
-
-    let followup: Followup | undefined;
-    if (input.followup_title?.trim()) {
-      followup = await this.upsertFollowup(
-        {
-          customer_id: customerId,
-          interaction_id: interaction.id,
-          title: input.followup_title.trim(),
-          due_at: input.followup_due_at ?? null,
-          priority: 'high',
-          status: 'open',
-        },
-        actor,
-      );
-    }
-
-    let kjgxJob: KjgxWritebackJob | undefined;
-    if (input.enqueue_kjgx_visit) {
-      kjgxJob = await this.enqueueKjgxJob(
-        {
-          customer_id: customerId,
-          job_type: 'log_visit',
-          idempotency_key: `visit-${interaction.id}`,
-          payload_target: {
-            customer_no: cust.kjgx_customer_no,
-            channel: input.channel,
-            outcome: input.outcome,
-            visit_note: interaction.summary,
-          },
-          field_diff: [{ field: '拜访备注', before: '(追加)', after: interaction.summary.slice(0, 60) }],
-          validation_checks: { identity_matched: Boolean(cust.kjgx_customer_no || cust.kjgx_db_customer_id) },
-        },
-        actor,
-      );
-    }
-
-    return { interaction, followup, kjgx_job: kjgxJob };
+    const { fields, followup: plannedFollowup, key } = regularInteractionData(customerId, input, actor);
+    return this.db.transaction(async tx => {
+      if (key) await requestLock(tx, key.request_id);
+      const [customer] = await tx.select({ name: customers.name, primary_phone: customers.primary_phone,
+        kjgx_customer_no: customers.kjgx_customer_no, kjgx_db_customer_id: customers.kjgx_db_customer_id }).from(customers)
+        .where(and(eq(customers.id, customerId), isNull(customers.deleted_at))).for('share');
+      if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
+      if (key) {
+        const [receipt] = await tx.select().from(interactionReceipts).where(eq(interactionReceipts.request_id, key.request_id));
+        if (receipt) {
+          checkInteractionHash(receipt, key.request_hash);
+          const [row] = await tx.select().from(interactions).where(eq(interactions.id, receipt.interaction_id));
+          const [followup] = receipt.followup_id ? await tx.select().from(followups).where(eq(followups.id, receipt.followup_id)) : [];
+          const [job] = receipt.kjgx_job_id ? await tx.select().from(kjgxWritebackJobs).where(eq(kjgxWritebackJobs.id, receipt.kjgx_job_id)) : [];
+          return replayInteraction(receipt, row && mapInteractionRow(row), followup && mapFollowupRow(followup), job && mapJobRow(job));
+        }
+      }
+      const [row] = await tx.insert(interactions).values({ ...fields, recorded_by_actor: actor.actorId,
+        occurred_at: fields.occurred_at ? new Date(fields.occurred_at) : new Date() }).returning();
+      const interaction = mapInteractionRow(row!);
+      const followup = plannedFollowup ? await this.createFollowup({ ...plannedFollowup, interaction_id: interaction.id }, actor, tx) : undefined;
+      const job = interaction.enqueue_kjgx_visit ? await this.enqueueKjgxJob(visitJob(interaction, customer), actor, tx) : undefined;
+      await tx.insert(auditLogs).values(interactionAudit(interaction, customer.name, actor));
+      if (key) {
+        await tx.insert(interactionReceipts).values({ ...key,
+          interaction_id: interaction.id, followup_id: followup?.id, kjgx_job_id: job?.id });
+      }
+      return { interaction, followup, kjgx_job: job };
+    });
   }
 
   async deleteInteraction(interactionId: string, actor: ActorContext): Promise<{ deleted: true; customer_id: string }> {
@@ -2555,7 +2556,11 @@ export class PostgresStore implements CrmStore {
       return mapFollowupRow(updated);
     }
 
-    const [created] = await this.db
+    return this.createFollowup(input, actor, this.db);
+  }
+
+  private async createFollowup(input: UpsertFollowupInput, actor: ActorContext, db: Pick<DbClient, 'insert'>): Promise<Followup> {
+    const [created] = await db
       .insert(followups)
       .values({
         external_sync_allowed: !actor.crmOnly,
@@ -2958,14 +2963,9 @@ export class PostgresStore implements CrmStore {
       auto_approve?: boolean;
     },
     actor: ActorContext,
+    db: Pick<DbClient, 'insert' | 'select'> = this.db,
   ): Promise<KjgxWritebackJob> {
-    const [existing] = await this.db
-      .select()
-      .from(kjgxWritebackJobs)
-      .where(eq(kjgxWritebackJobs.idempotency_key, input.idempotency_key));
-    if (existing) return mapJobRow(existing);
-
-    const [row] = await this.db
+    const [row] = await db
       .insert(kjgxWritebackJobs)
       .values({
         batch_id: `batch-${nowIso().slice(0, 10)}`,
@@ -2985,8 +2985,13 @@ export class PostgresStore implements CrmStore {
         stage: input.auto_approve ? 'queued_for_worker' : 'awaiting_approval',
         created_by_actor: actor.actorId,
       })
+      .onConflictDoNothing({ target: kjgxWritebackJobs.idempotency_key })
       .returning();
-    return mapJobRow(row!);
+    if (row) return mapJobRow(row);
+    const [existing] = await db.select().from(kjgxWritebackJobs)
+      .where(eq(kjgxWritebackJobs.idempotency_key, input.idempotency_key));
+    if (!existing) throw new Error('回写任务幂等键冲突后未能读回');
+    return mapJobRow(existing);
   }
 
   async updateKjgxJob(jobId: string, patch: Partial<KjgxWritebackJob>, actor: ActorContext): Promise<KjgxWritebackJob> {
@@ -3285,6 +3290,16 @@ export class PostgresStore implements CrmStore {
     };
   }
 
+  private decryptId(encrypted: Buffer | null): string | null {
+    if (!encrypted) return null;
+    try {
+      return this.vault.decrypt(Buffer.from(encrypted));
+    } catch {
+      // Legacy customer records can have been sealed with a different vault key.
+      return null;
+    }
+  }
+
   async getDecryptedIdMap(customerIds: string[]): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     const uniq = Array.from(new Set(customerIds.filter(Boolean)));
@@ -3294,15 +3309,8 @@ export class PostgresStore implements CrmStore {
       .from(customers)
       .where(inArray(customers.id, uniq));
     for (const row of rows) {
-      if (!row.id_no_encrypted) continue;
-      const buf = Buffer.isBuffer(row.id_no_encrypted)
-        ? row.id_no_encrypted
-        : Buffer.from(row.id_no_encrypted);
-      try {
-        out.set(row.id, this.vault.decrypt(buf));
-      } catch {
-        // Fallback to id_no_masked if vault key does not match a row
-      }
+      const idNo = this.decryptId(row.id_no_encrypted);
+      if (idNo !== null) out.set(row.id, idNo);
     }
     return out;
   }

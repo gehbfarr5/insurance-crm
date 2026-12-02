@@ -62,9 +62,10 @@ export function ageFromBirthday(
 }
 
 export function aggregateCallStats(
-  rows: Array<{ customer_id: string; occurred_at: string; outcome: Interaction['outcome']; summary: string }>,
+  rows: Array<{ id?: string; customer_id: string; occurred_at: string; outcome: Interaction['outcome']; summary: string }>,
 ): Map<string, CallStats> {
-  const sorted = [...rows].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+  const sorted = [...rows].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at) ||
+    (b.id ?? '').localeCompare(a.id ?? ''));
   const out = new Map<string, CallStats>();
   for (const row of sorted) {
     const cur = out.get(row.customer_id);

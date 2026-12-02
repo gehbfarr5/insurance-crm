@@ -160,7 +160,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'crm_log_interaction',
-    description: 'Append an interaction timeline entry. For confirmed phone intake, supply the actual call time and reuse the same source_call_id on retry. This mode cannot create followups or KJGX jobs.',
+    description: 'Append an interaction timeline entry. For a regular interaction, reuse its request_id (UUID) on retry. For confirmed phone intake, supply the actual call time and reuse the same source_call_id on retry. This mode cannot create followups or KJGX jobs.',
     inputSchema: {
       type: 'object',
       required: ['customer_id', 'channel', 'outcome', 'summary'],
@@ -172,6 +172,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
         outcome: { type: 'string' },
         summary: { type: 'string' },
         source_call_id: { type: 'string', minLength: 1, maxLength: 200 },
+        request_id: { type: 'string', format: 'uuid', description: 'Ordinary interactions only. source_call_id takes precedence for phone intake.' },
         crm_only: { type: 'boolean' },
         followup_title: { type: 'string' },
         enqueue_kjgx_visit: { type: 'boolean' },
@@ -523,8 +524,8 @@ export function registerMcpRoute(
           }
           case 'crm_log_interaction': {
             const customerId = String(args.customer_id ?? '');
-            const logRes = await store.logInteraction(customerId, CreateInteractionInputSchema.parse(args), actor);
-            if (logRes.followup && remindersSync.isConfigured && remindersSync.writeEnabled) {
+            const { replayed, ...logRes } = await store.logInteraction(customerId, CreateInteractionInputSchema.parse(args), actor);
+            if (!replayed && logRes.followup && remindersSync.isConfigured && remindersSync.writeEnabled) {
               try {
                 const detail = await store.getCustomer360(logRes.followup.customer_id);
                 const pushRes = await remindersSync.pushFollowup(logRes.followup, detail.customer, actor);

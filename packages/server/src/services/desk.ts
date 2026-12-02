@@ -5,6 +5,7 @@ import {
   FOLLOWUP_VIEWS,
   type FollowupView,
   type Customer,
+  type CallStats,
   type DeskCustomer,
   type DeskResponse,
   type DeskSortField,
@@ -30,19 +31,21 @@ export interface DeskQuery {
   offset?: number;
 }
 
-async function loadAllActiveCustomers(store: CrmStore): Promise<Customer[]> {
-  const all: Customer[] = [];
-  for (let offset = 0; ; offset += 500) {
-    const res = await store.searchCustomers({ limit: 500, offset });
-    all.push(...res.customers);
-    if (!res.truncated || res.customers.length === 0) break;
-  }
-  return all;
+export type DeskCandidate = Pick<Customer,
+  'id' | 'name' | 'primary_phone' | 'address' | 'manual_summary' | 'gender' |
+  'birthday' | 'age_override' | 'total_premium' | 'visit_priority' | 'next_followup_at'>;
+
+/** All reads for one result (including page details) use the same database snapshot. */
+export interface DeskReader {
+  candidates(query: DeskQuery, now: Date): Promise<DeskCandidate[]>;
+  activeIds(ids: string[]): Promise<string[]>;
+  callStats(ids: string[]): Promise<Map<string, CallStats>>;
+  customersById(ids: string[]): Promise<Map<string, Customer & { id_no: string | null }>>;
 }
 
 const DAY_MS = 86_400_000;
 
-function matchesView(c: Customer, view: FollowupView, startOfToday: number, startOfTomorrow: number): boolean {
+function matchesView(c: DeskCandidate, view: FollowupView, startOfToday: number, startOfTomorrow: number): boolean {
   if (view === 'all') return true;
   if (view === 'priority') return c.visit_priority === 'high';
   if (!c.next_followup_at) return false;
@@ -57,7 +60,7 @@ function matchesView(c: Customer, view: FollowupView, startOfToday: number, star
  * Outbound-call desk query: multi-dimension filtering (gender / age / premium / address /
  * call history / followup view) with call-count aggregation and plaintext ID for the authenticated advisor.
  */
-async function matchingRows(store: CrmStore, q: DeskQuery) {
+async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date) {
   const callFilter: CallFilter = (CALL_FILTERS as readonly string[]).includes(q.call_filter ?? '')
     ? (q.call_filter as CallFilter)
     : 'all';
@@ -68,24 +71,22 @@ async function matchingRows(store: CrmStore, q: DeskQuery) {
     ? (q.sort_by as DeskSortField)
     : 'premium';
   const dir = q.sort_dir === 'asc' ? 1 : -1;
-  const nowDate = new Date();
   const now = nowDate.getTime();
   const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
   const startOfTomorrow = startOfToday + DAY_MS;
 
-  const [all, stats] = await Promise.all([loadAllActiveCustomers(store), store.getPhoneCallStats()]);
+  const all = await reader.candidates(q, nowDate);
 
   const text = q.query?.trim().toLowerCase();
   const textDigits = q.query?.replace(/\D/g, '') ?? '';
   const addr = q.address_query?.trim().toLowerCase();
 
-  const baseRows = all
+  const candidates = all
     .map((c) => ({
       customer: c,
-      stats: stats.get(c.id) ?? EMPTY_CALL_STATS,
-      age: ageFromBirthday(c.birthday, c.age_override),
+      age: ageFromBirthday(c.birthday, c.age_override, nowDate),
     }))
-    .filter(({ customer: c, stats: s, age }) => {
+    .filter(({ customer: c, age }) => {
       if (text) {
         const hay = [c.name, c.primary_phone, c.address, c.manual_summary].filter(Boolean).join(' ').toLowerCase();
         const phoneHit = textDigits.length >= 4 && (c.primary_phone ?? '').includes(textDigits);
@@ -103,6 +104,13 @@ async function matchingRows(store: CrmStore, q: DeskQuery) {
       if (q.min_premium != null && premium < q.min_premium) return false;
       if (q.max_premium != null && premium > q.max_premium) return false;
       if (addr && !(c.address ?? '').toLowerCase().includes(addr)) return false;
+      return true;
+    });
+  const needsCalls = callFilter !== 'all' || sortBy === 'call_count' || sortBy === 'last_call_at';
+  const stats = needsCalls ? await reader.callStats(candidates.map(r => r.customer.id)) : undefined;
+  const baseRows = candidates
+    .map(r => ({ ...r, stats: stats?.get(r.customer.id) ?? EMPTY_CALL_STATS }))
+    .filter(({ stats: s }) => {
       switch (callFilter) {
         case 'never_called':
           return s.call_count === 0;
@@ -165,7 +173,7 @@ async function matchingRows(store: CrmStore, q: DeskQuery) {
     return a.customer.name.localeCompare(b.customer.name, 'zh-CN') || a.customer.id.localeCompare(b.customer.id);
   });
 
-  return { rows, view_counts };
+  return { rows, view_counts, stats };
 }
 
 function selectionKey(ids: string[]) {
@@ -173,45 +181,41 @@ function selectionKey(ids: string[]) {
 }
 
 export async function deskSelection(store: CrmStore, query: DeskQuery) {
-  const { rows } = await matchingRows(store, query);
-  const ids = rows.map(row => row.customer.id);
-  return { ids, key: selectionKey(ids) };
+  return store.withDeskSnapshot(async reader => {
+    const { rows } = await matchingRows(reader, query, new Date());
+    const ids = rows.map(row => row.customer.id);
+    return { ids, key: selectionKey(ids) };
+  });
 }
 
-type DeskRows = Awaited<ReturnType<typeof matchingRows>>['rows'];
-async function renderPage(store: CrmStore, rows: DeskRows, offset: number, limit: number) {
-  const page = rows.slice(offset, offset + limit);
-  const idMap = await store.getDecryptedIdMap(page.map((r) => r.customer.id));
-  const items: DeskCustomer[] = page.map((r) => ({
-    ...r.customer,
-    ...r.stats,
-    age: r.age,
-    id_no: idMap.get(r.customer.id) ?? null,
-  }));
-
-  return { items, total: rows.length, limit, offset };
+async function renderPage(reader: DeskReader, ids: string[], offset: number, limit: number,
+  now: Date, knownStats?: Map<string, CallStats>) {
+  const page = ids.slice(offset, offset + limit);
+  const customers = await reader.customersById(page);
+  const stats = knownStats ?? await reader.callStats(page);
+  const items: DeskCustomer[] = page.map(id => {
+    const c = customers.get(id);
+    if (!c) throw new Error('Customer missing from screening snapshot');
+    return { ...c, ...(stats.get(id) ?? EMPTY_CALL_STATS), age: ageFromBirthday(c.birthday, c.age_override, now) };
+  });
+  return { items, total: ids.length, limit, offset };
 }
 
 export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResponse> {
   const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.trunc(q.limit!) : 50, 1), 200);
   const offset = Math.max(Number.isFinite(q.offset) ? Math.trunc(q.offset!) : 0, 0);
-  const { rows, view_counts } = await matchingRows(store, q);
-  return { ...await renderPage(store, rows, offset, limit), view_counts,
-    selection_key: selectionKey(rows.map(row => row.customer.id)) };
+  return store.withDeskSnapshot(async reader => {
+    const now = new Date();
+    const { rows, view_counts, stats } = await matchingRows(reader, q, now);
+    const ids = rows.map(row => row.customer.id);
+    return { ...await renderPage(reader, ids, offset, limit, now, stats), view_counts, selection_key: selectionKey(ids) };
+  });
 }
 
 /** A saved screening keeps the original members and their order; archived customers stay hidden. */
 export async function querySavedDesk(store: CrmStore, ids: string[], offset: number, limit: number): Promise<DeskResponse> {
-  const active = new Map<string, Customer>();
-  for (let i = 0; i < ids.length; i += 500) {
-    const page = await store.searchCustomers({ customer_ids: ids.slice(i, i + 500), limit: 500 });
-    for (const customer of page.customers) active.set(customer.id, customer);
-  }
-  const stats = await store.getPhoneCallStats();
-  const rows: DeskRows = [];
-  for (const id of ids) {
-    const customer = active.get(id);
-    if (customer) rows.push({ customer, stats: stats.get(id) ?? EMPTY_CALL_STATS, age: ageFromBirthday(customer.birthday, customer.age_override) });
-  }
-  return renderPage(store, rows, offset, limit);
+  return store.withDeskSnapshot(async reader => {
+    const active = new Set(await reader.activeIds(ids));
+    return renderPage(reader, ids.filter(id => active.has(id)), offset, limit, new Date());
+  });
 }

@@ -328,6 +328,7 @@ export const api = {
       enqueue_kjgx_visit?: boolean;
       occurred_at?: string;
       source_call_id?: string;
+      request_id?: string;
       crm_only?: boolean;
     },
   ) => req<{ interaction: Interaction }>(`api/v1/customers/${id}/interactions`, { method: 'POST', body: JSON.stringify(body) }),
