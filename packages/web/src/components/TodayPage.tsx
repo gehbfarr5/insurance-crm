@@ -14,6 +14,7 @@ import { req } from '../api.js';
 import { useTodayData } from '../lib/useTodayData.js';
 import { TaskCheck } from './TaskCheck.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
+import { RecentWorkPanel } from './RecentWorkPanel.js';
 import type { IntakeStart } from './IntakePanel.js';
 
 export type TodayView = 'home' | 'calendar' | 'tasks';
@@ -79,6 +80,7 @@ export function TodayPage({
   onView,
   onIntake,
   onCampaign,
+  onScreening,
   onCustomer,
   onSource,
   revision,
@@ -89,6 +91,7 @@ export function TodayPage({
   onView: (v: TodayView) => void;
   onIntake: (s: IntakeStart) => void;
   onCampaign: (id?: string) => void;
+  onScreening: (id:string,title:string) => void;
   onCustomer: (id: string) => void;
   onSource: (s: TodayResult | null) => void;
   revision: number;
@@ -120,7 +123,7 @@ export function TodayPage({
           : key;
   const num = view !== 'calendar' ? 14 : mode === '月' ? 42 : mode === '周' ? 7 : 1;
   const end = offset(begin, num);
-  const { source, liveSource, serverTasks, memos, appleNotes, campaigns, errors, freshness, refreshing, refresh } =
+  const { source, liveSource, serverTasks, memos, appleNotes, recentWork, campaigns, errors, freshness, refreshing, refresh } =
     useTodayData({
       begin,
       end,
@@ -383,7 +386,7 @@ export function TodayPage({
                     })
                   }
                 >
-                  改期或取消原日程
+                  改期、补备注或取消
                 </button>
               ) : (
                 <small>此原事件当前只读</small>
@@ -563,6 +566,8 @@ export function TodayPage({
             <ul>{homeTasks.map(rowTask)}</ul>
             {tasksReady && !pending.length && <p className="crm-empty">暂无待跟进事项。</p>}
           </section>
+          <RecentWorkPanel report={recentWork} status={sourceStatus('recentWork', '近期工作')}
+            offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
           <section className="crm-section crm-memos" aria-labelledby="crm-memos-title">
             <header className="crm-section-head">
               <h2 id="crm-memos-title">

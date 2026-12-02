@@ -1,0 +1,24 @@
+.crm-work-report {grid-column:1 / -1}
+.crm-work-report h3,.crm-work-subhead {margin:.8rem 0 .5rem;font-size:.85rem;font-weight:600}
+.crm-work-stats {display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:.5rem}
+.crm-work-stats>div {display:grid;gap:.3rem;border-left:2px solid var(--card-border);padding:.2rem .6rem}
+.crm-work-stats span,.crm-work-stats small,.crm-heatmap>span,.crm-work-entries time {color:var(--muted-foreground);font-size:.78rem}
+.crm-work-stats b {font-size:1.35rem;font-variant-numeric:tabular-nums}
+.crm-work-stats small {margin-left:.25rem;font-weight:400}
+.crm-heatmap {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;max-width:28rem}
+.crm-heatmap>span {text-align:center}
+.crm-heatmap>button {min-height:32px;border-radius:6px;border:1px solid var(--card-border);background:var(--hover);color:var(--foreground);font-size:.8rem;cursor:pointer}
+.crm-heatmap>button[data-level="1"] {background:color-mix(in srgb,var(--link) 16%,var(--card))}
+.crm-heatmap>button[data-level="2"] {background:color-mix(in srgb,var(--link) 32%,var(--card))}
+.crm-heatmap>button[data-level="3"] {background:color-mix(in srgb,var(--link) 50%,var(--card))}
+.crm-heatmap>button[aria-pressed="true"] {outline:2px solid var(--link);outline-offset:-2px;font-weight:700}
+.crm-work-entries li {display:flex;align-items:baseline;gap:.8rem;padding:.4rem 0;border-top:1px solid var(--card-border);overflow-wrap:anywhere}
+.crm-work-entries time {font-variant-numeric:tabular-nums}
+.crm-work-links {display:flex;flex-wrap:wrap;gap:.8rem}
+.crm-work-links button,.crm-screenings-list button {color:var(--link);font-size:.82rem;cursor:pointer}
+.crm-screenings {padding:.5rem 1rem;border-bottom:1px solid var(--card-border);background:var(--card)}
+.crm-screenings .crm-actions,.crm-screenings-list {display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+.crm-screenings form {margin-top:.5rem}
+.crm-screenings-list {margin:.5rem 0}
+
+.crm-work-attention {display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:.75rem;font-size:.85rem}

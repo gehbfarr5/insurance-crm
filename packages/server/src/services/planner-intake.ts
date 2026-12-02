@@ -1,10 +1,14 @@
+import type {PoolClient} from 'pg';
+import {cardFields} from './contact-delivery.js';
+import type {AppleDeliveryJournal,DeliverySeed} from './apple-deliveries.js';
 import { randomUUID } from 'node:crypto';
-import { normalizePhone, type IntakeItem, type IntakePreviewInput, type IntakePreview,
-  type IntakeReceipt, type TodayResult, type TodaySource } from '@insurance-crm/shared';
-import type { CardDavTransport } from './carddav-client.js';
+import {isDeepStrictEqual} from 'node:util';
+import {assertSafeLockscreenTitle, isValidIsoDate, normalizePhone, type IntakeContactFields, type IntakeItem, type IntakePreviewInput, type IntakePreview,
+  type CalendarEntry, type WorkReminder, type IntakeReceipt, type TodayResult, type TodaySource } from '@insurance-crm/shared';
+import type { CardDavTransport, CardDavContactRecord } from './carddav-client.js';
 import { AppleNotesUnavailable, type AppleNotesProvider } from './apple-notes.js';
 import { z } from 'zod';
-import type { WorkCalendar } from './work-calendar.js';
+import {createdEventMatches, type WorkCalendar} from './work-calendar.js';
 import { matchesWorkReminder, type RemindersSyncService } from './reminders-sync.js';
 import {appendContactFacts, checkWorkReminder} from './intake-writing-rules.js';
 import { IntakeJournal, type StoredIntake } from './intake-journal.js';
@@ -13,8 +17,8 @@ import { ConflictError, ValidationError, type CrmStore, type ActorContext } from
 
 export interface PlannerOptions {
   store: CrmStore; journal: IntakeJournal; reminders: RemindersSyncService; calendar?: WorkCalendar;
-  notes?: AppleNotesProvider;
-  cardDav?: CardDavTransport; contactsWrite: boolean; calendarWrite: boolean;
+  notes?: AppleNotesProvider; deliveries?:AppleDeliveryJournal;
+  cardDav?: CardDavTransport; contactsWrite: boolean; calendarWrite: boolean; calendarCreate?: boolean;
   model?: (provider?: IntakePreviewInput['provider'])=>IntakeModel | undefined;
 }
 const workList='工作待办 Work';
@@ -30,6 +34,17 @@ const present = (s?: string) => !!s?.trim();
 const sourceOf=(item:IntakeItem,input:IntakePreviewInput)=>input.source_call_id || 'crm-intake:'+item.id;
 const phoneInput=(item:IntakeItem,input:IntakePreviewInput)=>({phone:input.phone!,occurred_at:input.occurred_at!,
   time_precision:input.time_precision,source_call_id:sourceOf(item,input)});
+
+type Observed=Record<string,unknown>;
+function calendarReadback(event:CalendarEntry):Observed {
+  return {id:event.id,uid:event.uid,etag:event.etag,title:event.title,body:event.description,start:event.start,end:event.end,status:event.status};
+}
+function reminderReadback(row:WorkReminder):Observed {
+  return {id:row.id,list_id:row.list_id,title:row.title,body:row.notes,due_at:row.due_at,status:row.completed?'done':'open',all_day:row.all_day};
+}
+function contactReadback(card:CardDavContactRecord,fields:Observed):Observed {
+  return {id:card.href,uid:card.parsed.uid,etag:card.etag,...fields};
+}
 
 export class PlannerIntake {
   private readonly lastSuccess=new Map<string,string>();
@@ -74,6 +89,45 @@ export class PlannerIntake {
     assertRule(cards.length===1 && cards[0].parsed.fn===customer.name,'电话、姓名未能唯一匹配原联系人');
     assertRule(cards[0].etag,'联系人版本不可用');
     return cards[0];
+  }
+  private async linkedCard(customerId:string) {
+    assertRule(this.o.cardDav,'iCloud 通讯录未连接');
+    const links=(await this.o.store.listExternalLinks(customerId)).filter(l=>l.system==='icloud_contact' && l.sync_status==='linked');
+    assertRule(links.length===1 && links[0].secondary_key,'请先在客户详情通过「写入通讯录」核对并关联原卡');
+    const card=await this.o.cardDav.getCard(links[0].external_id);
+    assertRule(card?.href===links[0].external_id && card.parsed.uid===links[0].secondary_key && !card.parsed.isGroup && card.etag,
+      '联系人关联编号或版本无法核对');
+    return card;
+  }
+  private requestedCardFields(card:CardDavContactRecord,fields:IntakeContactFields) {
+    const current=cardFields(card) as Record<keyof IntakeContactFields,string|string[]|null>;
+    return Object.fromEntries((Object.keys(fields) as (keyof IntakeContactFields)[]).map(k=>[k,current[k]]));
+  }
+  private cardMatches(card:CardDavContactRecord,fields:IntakeContactFields) {
+    const actual=this.requestedCardFields(card,fields);
+    return (Object.keys(fields) as (keyof IntakeContactFields)[]).every(k=>
+      k==='phones'?JSON.stringify(actual[k])===JSON.stringify([...fields.phones!].sort()):actual[k]===fields[k]);
+  }
+  private async validateContactFields(item:IntakeItem) {
+    const fields=item.contact_fields;
+    assertRule(item.operation==='update' && item.customer_id && fields && Object.keys(fields).length,'请选择客户并填写需要修改的通讯录字段');
+    assertRule(this.o.contactsWrite,'联系人资料写入未开启');
+    assertRule(!fields.birthday || isValidIsoDate(fields.birthday),'请填写真实生日 YYYY-MM-DD');
+    assertRule(!item.body && !item.title,'联系人详细字段请逐项填写；交流记录可选择联系人备注');
+    const card=await this.linkedCard(item.customer_id);
+    assertRule((!item.target_id || item.target_id===card.href) && (!item.etag || item.etag===card.etag),'联系人版本或原编号已改变');
+    if(fields.phones) {
+      const phones=fields.phones.map(v=>normalizePhone(v));
+      assertRule(phones.every(Boolean) && new Set(phones).size===phones.length,'请核对本次电话号码');
+      fields.phones=phones;
+    }
+    // The existing surgical vCard writer replaces the selected field; avoid discarding additional labels/addresses.
+    if (fields.address) assertRule((card.rawVcard.match(/^(?:[^.:\r\n]+\.)?ADR[;:]/gim)??[]).length<=1,'原卡包含多个地址，请在通讯录按地址标签核对');
+    if (fields.company) assertRule((card.rawVcard.match(/^(?:[^.:\r\n]+\.)?ORG[;:]/gim)??[]).length<=1,'原卡包含多个单位，请在通讯录核对');
+    item.contact_uid=card.parsed.uid!;
+    item.target_id=card.href;item.etag=card.etag!;
+    item.before_contact_fields=this.requestedCardFields(card,fields);
+    item.target_label='iCloud · '+(card.parsed.fn??'原联系人');
   }
   async listAppleNotes() {
     if (!this.o.notes?.list) throw new AppleNotesUnavailable('首尔 iCloud 备忘录列表尚未连接');
@@ -146,6 +200,8 @@ export class PlannerIntake {
       }
       return;
     }
+    if (item.destination==='contact_fields') return this.validateContactFields(item);
+    assertRule(!item.contact_fields,'联系人详细字段须选择联系人资料目的地');
     if (item.destination==='apple_note') return this.validateAppleNote(item);
     if (item.destination==='icloud_reminder') {
       assertRule(this.o.reminders.isConfigured,'iCloud 工作待办未连接');
@@ -169,13 +225,28 @@ export class PlannerIntake {
     }
     if (item.destination==='icloud_calendar') {
       assertRule(this.o.calendar,'iCloud 工作日历未连接');
-      assertRule(item.operation==='update' && item.target_id,'请选择原工作日历事件，只支持更新原场次');
+      if (item.operation==='create') {
+        assertRule(this.o.calendarCreate && this.o.calendarWrite && this.o.calendar.createTarget && this.o.calendar.create,'新建工作日历事件尚未开启');
+        assertRule(present(item.title) && item.start && item.end && Date.parse(item.end)>Date.parse(item.start),'新建日程须有明确的标题和起止时刻');
+        try {assertSafeLockscreenTitle(item.title!);} catch(e) {throw new ValidationError((e as Error).message);}
+        assertRule(!item.status && !item.etag,'请新建一个独立的已约时段');
+        const target=await this.o.calendar.createTarget(item.id);
+        assertRule(!item.target_id || item.target_id===target,'新日程不能指向其他事件');
+        const matches=await this.o.calendar.list(item.start,item.end);
+        assertRule(!matches.some(e=>e.title===item.title && Date.parse(e.start)===Date.parse(item.start!) && e.status!=='cancelled'),
+          '已有同名同时间日程，请选择原事件');
+        item.target_id=target;
+        item.body=item.body??'';
+        item.target_label='工作 · 新建 · '+item.title;
+        return;
+      }
+      assertRule(item.operation==='update' && item.target_id,'请选择原工作日历事件');
       const event=await this.o.calendar.get(item.target_id);
       assertRule(event.editable && event.etag,'此日程暂不能按原版本更新');
       assertRule(!item.etag || event.etag===item.etag,'日程版本已变，请载入原事件复核');
       assertRule(Boolean(item.start)===Boolean(item.end) && (!item.start || Date.parse(item.end!)>Date.parse(item.start)),'改期须同时指定正确的起止时间');
       assertRule(!item.status || item.status==='cancelled','日程仅支持取消原场次或改期');
-      item.etag=event.etag;item.target_label='工作 · '+event.title;
+      item.calendar_uid=event.uid;item.etag=event.etag;item.target_label='工作 · '+event.title;
       item.before={title:event.title,body:event.description,start:event.start,end:event.end,status:event.status};
       item.title=item.title??event.title;item.body=item.body??event.description;
       if (item.status==='cancelled') {
@@ -189,11 +260,21 @@ export class PlannerIntake {
         assertRule(firstParagraph && firstParagraph!==event.description.split(/\r?\n\s*\r?\n/)[0]?.trim() &&
           (!event.description || item.body.endsWith(event.description)),'取消须在原描述前补充原因和决定来源，并完整保留原描述历史');
       } else {
-        assertRule(item.start && item.end &&
-          (Date.parse(item.start)!==Date.parse(event.start) || Date.parse(item.end)!==Date.parse(event.end)),
-          '只支持原日程改期或取消，请修改起止时间或明确取消');
-        assertRule(item.title===event.title && (!event.description || item.body.includes(event.description)),
-          '改期应保留原活动标题和已有描述记录');
+        assertRule(item.title===event.title,'请保留原活动标题');
+        // A short note can be entered on its own. Store the entire final description in the reviewed draft.
+        if (event.description && item.body!==event.description) {
+          const original=event.description;
+          const includesOriginal=item.body.startsWith(original) &&
+            (original.endsWith('\n') || /^\r?\n/.test(item.body.slice(original.length)));
+          if (!includesOriginal) {
+            const fragment=item.body.trim();
+            const alreadyAppended=original===fragment || original.endsWith('\n'+fragment);
+            item.body=!fragment || alreadyAppended ? original : original+(original.endsWith('\n')?'':'\n')+fragment;
+          }
+        }
+        assertRule(item.body.length<=16000,'日程备注过长，请分段核对原事件');
+        const moved=item.start && (Date.parse(item.start)!==Date.parse(event.start) || Date.parse(item.end!)!==Date.parse(event.end));
+        assertRule(moved || item.body!==event.description,'请填写新的起止时间或补充原日程备注');
       }
       assertRule(this.o.calendarWrite,'原工作日历写入未开启');
       return;
@@ -202,7 +283,7 @@ export class PlannerIntake {
     const card=await this.contact(item.customer_id);
     assertRule(!item.target_id || item.target_id===card.href,'原联系人地址已变化');
     assertRule(!item.etag || item.etag===card.etag,'联系人备注版本已变');
-    item.target_id=card.href;item.etag=card.etag!;
+    item.target_id=card.href;item.etag=card.etag!;item.contact_uid=card.parsed.uid??undefined;
     const original=card.parsed.note??'';
     item.before={body:original};
     item.body=appendContactFacts(original,item.body);
@@ -230,7 +311,7 @@ export class PlannerIntake {
     for (const proposed of items??[]) {
       const existing=prior?.preview.items.find(i=>i.id===proposed.id);
       if (existing && received.some(r=>r.id===existing.id)) {
-        if (Object.keys(proposed).some(key=>key!=='id' && proposed[key as keyof typeof proposed]!==existing[key as keyof typeof proposed])) {
+        if (Object.keys(proposed).some(key=>key!=='id' && !isDeepStrictEqual(proposed[key as keyof typeof proposed],existing[key as keyof typeof proposed]))) {
           throw new ConflictError('此项已提交，请保留原回执并单独处理更正');
         }
         valid.push(existing);
@@ -257,11 +338,19 @@ export class PlannerIntake {
   }
   async read(id:string,actor:ActorContext) {
     const {input,preview}=await this.o.journal.read(id,actor.actorId);
+    const receipts=await this.o.journal.results(id,actor.actorId);
+    // The private initial claim is intentionally uncertain after a crash. The public journal distinguishes an active worker.
+    for (const receipt of receipts) {
+      if(receipt.delivery_mode!=='background' || receipt.status!=='needs_review') continue;
+      if((await this.o.deliveries?.get(receipt.id))?.status==='running') {
+        receipt.status='running';
+        receipt.message='首尔正在写入并核对原件';
+      }
+    }
     return {...preview,context:{customer_id:input.customer_id,campaign_id:input.campaign_id,
-      occurred_at:input.occurred_at,phone:input.phone,source_call_id:input.source_call_id,time_precision:input.time_precision},
-      receipts:await this.o.journal.results(id,actor.actorId)};
+      occurred_at:input.occurred_at,phone:input.phone,source_call_id:input.source_call_id,time_precision:input.time_precision},receipts};
   }
-  private async execute(item:IntakeItem,input:IntakePreviewInput,actor:ActorContext,remember:(id:string)=>Promise<void>,dispatch:()=>void):Promise<string> {
+  private async execute(item:IntakeItem,input:IntakePreviewInput,actor:ActorContext,remember:(id:string)=>Promise<void>,dispatch:()=>void,observed:Observed):Promise<string> {
     const local={...actor,crmOnly:true};
     if (item.destination === 'apple_note') {
       const notes = this.o.notes;
@@ -280,7 +369,7 @@ export class PlannerIntake {
       await remember(noteId);
       // A conflict while reading after an acknowledged mutation is uncertain,
       // unlike a version conflict rejected before the Mac applied that mutation.
-      const read = await this.readAppleResult(item, changed.status === 'present' ? changed.native_id : undefined)
+      const read = await this.readAppleResult(item,observed, changed.status === 'present' ? changed.native_id : undefined)
         .catch((error: unknown) => {
           if (error instanceof ConflictError) throw new ValidationError('写后原笔记发生变化，请按原编号核对');
           throw error;
@@ -312,26 +401,86 @@ export class PlannerIntake {
       assertRule(read.status==='already_recorded' && read.interaction.id===interaction.id,'通话读回不一致');
       return interaction.id;
     }
-    if (item.destination==='icloud_reminder') return (await this.o.reminders.executeWork(item,remember,dispatch)).id;
+    if (item.destination==='icloud_reminder') {
+      const row=await this.o.reminders.executeWork(item,remember,dispatch);
+      Object.assign(observed,reminderReadback(row));
+      return row.id;
+    }
     if (item.destination==='icloud_calendar') {
-      assertRule(this.o.calendarWrite && this.o.calendar,'原工作日历停写');return (await this.o.calendar.update(item,dispatch)).id;
+      assertRule(this.o.calendarWrite && this.o.calendar,'工作日历停写');
+      let event:CalendarEntry;
+      if (item.operation==='create') {
+        assertRule(this.o.calendarCreate && this.o.calendar.create,'新建工作日历事件已停写');
+        event=await this.o.calendar.create(item,dispatch);
+      } else event=await this.o.calendar.update(item,dispatch);
+      Object.assign(observed,calendarReadback(event));
+      return event.id;
+    }
+    if (item.destination==='contact_fields') {
+      assertRule(this.o.contactsWrite && this.o.cardDav && item.contact_fields,'联系人资料写入已关闭');
+      const card=await this.linkedCard(item.customer_id!);
+      assertRule(card.href===item.target_id && card.parsed.uid===item.contact_uid && card.etag===item.etag,
+        '联系人原件已变，请重新核对');
+      const patch=item.contact_fields;
+      if (!this.cardMatches(card,patch)) {
+        dispatch();
+        await this.o.cardDav.updateCardSurgical(card.href,card.etag,card.rawVcard,patch,null);
+      }
+      const read=await this.linkedCard(item.customer_id!);
+      Object.assign(observed,contactReadback(read,this.requestedCardFields(read,patch)));
+      assertRule(read.href===card.href && read.parsed.uid===card.parsed.uid &&
+        this.cardMatches(read,patch),'原联系人资料读回不一致');
+      return read.href;
     }
     if (item.destination==='contact_note') {
       assertRule(this.o.contactsWrite && this.o.cardDav,'联系人备注写入已关闭');
       const card=await this.contact(item.customer_id!);
-      assertRule(card.href===item.target_id && card.etag===item.etag && (card.parsed.note??'')===item.before?.body,'联系人版本或备注已变');
+      assertRule(card.href===item.target_id && (!item.contact_uid || item.contact_uid===card.parsed.uid) && card.etag===item.etag && (card.parsed.note??'')===item.before?.body,'联系人版本或备注已变');
       assertRule(appendContactFacts(card.parsed.note??'',item.body)===item.body,'原草稿需按当前联系人标准重新预览');
       if (item.body!==card.parsed.note) {
         dispatch();await this.o.cardDav.updateCardSurgical(card.href,card.etag,card.rawVcard,{},item.body!);
       }
       const read=await this.o.cardDav.getCard(card.href);
-      assertRule(read && read.parsed.fn===card.parsed.fn && read.parsed.phones.some(p=>card.parsed.phones.includes(p)) &&
+      if(read) Object.assign(observed,contactReadback(read,{body:read.parsed.note}));
+      assertRule(read && read.href===card.href && (!item.contact_uid || read.parsed.uid===item.contact_uid) && read.parsed.fn===card.parsed.fn && read.parsed.phones.some(p=>card.parsed.phones.includes(p)) &&
         read.parsed.note===item.body,'原联系人姓名、电话或备注读回不符');
       return card.href;
     }
     throw new ValidationError('此路径尚未接通');
   }
-  async confirm(id:string,revision:number,ids:string[],actor:ActorContext) {
+  private logChange(draftId:string,item:IntakeItem,data:StoredIntake,actor:ActorContext,
+    source:'direct'|'background',status:'queued'|'running'|'verified'|'blocked'|'needs_review',message?:string,observed?:Observed) {
+    const journal=this.o.deliveries;
+    if (!journal || item.destination==='crm_timeline' || item.destination==='crm_work_memo') return undefined;
+    const after:Record<string,unknown>={...item.contact_fields};
+    for (const key of ['title','body','due_at','start','end','status'] as const) {
+      if (item[key]!==undefined) after[key]=item[key];
+    }
+    const seed:DeliverySeed={id:item.id,groupId:draftId,source,destination:item.destination,operation:item.operation,
+      actorId:actor.actorId,actorType:actor.actorType,provider:data.input.provider??'manual',reconcileKind:'intake',
+      target:item.target_label??item.target_id??'',before:item.before_contact_fields??item.before,after,
+      ...(observed && Object.keys(observed).length ? {observed} : {})};
+    return (client?:PoolClient)=>journal.record(seed,status,message,client);
+  }
+
+  private async executeClaimed(draftId:string,item:IntakeItem,data:StoredIntake,actor:ActorContext,mode:'direct'|'background') {
+    const key=item.id,observed:Observed={};
+    let receipt:IntakeReceipt, nativeId:string|undefined,dispatched=false;
+    try {
+      nativeId=await this.execute(item,data.input,actor,async recordId=>{
+        nativeId=recordId;
+        await this.o.journal.finish(draftId,{id:key,status:'needs_review',delivery_mode:mode,record_id:recordId,message:'已取得原事项编号，待独立读回'});
+      },()=>{dispatched=true;},observed);
+      receipt={id:key,status:'verified',delivery_mode:mode,record_id:nativeId};
+    } catch (error) {
+      receipt={id:key,status:dispatched && !(error instanceof ConflictError)?'needs_review':'blocked',
+        delivery_mode:mode,record_id:nativeId,message:errorText(error)};
+    }
+    await this.o.journal.finish(draftId,receipt,this.logChange(draftId,item,data,actor,mode,receipt.status,receipt.message,observed));
+    return receipt;
+  }
+
+  async confirm(id:string,revision:number,ids:string[],actor:ActorContext,mode:'direct'|'background'='direct') {
     const data=await this.o.journal.read(id,actor.actorId);
     if (data.preview.revision!==revision) throw new ConflictError('请确认最新草稿');
     if (new Set(ids).size!==ids.length || ids.some(x=>!data.preview.items.some(i=>i.id===x))) throw new ValidationError('所选项目与草稿不符');
@@ -339,18 +488,50 @@ export class PlannerIntake {
     for (const key of ids) {
       const item=data.preview.items.find(i=>i.id===key)!;
       if (!item.ready) {results.push({id:key,status:'blocked',message:item.message});continue;}
-      const prior=await this.o.journal.claim(id,revision,actor.actorId,key);
-      if (prior) {results.push(prior);continue;}
-      let receipt:IntakeReceipt;
-      let nativeId:string|undefined, dispatched=false;
-      try {receipt={id:key,status:'verified',record_id:await this.execute(item,data.input,actor,async recordId=>{
-        nativeId=recordId;
-        await this.o.journal.finish(id,{id:key,status:'needs_review',record_id:recordId,message:'已取得原事项编号，待独立读回'});
-      },()=>{dispatched=true;})};}
-      catch (error) {receipt={id:key,status:dispatched && !(error instanceof ConflictError)?'needs_review':'blocked',record_id:nativeId,message:errorText(error)};}
-      await this.o.journal.finish(id,receipt);results.push(receipt);
+      const deferred=mode==='background' && item.destination!=='crm_work_memo' && item.destination!=='crm_timeline';
+      const actualMode=deferred?'background':'direct';
+      const initial:IntakeReceipt={id:key,delivery_mode:actualMode,status:deferred?'queued':'needs_review',
+        message:deferred?'已确认，首尔将按此版本写入':'正在派发，待原编号核对'};
+      const prior=await this.o.journal.claim(id,revision,actor.actorId,key,initial,
+        this.logChange(id,item,data,actor,actualMode,deferred?'queued':'running'));
+      if (prior) results.push(prior);
+      else if (deferred) results.push(initial);
+      else results.push(await this.executeClaimed(id,item,data,actor,'direct'));
     }
     return {items:results};
+  }
+
+  private queueTimer?:ReturnType<typeof setInterval>;
+  private queueTick?:Promise<void>;
+  async runQueued() {
+    if (this.queueTick) return this.queueTick;
+    const run=async()=>{
+      await this.o.deliveries?.markInterruptedIntakes();
+      const destinations=['icloud_calendar','icloud_reminder','apple_note','contact_note','contact_fields'];
+      const allowed:string[]=[];
+      for (const dest of destinations) if (await this.o.deliveries?.backgroundAllowed(dest)!==false) allowed.push(dest);
+      const rows=await this.o.journal.listQueued(allowed);
+      for (const row of rows) {
+        const actor:ActorContext={actorType:'human',actorId:row.actorId};
+        const item=row.data.preview.items.find(i=>i.id===row.itemId)!;
+        if (await this.o.deliveries?.backgroundAllowed(item.destination)===false) continue;
+        const claimed=await this.o.journal.startQueued(row.draftId,row.itemId,this.logChange(row.draftId,item,row.data,actor,'background','running'));
+        if (claimed) await this.executeClaimed(row.draftId,item,row.data,actor,'background');
+      }
+    };
+    this.queueTick=run().finally(()=>{this.queueTick=undefined;});
+    return this.queueTick;
+  }
+  startQueue(intervalSec=15) {
+    if (this.queueTimer) clearInterval(this.queueTimer);
+    if (!(intervalSec>0)) return;
+    this.queueTimer=setInterval(()=>{void this.runQueued().catch(error=>console.error('iCloud 已确认写入队列读取失败',error instanceof Error?error.name:'unknown'));},intervalSec*1000);
+    this.queueTimer.unref();
+  }
+  async stopQueue() {
+    clearInterval(this.queueTimer);
+    this.queueTimer=undefined;
+    await this.queueTick;
   }
   async reconcile(id:string,actor:ActorContext) {
     const data=await this.o.journal.read(id,actor.actorId);
@@ -358,41 +539,56 @@ export class PlannerIntake {
     for (const receipt of receipts.filter(r=>r.status==='needs_review')) {
       const item=data.preview.items.find(i=>i.id===receipt.id);
       if(!item) continue;
-      try {
-        const verified=await this.readOriginal(item,data,receipt.record_id);
-        if (verified) {
-          receipt.status='verified';receipt.record_id=verified;delete receipt.message;
-          await this.o.journal.finish(id,receipt);
-        }
-      } catch { /* The existing uncertain receipt stays visible if the read failed. */ }
+      let verified:string|undefined, message='原件内容尚未匹配此次预览，继续待核对';
+      const observed:Observed={};
+      try { verified=await this.readOriginal(item,data,observed,receipt.record_id); }
+      catch (error) { message=errorText(error); }
+      if (verified) {
+        receipt.status='verified';receipt.record_id=verified;delete receipt.message;
+      } else receipt.message=message;
+      await this.o.journal.finish(id,receipt,this.logChange(id,item,data,actor,receipt.delivery_mode??'direct',receipt.status,
+        verified?'已按原件核对':message,observed));
     }
     return {items:receipts};
   }
-  private async readAppleResult(item: IntakeItem, nativeId?: string): Promise<string | undefined> {
+  private async readAppleResult(item: IntakeItem, observed:Observed, nativeId?: string): Promise<string | undefined> {
     const noteId = item.operation === 'create' ? item.id : item.target_id!;
     const current = await this.readAppleNote(noteId);
+    Object.assign(observed,current.status==='present' ? {id:current.note_id,native_id:current.native_id,folder:current.folder,etag:current.etag,
+      title:current.title,body:current.body,state:current.status} : {id:current.note_id,state:current.status,folder:current.folder});
     if (item.operation === 'delete') return current.status === 'absent' ? noteId : undefined;
     return current.status === 'present' && (!nativeId || current.native_id === nativeId) &&
       current.title === item.title && current.body === item.body ? noteId : undefined;
   }
 
-  private async readOriginal(item:IntakeItem,data:StoredIntake,nativeId?:string):Promise<string|undefined> {
-    if (item.destination === 'apple_note') return this.readAppleResult(item);
+  private async readOriginal(item:IntakeItem,data:StoredIntake,observed:Observed,nativeId?:string):Promise<string|undefined> {
+    if (item.destination === 'apple_note') return this.readAppleResult(item,observed);
     if (item.destination==='icloud_reminder') {
       // Only a known native ID establishes identity. A coincidentally identical title is insufficient.
       const id=nativeId??item.target_id;
       if (!id) return undefined;
-      const row=(await this.o.reminders.listWork()).find(r=>r.id===id && matchesWorkReminder(item,r));
-      return row?.id;
+      const row=(await this.o.reminders.listWork()).find(r=>r.id===id);
+      if(row) Object.assign(observed,reminderReadback(row));
+      return row && matchesWorkReminder(item,row) ? row.id:undefined;
     }
     if(item.destination==='icloud_calendar' && item.target_id && this.o.calendar) {
       const e=await this.o.calendar.get(item.target_id);
-      if(e.title===item.title && e.description===item.body && (!item.start || Date.parse(e.start)===Date.parse(item.start)) &&
-        (!item.end || Date.parse(e.end)===Date.parse(item.end)) && (!item.status || e.status===item.status)) return e.id;
+      Object.assign(observed,calendarReadback(e));
+      if(item.operation==='create') return createdEventMatches(item,e)?e.id:undefined;
+      const start=item.start??item.before?.start,end=item.end??item.before?.end,status=item.status??item.before?.status;
+      if(e.id===item.target_id && (!item.calendar_uid || e.uid===item.calendar_uid) && e.title===item.title && e.description===item.body &&
+        (!start || Date.parse(e.start)===Date.parse(start)) && (!end || Date.parse(e.end)===Date.parse(end)) && (!status || e.status===status)) return e.id;
+    }
+    if(item.destination==='contact_fields' && item.contact_fields) {
+      const card=await this.linkedCard(item.customer_id!);
+      Object.assign(observed,contactReadback(card,this.requestedCardFields(card,item.contact_fields)));
+      if (card.href===item.target_id && card.parsed.uid===item.contact_uid &&
+          this.cardMatches(card,item.contact_fields)) return card.href;
     }
     if(item.destination==='contact_note') {
       const card=await this.contact(item.customer_id!);
-      if (card.href===item.target_id && card.parsed.note===item.body) return card.href;
+      Object.assign(observed,contactReadback(card,{body:card.parsed.note}));
+      if (card.href===item.target_id && (!item.contact_uid || card.parsed.uid===item.contact_uid) && card.parsed.note===item.body) return card.href;
     }
     if(item.destination==='crm_work_memo' || (item.destination==='crm_timeline' && !item.outcome)) {
       const memo=(await this.o.store.listMemos({id:item.id,customer_id:item.customer_id})).find(m=>m.body===item.body);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { IntakeItem, IntakeItemInput, IntakePreview, IntakeReceipt, TodayResult } from '@insurance-crm/shared';
+import {AppleLogButton} from './AppleLogDialog.js';
+import type { IntakeContactFields, IntakeItem, IntakeItemInput, IntakePreview, IntakeReceipt, TodayResult } from '@insurance-crm/shared';
 import { req } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
@@ -12,6 +13,7 @@ export const destLabels: Record<IntakeItemInput['destination'], string> = {
   icloud_reminder: 'iCloud · 工作待办',
   icloud_calendar: 'iCloud · 工作日历',
   contact_note: '联系人 · 备注',
+  contact_fields: 'iCloud · 联系人资料',
   apple_note: 'Apple · 备忘录',
 };
 const beforeLabels: Record<string, string> = {
@@ -22,11 +24,12 @@ const beforeLabels: Record<string, string> = {
   end: '结束',
   status: '状态',
 };
+const fieldLabels={fullName:'姓名',phones:'完整电话列表（以逗号分隔）',birthday:'生日',address:'地址',company:'单位'} as const;
 type Editable = IntakeItemInput & { id: string };
 const usesSelectedCustomer = (dest: Editable['destination']) =>
-  dest === 'crm_timeline' || dest === 'contact_note' || dest === 'icloud_reminder';
+  dest === 'crm_timeline' || dest === 'contact_note' || dest === 'contact_fields' || dest === 'icloud_reminder';
 const initialOperation = (dest: Editable['destination']) =>
-  dest === 'contact_note' || dest === 'icloud_calendar' ? 'update' : 'create';
+  dest === 'contact_note' || dest === 'contact_fields' || dest === 'icloud_calendar' ? 'update' : 'create';
 const localDraftKey = 'crm.v1.composer';
 type LocalDraft = {
   text: string;
@@ -113,7 +116,7 @@ export function IntakePanel({
     setDirty(true);
   };
   const resultFor = (id: string) => receipts.find((i) => i.id === id);
-  const finished = (id: string) => ['verified', 'needs_review'].includes(resultFor(id)?.status ?? '');
+  const finished = (id: string) => ['verified', 'needs_review','queued','running'].includes(resultFor(id)?.status ?? '');
   async function preview() {
     if (locked.current || !text.trim()) return;
     locked.current = true;
@@ -153,7 +156,7 @@ export function IntakePanel({
       setBusy(false);
     }
   }
-  async function confirm() {
+  async function confirm(deliveryMode:'direct'|'background'='direct') {
     if (!draft || dirty || !selected.length || locked.current) return;
     locked.current = true;
     setBusy(true);
@@ -167,6 +170,7 @@ export function IntakePanel({
           revision: draft.revision,
           item_ids: selected,
           confirmed: true,
+          delivery_mode:deliveryMode,
         }),
       });
       setReceipts((old) => [...old.filter((r) => !result.items.some((x) => x.id === r.id)), ...result.items]);
@@ -184,6 +188,28 @@ export function IntakePanel({
   useEffect(() => {
     if (!initial && start.item && start.text) void preview();
   }, []); // A calendar/task action starts with an explicit path.
+  const hasQueued=receipts.some(r=>r.status==='queued' || r.status==='running');
+  const draftId=draft?.draft_id;
+  useEffect(()=>{
+    if (!hasQueued || !draftId) return;
+    let active=true,loading=false;
+    const refresh=async()=>{
+      if (loading || !navigator.onLine) return;
+      loading=true;
+      try {
+        const result=await req<{receipts:IntakeReceipt[]}>('api/v1/intake/'+draftId);
+        if (!active) return;
+        setReceipts(result.receipts);
+        setError('');
+        if (!result.receipts.some(r=>r.status==='queued' || r.status==='running' || r.status==='needs_review')) onSaved();
+      } catch (e) {
+        if(active) setError(e instanceof Error?e.message:'暂未取得后台回执');
+      } finally {loading=false;}
+    };
+    const timer=window.setInterval(()=>{void refresh();},10000);
+    void refresh();
+    return ()=>{active=false;window.clearInterval(timer);};
+  },[hasQueued,draftId,onSaved]);
   async function restore() {
     if (!savedId || busy) return;
     setBusy(true);
@@ -282,7 +308,7 @@ export function IntakePanel({
               setItems((rows) =>
                 rows.map((x) => {
                   if (!usesSelectedCustomer(x.destination)) return x;
-                  if (x.destination === 'contact_note' && x.target_id) {
+                  if ((x.destination === 'contact_fields' || x.destination === 'contact_note') && x.target_id) {
                     return { ...x, customer_id: p?.id, target_id: undefined, etag: undefined, body: '' };
                   }
                   return { ...x, customer_id: p?.id };
@@ -363,6 +389,8 @@ export function IntakePanel({
                         const dest = e.target.value as Editable['destination'];
                         update(item.id, {
                           destination: dest,
+                          contact_fields:undefined,
+                          ...(dest==='contact_fields'?{body:undefined,title:undefined}:{}),
                           operation: initialOperation(dest),
                           target_id: undefined,
                           etag: undefined,
@@ -383,7 +411,7 @@ export function IntakePanel({
                     <select
                       className={inputCls}
                       value={item.operation}
-                      disabled={item.destination === 'contact_note' && item.operation === 'update'}
+                      disabled={item.destination === 'contact_fields' || item.destination === 'contact_note'}
                       onChange={(e) =>
                         update(item.id, {
                           operation: e.target.value as Editable['operation'],
@@ -398,7 +426,7 @@ export function IntakePanel({
                     </select>
                   </label>
                 </div>
-                {item.operation !== 'create' && item.destination !== 'contact_note' &&
+                {item.operation !== 'create' && item.destination !== 'contact_note' && item.destination !== 'contact_fields' &&
                   (targetEntries ? (
                     <label>
                       原对象
@@ -462,7 +490,7 @@ export function IntakePanel({
                     ))}
                   </details>
                 )}
-                {item.destination !== 'crm_timeline' && item.destination !== 'contact_note' && (
+                {item.destination !== 'crm_timeline' && item.destination !== 'contact_note' && item.destination !== 'contact_fields' && (
                   <label>
                     {item.operation === 'delete' ? '待删除的标题' : '最终标题'}
                     <input
@@ -477,7 +505,22 @@ export function IntakePanel({
                 {item.destination === 'icloud_calendar' && item.status === 'cancelled' && (
                   <small>在原描述首段补充取消原因和决定来源，保留之前的联络历史。</small>
                 )}
-                <label>
+                {item.destination==='contact_fields' && (<>
+                  <small>按已关联的 iCloud 原卡修改。只填写本次要改的字段，填写电话时请核对完整列表。</small>
+                  {(Object.keys(fieldLabels) as (keyof IntakeContactFields)[]).map(k=>(
+                    <label key={k}>{fieldLabels[k]}
+                      <input className={inputCls} type={k==='birthday'?'date':'text'} value={k==='phones' ? item.contact_fields?.phones?.join('，')??'' : item.contact_fields?.[k]??''}
+                        onChange={e=>{
+                          const fields={...item.contact_fields};
+                          if(!e.target.value) delete fields[k];
+                          else if(k==='phones') fields.phones=e.target.value.split(/[,，]/);
+                          else fields[k]=e.target.value;
+                          update(item.id,{contact_fields:fields});
+                        }}/>
+                      {checked?.before_contact_fields && k in checked.before_contact_fields && <small>原值 · {String(checked.before_contact_fields[k]??'空')}</small>}
+                    </label>))}
+                </>)}
+                {item.destination!=='contact_fields' && (                <label>
                   {item.operation === 'delete' ? '待删除的正文' : '最终正文'}
                   <textarea
                     rows={3}
@@ -489,6 +532,7 @@ export function IntakePanel({
                     onChange={(e) => update(item.id, { body: e.target.value })}
                   />
                 </label>
+                )}
                 {item.destination === 'icloud_reminder' && (
                   <label>
                     到期日期或时刻
@@ -550,19 +594,22 @@ export function IntakePanel({
                 </label>
               )}
               {receipt && (
-                <p role="status" className="crm-receipt">
+                <div role="status" className="crm-receipt">
                   {receipt.status === 'verified'
                     ? '已写入并读回'
+                    : receipt.status === 'queued' ? '已确认，等待后台写入'
+                    : receipt.status === 'running' ? '正在写入'
                     : receipt.status === 'needs_review'
                       ? '需要核对'
                       : '未执行'}{' '}
                   · {receipt.message || receipt.record_id}
+                  {item.destination!=='crm_work_memo' && item.destination!=='crm_timeline' && <AppleLogButton id={item.id} label="本次写入记录"/>}
                   {receipt.status === 'verified' && item.customer_id && (
                     <button className="crm-link" onClick={() => onCustomer(item.customer_id!)}>
                       查看原客户
                     </button>
                   )}
-                </p>
+                </div>
               )}
             </section>
           );
@@ -591,7 +638,7 @@ export function IntakePanel({
                   id: crypto.randomUUID(),
                   destination: addDest,
                   operation: initialOperation(addDest),
-                  body: text,
+                  ...(addDest!=='contact_fields'?{body:text}:{}),
                   ...(usesSelectedCustomer(addDest) && person ? { customer_id: person.id } : {}),
                 },
               ]);
@@ -612,6 +659,10 @@ export function IntakePanel({
           </button>
         )}
         <div className="crm-actions crm-modal-footer">
+          {!dirty && draft && selected.some(id=>items.some(i=>i.id===id && i.destination!=='crm_work_memo' && i.destination!=='crm_timeline')) && <>
+            {selected.some(id=>items.some(i=>i.id===id && (i.destination==='crm_work_memo' || i.destination==='crm_timeline'))) &&
+              <small>CRM 事项确认后立即保存，iCloud 事项可交给首尔后台执行。</small>}
+            <button className={btn} disabled={busy || uncertain} onClick={()=>void confirm('background')}>确认，后台写入 iCloud</button></>}
           {dirty || !draft ? (
             <button
               className={btnPrimary}

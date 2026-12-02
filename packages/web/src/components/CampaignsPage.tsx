@@ -46,6 +46,7 @@ const textArea = `${inputCls} h-auto min-h-24 w-full resize-y py-2`;
 type Member = CampaignListItem['members'][number];
 type CampaignFields = Pick<Campaign, 'name' | 'status'> & {
   cancellation_reason:string; cancellation_source:string;
+  sync_destination:'crm_only'|'icloud_calendar';
   source_name: string;
   event_date: string;
   notes: string;
@@ -56,6 +57,7 @@ type Editor =
 
 function toFields(campaign?: Campaign): CampaignFields {
   return {
+    sync_destination: campaign?.event_binding?.verified_at ? 'icloud_calendar' : 'crm_only',
     name: campaign?.name ?? '',
     source_name: campaign?.source_name ?? '',
     event_date: fmtDateTime(campaign?.event_date).replace(' ', 'T'),
@@ -64,6 +66,13 @@ function toFields(campaign?: Campaign): CampaignFields {
     cancellation_reason: (campaign as (Campaign & {cancellation_reason?:string}) | undefined)?.cancellation_reason ?? '',
     cancellation_source:(campaign as (Campaign & {cancellation_source?:string}) | undefined)?.cancellation_source ?? '',
   };
+}
+
+function changesBoundCalendar(editor: Editor, fields: CampaignFields) {
+  if (editor.kind !== 'edit' || !editor.campaign.event_binding?.verified_at) return false;
+  const previous=toFields(editor.campaign);
+  return (fields.status==='cancelled' && previous.status!=='cancelled') ||
+    (fields.status!=='cancelled' && !!fields.event_date && fields.event_date!==previous.event_date);
 }
 
 function errorMessage(err: unknown) {
@@ -136,6 +145,13 @@ function CampaignEditor({
               ))}
             </select>
           </label>
+          {changesBoundCalendar(editor, fields) && <label className={formLabel}>日历处理
+            <select className={selectCls} value={fields.sync_destination}
+              onChange={e=>updateField('sync_destination',e.target.value as CampaignFields['sync_destination'])}>
+              <option value="icloud_calendar">后台更新已关联的 iCloud 原日程</option>
+              <option value="crm_only">仅保存 CRM</option>
+            </select>
+          </label>}
           {String(fields.status)==='cancelled' && <><label className={formLabel}>取消原因<input required className={inputCls} value={fields.cancellation_reason} onChange={e=>updateField('cancellation_reason',e.target.value)}/></label>
             <label className={formLabel}>决定来源<input required className={inputCls} value={fields.cancellation_source} onChange={e=>updateField('cancellation_source',e.target.value)}/></label></>}
           <label className={`${formLabel} sm:col-span-2`}>
@@ -462,6 +478,7 @@ export function CampaignsPage({
         const initial = toFields(editor.campaign);
         const result = await api.updateCampaign(editor.campaign.id, {
           expected_updated_at: editor.campaign.updated_at,
+          ...(changesBoundCalendar(editor,fields) ? {sync_destination:fields.sync_destination} : {}),
           ...(fields.name !== initial.name ? { name: values.name } : {}),
           ...(fields.source_name !== initial.source_name ? { source_name: values.source_name } : {}),
           ...(fields.event_date !== initial.event_date ? { event_date: values.event_date } : {}),

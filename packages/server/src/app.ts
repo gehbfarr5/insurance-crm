@@ -1,3 +1,7 @@
+import type {Pool} from 'pg';
+import {AppleDeliveryJournal} from './services/apple-deliveries.js';
+import {ContactDeliveryWorker} from './services/contact-delivery.js';
+import {CampaignDeliveryWorker} from './services/campaign-delivery.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +50,10 @@ export interface BuildAppOptions {
   remindersAutoSyncIntervalSec?: number;
   workCalendar?: WorkCalendar;
   calendarWriteEnabled?: boolean;
+  calendarCreateEnabled?: boolean;
+  contactBackgroundEnabled?: boolean;
+  campaignBackgroundEnabled?: boolean;
+  deliveryIntervalSeconds?: number;
   intakeModel?: IntakeModel;
   notesWorkerToken?: string;
   notesBridgeUrl?: string;
@@ -101,6 +109,10 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     throw new Error('Google 写入试点需要 bearer 模式和已配置的执行身份');
   }
 
+  const campaignsBackground=opts.campaignBackgroundEnabled ?? process.env.ICLOUD_CAMPAIGN_BACKGROUND_ENABLED==='true';
+  const contactsBackground=opts.contactBackgroundEnabled ?? process.env.ICLOUD_CONTACTS_BACKGROUND_ENABLED==='true';
+  let poolForWork:Pool|undefined;
+  let deliveries=new AppleDeliveryJournal();
   let store: CrmStore;
   let googleWriteGuard: GoogleWriteGuard | undefined;
   let intakeJournal=new IntakeJournal();
@@ -118,12 +130,14 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
       await pool.end();
       throw error;
     }
-    store = new PostgresStore(db, vault);
+    poolForWork=pool;
+    deliveries=new AppleDeliveryJournal(pool);
+    store = new PostgresStore(db, vault,contactsBackground,campaignsBackground);
     googleWriteGuard = new GoogleWriteGuard(new PostgresWriteJournal(pool));
     intakeJournal=new IntakeJournal(pool);
     pgPoolEnd = () => pool.end();
   } else {
-    store = new InMemoryDemoStore(vault);
+    store = new InMemoryDemoStore(vault,contactsBackground?deliveries:undefined,campaignsBackground?deliveries:undefined);
   }
 
   let icloudTransport = opts.icloudTransport;
@@ -161,7 +175,10 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     bridgeToken: opts.remindersBridgeToken ?? process.env.PYICLOUD_REMINDERS_BRIDGE_TOKEN,
     writeEnabled: remindersWriteEnabled,
     fetchImpl: opts.remindersFetch,
+    backgroundStartAt: process.env.ICLOUD_DELIVERY_START_AT,
   });
+  icloudSync.setDeliveryJournal(deliveries);
+  remindersSync.setDeliveryJournal(deliveries);
   const autoSyncSec =
     opts.remindersAutoSyncIntervalSec ?? Number(process.env.REMINDERS_AUTO_SYNC_INTERVAL_SEC ?? 0);
   if (Number.isFinite(autoSyncSec) && autoSyncSec >= 30) {
@@ -219,9 +236,17 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     ? new AppleWorkCalendar(email,appPassword) : undefined);
   const model:NonNullable<ConstructorParameters<typeof PlannerIntake>[0]['model']> =
     provider=>opts.intakeModel??configuredIntakeModel(provider);
-  const planner=new PlannerIntake({store,journal:intakeJournal,calendar,cardDav,notes,contactsWrite:contactsWriteEnabled,
-    calendarWrite:opts.calendarWriteEnabled??process.env.ICLOUD_CALENDAR_WRITE_ENABLED==='true',reminders:remindersSync,model});
-  registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
+  const calendarWrites=opts.calendarWriteEnabled??process.env.ICLOUD_CALENDAR_WRITE_ENABLED==='true';
+  const campaignWorker=new CampaignDeliveryWorker(store,deliveries,calendar,campaignsBackground && calendarWrites);
+  const contactWorker=new ContactDeliveryWorker(deliveries,store,cardDav,contactsWriteEnabled && contactsBackground);
+  const interval=opts.deliveryIntervalSeconds ?? Number(process.env.ICLOUD_DELIVERY_INTERVAL_SEC ?? (storage==='postgres'?15:0));
+  const planner=new PlannerIntake({store,journal:intakeJournal,calendar,cardDav,notes,deliveries,contactsWrite:contactsWriteEnabled,
+    calendarCreate:opts.calendarCreateEnabled??process.env.ICLOUD_CALENDAR_CREATE_ENABLED==='true',
+    calendarWrite:calendarWrites,reminders:remindersSync,model});
+  planner.startQueue(interval);
+  contactWorker.start(interval);
+  campaignWorker.start(interval);
+  registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
   registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
 
   // Serve built React PWA when present
@@ -242,6 +267,9 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     store,
     close: async () => {
       remindersSync.stopAutoSync();
+      await planner.stopQueue();
+      await contactWorker.stop();
+      await campaignWorker.stop();
       await app.close();
       if (pgPoolEnd) await pgPoolEnd();
     },

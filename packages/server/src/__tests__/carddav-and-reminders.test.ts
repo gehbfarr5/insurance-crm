@@ -16,6 +16,8 @@ class InMemoryMockCardDavTransport implements CardDavTransport {
   readonly cards = new Map<string, CardDavContactRecord>();
   conflictNextUpdate = false;
   private seq = 1;
+  customerGroup = new Set<string>();
+  async addToCustomerGroup(uid:string) { this.customerGroup.add(uid); }
 
   async discoverAddressBook(): Promise<string> {
     return 'https://contacts.icloud.com/mock/card/';
@@ -225,6 +227,8 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
         if (!rec) return new Response(JSON.stringify({ error: 'NOT_FOUND' }), { status: 404 });
         if (typeof body.completed === 'boolean') rec.completed = body.completed;
         if (typeof body.title === 'string') rec.title = body.title;
+        if (typeof body.desc === 'string') rec.desc = body.desc;
+        if (typeof body.priority === 'number') rec.priority = body.priority;
         return new Response(JSON.stringify(rec), { status: 200 });
       }
       if (url.includes('/reminders/') && method === 'DELETE') {
@@ -268,24 +272,12 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
       expect(statusBody.contacts.contacts_write_enabled).toBe(true);
       expect(statusBody.contacts.carddav_connected).toBe(true);
 
-      // 1. Create single customer card in CardDAV
-      const createApply = await handle.app.inject({
-        method: 'POST',
-        url: '/api/v1/sync/icloud/apply',
-        headers: { authorization: 'Bearer test-web-key' },
-        payload: { customer_id: DEMO_IDS.cust2, create_missing: true },
-      });
-      expect(createApply.statusCode).toBe(200);
-      const createData = createApply.json();
-      expect(createData.mode).toBe('live_carddav');
-      expect(createData.created_customers).toContain(DEMO_IDS.cust2);
-      expect(cardDav.cards.size).toBe(1);
-
-      const savedCard = Array.from(cardDav.cards.values())[0]!;
-      expect(savedCard.parsed.fn).toBe('周明芳');
-      expect(savedCard.parsed.note).toContain('[#CRM-BEGIN]');
-      expect(savedCard.parsed.note).toContain('[#CRM-END]');
-      expect(savedCard.parsed.note).toContain('[#FUP:');
+      // A missing pre-existing binding is reported. A routine retry cannot recreate it.
+      const missing = await handle.app.inject({method:'POST',url:'/api/v1/sync/icloud/apply',
+        headers:{authorization:'Bearer test-web-key'},payload:{customer_id:DEMO_IDS.cust2,create_missing:true}});
+      expect(missing.statusCode).toBe(200);
+      expect(missing.json().unlinked_customers).toContain(DEMO_IDS.cust2);
+      expect(cardDav.cards.size).toBe(0);
 
       // 1b. Create customer with real-format fictional id_no -> CardDAV receives decrypted 18-digit ID, idempotent on replay, preserves personal notes
       const fullIdRes = await handle.app.inject({
@@ -302,6 +294,16 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
       expect(fullIdRes.statusCode).toBe(201);
       const newCust = fullIdRes.json() as { id: string; version: number };
 
+      const stalePreview = await handle.app.inject({method:'GET',url:'/api/v1/sync/icloud/preview?customer_id='+newCust.id,
+        headers:{authorization:'Bearer test-web-key'}});
+      const previewHash=stalePreview.json()[0].approval_hash;
+      await handle.store.updateCustomer(newCust.id,{company_or_occupation:'合成验收单位',expected_version:newCust.version},
+        {actorType:'human',actorId:'human_web'});
+      const refused=await handle.app.inject({method:'POST',url:'/api/v1/sync/icloud/apply',headers:{authorization:'Bearer test-web-key'},
+        payload:{customer_id:newCust.id,approved_previews:{[newCust.id]:previewHash}}});
+      expect(refused.statusCode).toBe(409);
+      expect([...cardDav.cards.values()].some(card=>card.parsed.fn==='沈志强')).toBe(false);
+
       const applyNew = await handle.app.inject({
         method: 'POST',
         url: '/api/v1/sync/icloud/apply',
@@ -313,10 +315,9 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
 
       const newCard = Array.from(cardDav.cards.values()).find((c) => c.parsed.fn === '沈志强')!;
       expect(newCard).toBeDefined();
-      expect(newCard.parsed.note).toContain('[#CRM-BEGIN]');
-      expect(newCard.parsed.note).toContain('身份证: 110101199001011234');
-      expect(newCard.parsed.note).toContain('偏爱医疗加保方案');
-      expect(newCard.parsed.note).toContain('[#CRM-END]');
+      expect(cardDav.customerGroup.has(newCard.parsed.uid!)).toBe(true);
+      expect(newCard.parsed.note).toContain('身份证号：110101199001011234');
+      expect(newCard.parsed.note).not.toContain('偏爱医疗加保方案');
 
       // Replay without changes -> skips push cleanly
       const replayNew = await handle.app.inject({
@@ -328,7 +329,7 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
       expect(replayNew.statusCode).toBe(200);
       expect(replayNew.json().pushed_customers).toEqual([]);
 
-      // Simulate handwritten note added on iPhone + CRM summary edit -> preserves personal note and updates dossier
+      // A personal note and CRM-only summary cause no new Apple write.
       const patchedWithPersonal = patchVcardSurgical(
         newCard.rawVcard,
         {},
@@ -353,24 +354,23 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
         payload: { customer_id: newCust.id },
       });
       expect(resyncPersonal.statusCode).toBe(200);
-      expect(resyncPersonal.json().pushed_customers).toContain(newCust.id);
+      expect(resyncPersonal.json().pushed_customers).toEqual([]);
       const mergedCard = cardDav.cards.get(newCard.href)!;
       expect(mergedCard.parsed.note).toContain('个人手写备注：家中喜欢喝普洱茶');
-      expect(mergedCard.parsed.note).toContain('已约下周面谈重疾加保');
-      expect(mergedCard.parsed.note).toContain('身份证: 110101199001011234');
+      expect(mergedCard.parsed.note).not.toContain('已约下周面谈重疾加保');
+      expect(mergedCard.parsed.note).toContain('身份证号：110101199001011234');
       expect(mergedCard.parsed.note).not.toContain('偏爱医疗加保方案');
 
       // 2. Simulate 412 conflict on next CardDAV update -> recorded as conflict, zero overwrite
-      await handle.store.upsertFollowup(
-        { customer_id: DEMO_IDS.cust2, title: '新增跟进校验 ETag 冲突', status: 'open' },
-        { actorType: 'human', actorId: 'human_web' },
-      );
+      const before = await handle.store.getCustomer360(newCust.id);
+      await handle.store.updateCustomer(newCust.id,{address:'合成地址变更',expected_version:before.customer.version},
+        {actorType:'human',actorId:'human_web'});
       cardDav.conflictNextUpdate = true;
       const conflictApply = await handle.app.inject({
         method: 'POST',
         url: '/api/v1/sync/icloud/apply',
         headers: { authorization: 'Bearer test-web-key' },
-        payload: { customer_id: DEMO_IDS.cust2 },
+        payload: { customer_id: newCust.id },
       });
       expect(conflictApply.statusCode).toBe(200);
       expect(conflictApply.json().created_conflicts).toHaveLength(1);

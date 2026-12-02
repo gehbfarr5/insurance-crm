@@ -1,6 +1,6 @@
 import ICAL from 'ical.js';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import type { CalendarEntry, IntakeItem } from '@insurance-crm/shared';
+import type { CalendarEntry, EventBinding, IntakeItem } from '@insurance-crm/shared';
 import { ConflictError, ValidationError } from './store.js';
 
 const namespaces = 'xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"';
@@ -45,7 +45,11 @@ function entries(cal: InstanceType<typeof ICAL.Component>, href: string, collect
 export interface WorkCalendar {
   list(from: string, to: string): Promise<CalendarEntry[]>;
   get(id: string): Promise<CalendarEntry>;
+  resolveBinding?(binding:EventBinding):Promise<CalendarEntry>;
   update(item: IntakeItem, dispatch?:()=>void): Promise<CalendarEntry>;
+  // Existing read/update-only adapters may still be used with creation disabled.
+  createTarget?(itemId:string):Promise<string>;
+  create?(item:IntakeItem,dispatch?:()=>void):Promise<CalendarEntry>;
 }
 
 export class AppleWorkCalendar implements WorkCalendar {
@@ -122,10 +126,65 @@ export class AppleWorkCalendar implements WorkCalendar {
     return {item:items[0],cal,target};
   }
   async get(id: string) { return (await this.original(id)).item; }
+  async resolveBinding(binding:EventBinding) {
+    const collection=await this.findCollection();
+    if (binding.recurrence_id || binding.calendar_id!==collection || !binding.event_uid) {
+      throw new ValidationError('原活动须绑定到工作日历的单一场次');
+    }
+    const uid=binding.event_uid.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const body='<c:calendar-query '+namespaces+'><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter>'+
+      '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID">'+
+      '<c:text-match collation="i;ascii-casemap">'+uid+'</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
+    const {rows}=await this.xml(collection,'REPORT','1',body);
+    const matches=rows.flatMap(row=>{
+      const p=props(row), data=p['calendar-data'];
+      if (typeof data!=='string') throw new Error('工作日历未返回可核对的原场次');
+      return entries(parseEvent(data),appleUrl(row.href,collection),collection,typeof p.getetag==='string'?p.getetag:null)
+        .filter(entry=>entry.uid===binding.event_uid);
+    });
+    if (matches.length!==1 || !matches[0].editable) throw new ValidationError('未找到唯一可改期或取消的原日程');
+    const original=await this.get(matches[0].id);
+    if (original.uid!==binding.event_uid) throw new ConflictError('原场次编号已变化');
+    return original;
+  }
+  async createTarget(itemId:string) {
+    if (!/^[a-f0-9-]{36}$/i.test(itemId)) throw new ValidationError('日历新建编号无效');
+    return new URL('crm-' + itemId + '.ics',await this.findCollection()).href;
+  }
+  async create(input:IntakeItem, dispatch?:()=>void) {
+    const href=await this.createTarget(input.id);
+    if (href!==input.target_id || !input.start || !input.end || !input.title?.trim()) {
+      throw new ValidationError('新建日程的目标、标题或起止时间未核对');
+    }
+    const cal=new ICAL.Component('vcalendar');
+    cal.addPropertyWithValue('version','2.0');
+    cal.addPropertyWithValue('prodid','-//Insurance CRM//Work Calendar//ZH');
+    const component=new ICAL.Component('vevent'), event=new ICAL.Event(component);
+    event.uid='crm-'+input.id;
+    event.summary=input.title;
+    event.description=input.body??'';
+    event.startDate=ICAL.Time.fromJSDate(new Date(input.start),true);
+    event.endDate=ICAL.Time.fromJSDate(new Date(input.end),true);
+    component.addPropertyWithValue('dtstamp',ICAL.Time.fromJSDate(new Date(),true));
+    cal.addSubcomponent(component);
+    dispatch?.();
+    try {
+      await this.dav(href,'PUT',{'content-type':'text/calendar; charset=utf-8','if-none-match':'*'},cal.toString());
+    } catch (error) {
+      // A restarted creator may meet its own already-created resource. Its UID and content must match exactly.
+      if (!(error instanceof ConflictError)) throw error;
+      const prior=await this.get(href);
+      if (createdEventMatches(input,prior)) return prior;
+      throw error;
+    }
+    const original=await this.get(href);
+    if (!createdEventMatches(input,original)) throw new ValidationError('原编号日程的新建结果待核对');
+    return original;
+  }
   async update(input: IntakeItem, dispatch?:()=>void) {
     if (!input.target_id || !input.etag) throw new ValidationError('须指定原日程与版本');
     const {item,cal,target} = await this.original(input.target_id);
-    if (item.etag !== input.etag) throw new ConflictError('日历已变化，请重新预览');
+    if (item.etag !== input.etag || (input.calendar_uid && input.calendar_uid!==item.uid)) throw new ConflictError('日历已变化，请重新预览');
     const event = new ICAL.Event(cal.getFirstSubcomponent('vevent')!);
     if (input.title !== undefined) event.summary = input.title;
     if (input.body !== undefined) event.description = input.body;
@@ -138,11 +197,18 @@ export class AppleWorkCalendar implements WorkCalendar {
     dispatch?.();
     await this.dav(target,'PUT',{'content-type':'text/calendar; charset=utf-8','if-match':input.etag},cal.toString());
     const verified = await this.get(target);
-    if (verified.uid !== item.uid || (input.title !== undefined && verified.title !== input.title) ||
+    if (verified.uid !== item.uid || (!input.start && Date.parse(verified.start)!==Date.parse(item.start)) ||
+      (!input.end && Date.parse(verified.end)!==Date.parse(item.end)) || (!input.status && verified.status!==item.status) || (input.title !== undefined && verified.title !== input.title) ||
       (input.body !== undefined && verified.description !== input.body) ||
       (input.status === 'cancelled' && verified.status !== 'cancelled') ||
       (input.start && Date.parse(verified.start) !== Date.parse(input.start)) ||
       (input.end && Date.parse(verified.end) !== Date.parse(input.end))) throw new Error('日历写后读回不一致');
     return verified;
   }
+}
+
+export function createdEventMatches(item:IntakeItem,event:CalendarEntry) {
+  return event.id===item.target_id && event.uid==='crm-'+item.id && event.title===item.title &&
+    event.description===(item.body??'') && event.status!=='cancelled' &&
+    Date.parse(event.start)===Date.parse(item.start!) && Date.parse(event.end)===Date.parse(item.end!);
 }

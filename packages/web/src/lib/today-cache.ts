@@ -1,16 +1,17 @@
 import { clear, createStore, get, update } from 'idb-keyval';
-import type { CalendarEntry, CampaignListItem, Followup, Memo, TodayAppleNote, WorkReminder } from '@insurance-crm/shared';
+import type { CalendarEntry, CampaignListItem, Followup, Memo, RecentWork, TodayAppleNote, WorkReminder } from '@insurance-crm/shared';
 
 export interface TodayData {
   calendar: CalendarEntry[];
   reminders: WorkReminder[];
   tasks: Followup[];
   memos: Memo[];
+  recentWork: RecentWork[];
   appleNotes: TodayAppleNote[];
   campaigns: Pick<CampaignListItem, 'id' | 'event_binding'>[];
 }
 export type TodayPart = keyof TodayData;
-export const todayParts: TodayPart[] = ['calendar', 'reminders', 'tasks', 'memos', 'appleNotes', 'campaigns'];
+export const todayParts: TodayPart[] = ['calendar', 'reminders', 'tasks', 'memos', 'appleNotes', 'campaigns', 'recentWork'];
 export const todayInvalidated = 'crm:today-invalidated';
 export type SavedPart<K extends TodayPart> = { items: TodayData[K]; updatedAt: string; partial?: boolean };
 export type SavedToday = { [K in TodayPart]?: SavedPart<K> };
@@ -155,7 +156,7 @@ export async function readTodayCache(
   const daySlots = days.map((day) => 'day/' + day);
   const result: SavedToday = {};
   const rows = await Promise.all(
-    [...daySlots, 'reminders', 'tasks', 'memos', 'appleNotes', 'campaigns'].map(async (id) => {
+    [...daySlots, 'reminders', 'tasks', 'memos', 'appleNotes', 'campaigns', 'recentWork'].map(async (id) => {
       const slot = ticket.stored[id];
       if (!slot || !withinRetention(slot)) return undefined;
       const plain = await crypto.subtle.decrypt(
@@ -271,15 +272,16 @@ export function affectedTodayParts(path: string, method: string): TodayPart[] {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) return [];
   const route = path.split('?')[0].split('api/v1/')[1] ?? '';
   if (/^intake\/(confirm|[^/]+\/reconcile)$/.test(route)) return todayParts;
-  if (/^sync\/reminders\/(sync|shortcut-ack)$/.test(route)) return ['reminders', 'tasks'];
-  if (/^memos(?:\/|$)/.test(route)) return ['memos'];
-  if (/^followups(?:\/|$)/.test(route)) return ['tasks', 'reminders'];
-  if (/^campaigns(?:\/|$)/.test(route)) return ['campaigns', 'tasks'];
+  if (/^sync\/reminders\/(sync|shortcut-ack)$/.test(route)) return ['reminders', 'tasks', 'recentWork'];
+  if (route === 'screenings') return ['recentWork'];
+  if (/^memos(?:\/|$)/.test(route)) return ['memos', 'recentWork'];
+  if (/^followups(?:\/|$)/.test(route)) return ['tasks', 'reminders', 'recentWork'];
+  if (/^campaigns(?:\/|$)/.test(route)) return ['campaigns', 'tasks', 'recentWork'];
   if (
     /^(customers(?:\/|$)|interactions\/|staging\/[^/]+\/commit)/.test(route) &&
     !route.endsWith('/preview')
   ) {
-    return ['campaigns', 'tasks', 'memos', 'reminders'];
+    return ['campaigns', 'tasks', 'memos', 'reminders', 'recentWork'];
   }
   return [];
 }
@@ -322,6 +324,7 @@ export async function invalidateTodayAfterWrite(token: string, path: string, met
 const readParts: Record<string, TodayPart[]> = {
   today: ['calendar', 'reminders'],
   memos: ['memos'],
+  'recent-work': ['recentWork'],
   'apple-notes': ['appleNotes'],
   followups: ['tasks'],
   campaigns: ['campaigns'],

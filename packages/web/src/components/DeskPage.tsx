@@ -1,7 +1,7 @@
-import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type FollowupView } from '@insurance-crm/shared';
+import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type DeskResponse, type FollowupView } from '@insurance-crm/shared';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiUnauthorizedError, type SyncStatusResponse, api } from '../api.js';
+import { ApiUnauthorizedError, type SyncStatusResponse, api, req } from '../api.js';
 import { DEFAULT_FILTERS, type DeskFilters, loadFilters, saveFilters, toDeskParams } from '../lib/desk-filters.js';
 import { RAPPORT_LABEL } from '../lib/format.js';
 import { pushToast } from '../lib/toast-bus.js';
@@ -10,14 +10,17 @@ import { btn } from '../lib/ui.js';
 import { CustomerDrawer } from './CustomerDrawer.js';
 import { DeskCardList } from './DeskCardList.js';
 import { DeskTable, type QuickOutcome } from './DeskTable.js';
+import { SavedScreenings } from './SavedScreenings.js';
 import { FilterBar } from './FilterBar.js';
 
 const PAGE_SIZE = 50;
 export function DeskPage({
   syncStatus,
+  screeningFocus,
   onToast,
   onUnauthorized, active, focus, onOpenMemo, onCalendar, onCampaign, onCall, onDial, revision,
 }: {
+  screeningFocus: {id:string;name:string} | null;
   active:boolean; focus:{id:string; sequence:number} | null; revision:number;
   onOpenMemo:(person:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
   onCall:(c:PersonRef | null,outcome?:QuickOutcome)=>void; onDial:(c:PersonRef)=>boolean;
@@ -26,6 +29,11 @@ export function DeskPage({
   onUnauthorized: () => void;
 }) {
   const [filters, setFilters] = useState<DeskFilters>(loadFilters);
+  const [snapshot,setSnapshot]=useState<{id:string;name:string}|null>(null);
+  const [loaded, setLoaded]=useState<{filters:DeskFilters; key:string}|null>(null);
+  useEffect(()=>{
+    if (screeningFocus) {setSnapshot(screeningFocus); setOffset(0);}
+  },[screeningFocus]);
   const [offset, setOffset] = useState(0);
   const [items, setItems] = useState<DeskCustomer[]>([]);
   const [total, setTotal] = useState(0);
@@ -49,9 +57,11 @@ export function DeskPage({
     setLoading(true);
     const t = window.setTimeout(async () => {
       try {
-        const res = await api.getDeskCustomers(toDeskParams(filters, offset, PAGE_SIZE));
+        const res = snapshot ? await req<DeskResponse>('api/v1/screenings/'+snapshot.id+'/customers?offset='+offset+'&limit='+PAGE_SIZE)
+          : await api.getDeskCustomers(toDeskParams(filters, offset, PAGE_SIZE));
         if (reqId !== reqRef.current) return;
         setItems(res.items);
+        setLoaded(!snapshot && res.selection_key ? {filters,key:res.selection_key} : null);
         setTotal(res.total);
         if (res.view_counts) setViewCounts(res.view_counts);
         setError(null);
@@ -67,7 +77,7 @@ export function DeskPage({
       }
     }, 180);
     return () => window.clearTimeout(t);
-  }, [active, filters, offset, reloadKey, onUnauthorized, revision]);
+  }, [active, filters, snapshot, offset, reloadKey, onUnauthorized, revision]);
 
   const patchFilters = useCallback((patch: Partial<DeskFilters>) => {
     setFilters((f) => ({ ...f, ...patch }));
@@ -158,13 +168,17 @@ export function DeskPage({
     <div data-detail={drawerOpen && active ? 'open' : undefined} className="crm-desk flex min-h-[calc(100dvh-3rem)] flex-col bg-[var(--background)] md:h-[calc(100dvh-3rem)] md:bg-[var(--card)]">
       <div className="crm-desk-header"><div><h1>客户</h1></div>
         <div className="crm-actions"><button className={btn} onClick={()=>onCall(null)}>记通话</button></div></div>
-      <FilterBar
+      {!snapshot && <FilterBar
         filters={filters}
         total={total}
         viewCounts={viewCounts}
         onChange={patchFilters}
         onReset={() => patchFilters({ ...DEFAULT_FILTERS })}
-      />
+      />}
+      <SavedScreenings current={snapshot} filters={filters} total={total}
+        selectionKey={!loading && !error && loaded?.filters===filters ? loaded.key : null}
+        onOpen={item=>{setSnapshot(item);setOffset(0);setItems([]);setLoaded(null);}}
+        onRefresh={()=>setReloadKey(k=>k+1)} onToast={onToast} />
       {error && (
         <div role="alert" className="border-b border-[var(--card-border)] px-4 py-2 text-[color:var(--error)] md:px-6">
           加载失败：{error}

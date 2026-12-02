@@ -153,6 +153,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
         birthday: { type: 'string' },
         rapport_tag: { type: 'string' },
         manual_summary: { type: 'string' },
+        crm_only: { type: 'boolean', description: '此次编辑仅保存于 CRM' },
         enqueue_kjgx_writeback: { type: 'boolean' },
       },
     },
@@ -540,7 +541,7 @@ export function registerMcpRoute(
             if (remindersSync.isConfigured && remindersSync.writeEnabled) {
               try {
                 const detail = await store.getCustomer360(fu.customer_id);
-                const pushRes = await remindersSync.pushFollowup(fu, detail.customer, actor);
+                const pushRes = await remindersSync.pushFollowup(fu, detail.customer, actor, args.status !== undefined && args.expected_version !== undefined);
                 data = pushRes.followup ?? fu;
               } catch {
                 data = fu;

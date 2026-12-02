@@ -72,6 +72,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [campaignFocus, setCampaignFocus] = useState<{ id: string; sequence: number } | null>(null);
   const [source, setSource] = useState<TodayResult | null>(null);
   const [revision, setRevision] = useState(0);
+  const [screeningFocus, setScreeningFocus] = useState<{id:string;name:string} | null>(null);
   const [intake, setIntake] = useState<IntakeStart | null>(null);
   const [call, setCall] = useState<CallDraft | null>(readCall);
   const [showCall, setShowCall] = useState(() => Boolean(readCall()));
@@ -333,6 +334,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           <TodayPage
             view={view}
             onView={setView}
+            onScreening={(id,name) => { setScreeningFocus({id,name}); setPage('desk'); }}
             readOnly={cachedOnly}
             onIntake={v => { if (!cachedOnly) setIntake(v); }}
             onCampaign={id => { if (!cachedOnly) activity(id); }}
@@ -351,6 +353,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         )}
         {!cachedOnly && <div hidden={page !== 'desk'}>
           <DeskPage
+            screeningFocus={screeningFocus}
             active={page === 'desk'}
             focus={focus}
             revision={revision}

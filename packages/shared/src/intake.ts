@@ -1,13 +1,22 @@
 import { z } from 'zod';
 
 export const intakeDestination = z.enum([
-  'crm_timeline', 'crm_work_memo', 'icloud_reminder', 'icloud_calendar', 'contact_note', 'apple_note',
+  'crm_timeline', 'crm_work_memo', 'icloud_reminder', 'icloud_calendar', 'contact_note', 'contact_fields', 'apple_note',
 ]);
+export const IntakeContactFieldsSchema = z.object({
+  fullName:z.string().trim().min(1).max(180).optional(),
+  phones:z.array(z.string().trim().min(1).max(60)).min(1).max(16).optional(),
+  birthday:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  address:z.string().trim().min(1).max(800).optional(),
+  company:z.string().trim().min(1).max(320).optional(),
+}).strict();
+export type IntakeContactFields=z.infer<typeof IntakeContactFieldsSchema>;
 export const intakeItemInput = z.object({
   id: z.string().uuid().optional(),
   destination: intakeDestination,
   operation: z.enum(['create', 'update']).default('create'),
   target_id: z.string().min(1).max(2000).optional(),
+  contact_fields: IntakeContactFieldsSchema.optional(),
   customer_id: z.string().uuid().optional(),
   campaign_id: z.string().uuid().optional(),
   title: z.string().trim().max(500).optional(),
@@ -27,6 +36,9 @@ export type IntakeItem = IntakeItemInput & {
   message?: string;
   before?: { title?: string; body?: string; due_at?: string | null; start?: string; end?: string; status?: string };
   target_label?: string;
+  calendar_uid?:string;
+  contact_uid?:string;
+  before_contact_fields?:Partial<Record<keyof IntakeContactFields,string|string[]|null>>;
   note_scope?: string;
 };
 export const intakePreviewInput = z.object({
@@ -53,11 +65,13 @@ export interface IntakePreview {
 }
 export const intakeConfirmInput = z.object({
   draft_id: z.string().uuid(), revision: z.number().int().positive(), confirmed: z.literal(true),
+  delivery_mode:z.enum(['direct','background']).optional(),
   item_ids: z.array(z.string().uuid()).min(1).max(12),
 }).strict();
 export interface IntakeReceipt {
   id: string;
-  status: 'verified' | 'blocked' | 'needs_review';
+  status: 'queued' | 'running' | 'verified' | 'blocked' | 'needs_review';
+  delivery_mode?:'direct'|'background';
   record_id?: string;
   message?: string;
 }

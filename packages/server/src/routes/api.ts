@@ -1,3 +1,10 @@
+import type {Pool} from 'pg';
+import type {IntakeJournal} from '../services/intake-journal.js';
+import type {AppleDeliveryJournal} from '../services/apple-deliveries.js';
+import type {ContactDeliveryWorker} from '../services/contact-delivery.js';
+import type {CampaignDeliveryWorker} from '../services/campaign-delivery.js';
+import {registerAppleDeliveryRoutes} from './apple-deliveries.js';
+import {registerRecentWorkRoutes} from './recent-work.js';
 import { canAccessCrmWorkflow, registerWorkflowRest } from './workflow.js';
 import {
   CallIntakePreviewInputSchema,
@@ -94,6 +101,11 @@ export function registerApiRoutes(
     googleSync: GoogleSyncService;
     kjgxService: KjgxWritebackService;
     planner: PlannerIntake;
+    deliveries: AppleDeliveryJournal;
+    intakeJournal: IntakeJournal;
+    contactWorker: ContactDeliveryWorker;
+    campaignWorker: CampaignDeliveryWorker;
+    pool?: Pool;
     authMode: 'bearer' | 'dev';
     keyMap: Map<string, string>;
   },
@@ -103,11 +115,12 @@ export function registerApiRoutes(
   const autoPushFollowup = async (
     followup: Awaited<ReturnType<CrmStore['upsertFollowup']>>,
     actor: ActorContext,
+    explicitStatus = false,
   ) => {
     if (followup.external_sync_allowed === false || !remindersSync.isConfigured || !remindersSync.writeEnabled) return followup;
     try {
       const detail = await store.getCustomer360(followup.customer_id);
-      const res = await remindersSync.pushFollowup(followup, detail.customer, actor);
+      const res = await remindersSync.pushFollowup(followup, detail.customer, actor,explicitStatus);
       return res.followup ?? followup;
     } catch {
       return followup;
@@ -132,6 +145,8 @@ export function registerApiRoutes(
 
     const actorOf = (req: FastifyRequest) => (req as FastifyRequest & { crmActor: ActorContext }).crmActor;
     registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError);
+    registerAppleDeliveryRoutes(v1,deps.deliveries,deps.contactWorker,deps.campaignWorker,icloudSync,remindersSync,actorOf,handleRouteError);
+    registerRecentWorkRoutes(v1,store,deps.pool,actorOf,handleRouteError,deps.deliveries,deps.intakeJournal);
 
     registerWorkflowRest(v1, store, actorOf, handleRouteError);
 
@@ -288,7 +303,7 @@ export function registerApiRoutes(
         const actor = actorOf(req);
         if (body.destination !== undefined && body.destination !== 'crm_only') throw new ValidationError('未知待办目的地');
         const updated = await store.upsertFollowup(input, body.destination === 'crm_only' ? { ...actor, crmOnly: true } : actor);
-        return await autoPushFollowup(updated, actor);
+        return await autoPushFollowup(updated, actor, input.status !== undefined && input.expected_version !== undefined);
       } catch (err) {
         return handleRouteError(err, reply);
       }
@@ -550,6 +565,7 @@ export function registerApiRoutes(
             has_manual_summary: z.boolean().optional(),
             session_id: z.string().optional(),
             create_missing: z.boolean().optional(),
+            approved_previews: z.record(z.string().uuid(),z.string().regex(/^[a-f0-9]{64}$/)).optional(),
             limit: z.number().int().min(1).max(50).optional(),
             offset: z.number().int().min(0).optional(),
             include_reminders: z.boolean().optional(),
@@ -566,6 +582,7 @@ export function registerApiRoutes(
             hasManualSummary: body.has_manual_summary,
             sessionId: body.session_id,
             createMissing: body.create_missing,
+            approvedPreviews: body.approved_previews,
             limit: body.limit,
             offset: body.offset,
           },

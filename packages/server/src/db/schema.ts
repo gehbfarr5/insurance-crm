@@ -322,3 +322,14 @@ export const memberReviews = pgTable('crm_member_reviews', {
   has_quote: boolean('has_quote').notNull(),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// Only contact edits are inserted here by the source data transaction. The
+// journal owns later claims, state transitions and immutable attempt history.
+export const appleDeliveries=pgTable('crm_apple_deliveries',{
+  id:uuid('id').primaryKey(), group_id:uuid('group_id').notNull(),source:text('source').notNull(),
+  destination:text('destination').notNull(),operation:text('operation').notNull(),actor_id:text('actor_id').notNull(),
+  actor_type:text('actor_type').notNull(),target:text('target').notNull(),provider:text('provider'),reconcile_kind:text('reconcile_kind'),
+  before:jsonb('before').notNull(),after:jsonb('after').notNull(),observed:jsonb('observed'),status:text('status').notNull(),
+  history:jsonb('history').notNull(),work:jsonb('work'),
+  created_at:timestamp('created_at',{withTimezone:true,mode:'string'}).notNull(), updated_at:timestamp('updated_at',{withTimezone:true,mode:'string'}).notNull(),
+});

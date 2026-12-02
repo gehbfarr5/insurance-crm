@@ -31,7 +31,7 @@ export const workflowTools = [
   tool('crm_create_campaign', 'Create one CRM event using a stable request ID. Does not create an external calendar event.',
     { request_id: id, ...fields }, ['request_id','name']),
   tool('crm_update_campaign', 'Update recap, confirmed original calendar link or cancellation on the existing CRM event with its last-read version.',
-    { campaign_id: id, expected_updated_at: time, ...fields }, ['campaign_id','expected_updated_at']),
+    { campaign_id: id, expected_updated_at: time, ...fields, sync_destination: {enum:['crm_only','icloud_calendar']} }, ['campaign_id','expected_updated_at']),
   tool('crm_record_campaign_attendance', 'Record or correct an observed attendance fact for this member. Read the current attendance ID first.',
     { campaign_id: id, customer_id: id, outcome: {enum:['attended','not_attended']}, previous_attendance_id: {type:['string','null'],format:'uuid'},
       occurred_at: time, correction_reason: str }, ['campaign_id','customer_id','outcome','previous_attendance_id']),

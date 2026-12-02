@@ -41,6 +41,7 @@ import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, ne, or, sql 
 import type { IdVault } from '../crypto/id-vault.js';
 import type { DbClient } from '../db/client.js';
 import {
+  appleDeliveries,
   auditLogs,
   callIntakeReceipts,
   crmMemos, interactionAnnotations, memberReviews,
@@ -57,6 +58,8 @@ import {
   syncConflicts,
 } from '../db/schema.js';
 import { buildDemoSeed } from './seed-demo.js';
+import {newDelivery,type AppleDeliveryJournal} from './apple-deliveries.js';
+import {contactChange} from './contact-delivery.js';
 
 export class ConflictError extends Error {
   readonly code = 'CONFLICT';
@@ -164,6 +167,8 @@ export interface CrmStore {
   listCampaigns(): Promise<CampaignListItem[]>;
   createCampaign(input: CreateCampaignInput, actor: ActorContext): Promise<Campaign>;
   updateCampaign(campaignId: string, input: UpdateCampaignInput, actor: ActorContext): Promise<Campaign>;
+  getCampaignBinding(campaignId:string):Promise<EventBinding|null>;
+  advanceCampaignBinding(campaignId:string,expected:EventBinding,etag:string):Promise<boolean>;
   filterCandidates(params: FilterCandidatesParams): Promise<Array<{ customer: Customer; member?: CampaignMember }>>;
   updateCampaignMember(
     campaignId: string,
@@ -374,6 +379,30 @@ function bindingKey(binding?: EventBinding | null) {
   return binding ? JSON.stringify([binding.calendar_id, binding.event_uid, binding.recurrence_id ?? null]) : null;
 }
 
+function campaignChange(previous:Campaign,current:Campaign,input:UpdateCampaignInput,actor:ActorContext,enabled:boolean) {
+  if(input.sync_destination==='crm_only' || actor.crmOnly || !['human','agent'].includes(actor.actorType)) return;
+  const cancel=previous.status!=='cancelled' && current.status==='cancelled';
+  const reschedule=current.status!=='cancelled' && !!current.event_date && previous.event_date!==current.event_date;
+  if(!cancel && !reschedule) return;
+  const explicit=input.sync_destination==='icloud_calendar';
+  const binding=previous.event_binding;
+  if(!binding || !binding.verified_at || bindingKey(binding)!==bindingKey(current.event_binding)) {
+    if(explicit) throw new ValidationError('请先核对并绑定同一 iCloud 工作日程，或选择仅保存 CRM');
+    return;
+  }
+  if(!enabled) {
+    if(explicit) throw new ValidationError('后台活动日历同步未开放，可选择仅保存 CRM');
+    return;
+  }
+  const before={event_date:previous.event_date,status:previous.status};
+  const after={event_date:current.event_date,status:current.status,...(cancel?{
+    cancellation_reason:current.cancellation_reason,cancellation_source:current.cancellation_source}: {})};
+  return newDelivery({id:crypto.randomUUID(),source:'background',operation:cancel?'cancel':'update',destination:'icloud_calendar',
+    actorId:actor.actorId,actorType:actor.actorType,target:current.name,before,after,reconcileKind:'campaign_binding'},
+    'queued','活动变更已保存，等待核对原工作日历场次',{kind:'campaign',campaignId:current.id,binding:bindingKey(binding)!,
+      version:Date.parse(current.updated_at),eventBinding:binding});
+}
+
 function sameCampaignFields(current: Record<string, unknown> | Campaign, fields: CampaignFields) {
   return current.name === fields.name && current.source_name === fields.source_name &&
     current.event_date === fields.event_date && current.status === fields.status && current.notes === fields.notes &&
@@ -576,6 +605,16 @@ function guardGenericAttendance(channel: string, outcome: string) {
   }
 }
 
+function updatedContactPhones(existing:Pick<Customer,'phones'|'primary_phone'>,input:UpdateCustomerInput,nextPhone:string|null):Customer['phones'] {
+  if(input.phones!==undefined) return input.phones;
+  if(input.primary_phone===undefined || nextPhone===existing.primary_phone) return existing.phones;
+  const samePhone=(value:string, phone:string|null)=>!!phone && (normalizePhone(value)||value)===phone;
+  const selected=existing.phones.find(p=>samePhone(p.value,nextPhone));
+  const old=existing.phones.find(p=>samePhone(p.value,existing.primary_phone) || p.is_primary);
+  const extras=existing.phones.filter(p=>!p.is_primary && !samePhone(p.value,existing.primary_phone) && !samePhone(p.value,nextPhone));
+  return nextPhone?[{value:nextPhone,label:selected?.label??old?.label??'mobile',is_primary:true},...extras]:extras;
+}
+
 function computeDiff(beforeObj: Record<string, unknown>, afterObj: Record<string, unknown>, labels: Record<string, string>): KjgxFieldDiffItem[] {
   const diffs: KjgxFieldDiffItem[] = [];
   for (const [k, label] of Object.entries(labels)) {
@@ -619,7 +658,7 @@ export class InMemoryDemoStore implements CrmStore {
     updated_at: string;
   } | null = null;
 
-  constructor(private readonly vault: IdVault) {
+  constructor(private readonly vault: IdVault, private readonly contactOutbox?:AppleDeliveryJournal, private readonly campaignOutbox?:AppleDeliveryJournal) {
     const seed = buildDemoSeed();
     this.customers = seed.customers;
     this.policies = seed.policies;
@@ -833,11 +872,7 @@ export class InMemoryDemoStore implements CrmStore {
       birthday: input.birthday !== undefined ? input.birthday : existing.birthday,
       birthday_source: input.birthday_source ?? existing.birthday_source,
       primary_phone: nextPhone,
-      phones:
-        input.phones ??
-        (nextPhone && !existing.phones.some((p) => p.value === nextPhone)
-          ? [{ value: nextPhone, label: 'mobile', is_primary: true }]
-          : existing.phones),
+      phones: updatedContactPhones(existing,input,nextPhone),
       address: input.address !== undefined ? input.address : existing.address,
       company_or_occupation:
         input.company_or_occupation !== undefined ? input.company_or_occupation : existing.company_or_occupation,
@@ -856,6 +891,13 @@ export class InMemoryDemoStore implements CrmStore {
       version: existing.version + 1,
       updated_at: nowIso(),
     };
+    if(this.contactOutbox && !input.crm_only && !actor.crmOnly && (actor.actorType==='human' || actor.actorType==='agent')) {
+      const links=this.externalLinks.filter(l=>l.customer_id===customerId && l.system==='icloud_contact' && l.sync_status==='linked');
+      if(links.length===1) {
+        const row=contactChange(existing,updated,links[0]!,actor);
+        if(row) this.contactOutbox.enqueueMemory(row);
+      }
+    }
     this.customers[idx] = updated;
 
     const after: Record<string, unknown> = {
@@ -874,7 +916,7 @@ export class InMemoryDemoStore implements CrmStore {
       company_or_occupation: '职业/单位',
     });
 
-    if (input.enqueue_kjgx_writeback && diffs.length > 0) {
+    if (!input.crm_only && !actor.crmOnly && input.enqueue_kjgx_writeback && diffs.length > 0) {
       await this.enqueueKjgxJob(
         {
           customer_id: updated.id,
@@ -1255,9 +1297,22 @@ export class InMemoryDemoStore implements CrmStore {
       throw new ConflictError('平台会已被更新，请重新读取后再保存', previous);
     }
     const campaign = { ...previous, ...fields, updated_at: nextWriteTime(previous.updated_at) };
+    const job=campaignChange(previous,campaign,input,actor,Boolean(this.campaignOutbox));
+    if(job) this.campaignOutbox!.enqueueMemory(job);
     this.campaigns[index] = campaign;
     await this.appendAudit(campaignAudit(campaign, actor, previous));
     return campaign;
+  }
+
+  async getCampaignBinding(campaignId:string) {
+    return structuredClone(this.campaigns.find(c=>c.id===campaignId)?.event_binding??null);
+  }
+
+  async advanceCampaignBinding(campaignId:string,expected:EventBinding,etag:string) {
+    const current=this.campaigns.find(c=>c.id===campaignId);
+    if(!current?.event_binding || bindingKey(current.event_binding)!==bindingKey(expected) || current.event_binding.etag!==expected.etag) return false;
+    current.event_binding={...current.event_binding,etag,verified_at:nowIso()};
+    return true;
   }
 
   async filterCandidates(params: FilterCandidatesParams) {
@@ -1944,6 +1999,8 @@ export class PostgresStore implements CrmStore {
   constructor(
     private readonly db: DbClient,
     private readonly vault: IdVault,
+    private readonly enqueueContactChanges=false,
+    private readonly enqueueCampaignChanges=false,
   ) {}
 
   private async ensureKjgxSessionsTable(): Promise<void> {
@@ -2170,12 +2227,60 @@ export class PostgresStore implements CrmStore {
   }
 
   async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext): Promise<Customer> {
-    const [existing] = await this.db
-      .select()
-      .from(customers)
-      .where(and(eq(customers.id, customerId), isNull(customers.deleted_at)));
-    if (!existing) throw new NotFoundError(`Customer ${customerId} not found`);
+    const {existing,updated} = await this.db.transaction(async tx=>{
+      const [existing] = await tx
+        .select()
+        .from(customers)
+        .where(and(eq(customers.id, customerId), isNull(customers.deleted_at))).for('update');
+      if (!existing) throw new NotFoundError(`Customer ${customerId} not found`);
 
+      const nextPhone = input.primary_phone !== undefined ? normalizePhone(input.primary_phone) || null : existing.primary_phone;
+      const [updatedRow] = await tx
+        .update(customers)
+        .set({
+          name: input.name ?? existing.name,
+          gender: input.gender ?? existing.gender,
+          birthday: input.birthday !== undefined ? input.birthday : existing.birthday,
+          birthday_source: input.birthday_source ?? existing.birthday_source,
+          primary_phone: nextPhone,
+          phones: updatedContactPhones(existing,input,nextPhone),
+          address: input.address !== undefined ? input.address : existing.address,
+          company_or_occupation:
+            input.company_or_occupation !== undefined ? input.company_or_occupation : existing.company_or_occupation,
+          family_members_count:
+            input.family_members_count !== undefined ? input.family_members_count : existing.family_members_count,
+          rapport_tag: input.rapport_tag ?? existing.rapport_tag,
+          visit_priority: input.visit_priority !== undefined ? input.visit_priority : existing.visit_priority,
+          next_followup_at:
+            input.next_followup_at !== undefined
+              ? input.next_followup_at
+                ? new Date(input.next_followup_at)
+                : null
+              : existing.next_followup_at,
+          manual_summary: input.manual_summary !== undefined ? input.manual_summary : existing.manual_summary,
+          tags: input.tags ?? existing.tags,
+          field_provenance: { ...existing.field_provenance, last_updated_by: actor.actorId, last_updated_at: nowIso() },
+          version: sql`${customers.version} + 1`,
+        })
+        .where(and(eq(customers.id, customerId), eq(customers.version, input.expected_version)))
+        .returning();
+
+      if (!updatedRow) {
+        const [latest] = await tx.select().from(customers).where(eq(customers.id, customerId));
+        throw new ConflictError(`Version mismatch on customer ${customerId}`, latest ? mapCustomerRow(latest) : undefined);
+      }
+
+      const updated=mapCustomerRow(updatedRow);
+      if(this.enqueueContactChanges && !input.crm_only && !actor.crmOnly && (actor.actorType==='human' || actor.actorType==='agent')) {
+        const links=await tx.select().from(externalLinks).where(and(eq(externalLinks.customer_id,customerId),
+          eq(externalLinks.system,'icloud_contact'),eq(externalLinks.sync_status,'linked'))).limit(2).for('share');
+        if(links.length===1) {
+          const row=contactChange(mapCustomerRow(existing),updated,links[0]!,actor);
+          if(row) await tx.insert(appleDeliveries).values(row);
+        }
+      }
+      return {existing,updated};
+    });
     const before: Record<string, unknown> = {
       name: existing.name,
       primary_phone: existing.primary_phone,
@@ -2184,43 +2289,7 @@ export class PostgresStore implements CrmStore {
       company_or_occupation: existing.company_or_occupation,
     };
 
-    const nextPhone = input.primary_phone !== undefined ? normalizePhone(input.primary_phone) || null : existing.primary_phone;
-    const [updatedRow] = await this.db
-      .update(customers)
-      .set({
-        name: input.name ?? existing.name,
-        gender: input.gender ?? existing.gender,
-        birthday: input.birthday !== undefined ? input.birthday : existing.birthday,
-        birthday_source: input.birthday_source ?? existing.birthday_source,
-        primary_phone: nextPhone,
-        phones: input.phones ?? existing.phones,
-        address: input.address !== undefined ? input.address : existing.address,
-        company_or_occupation:
-          input.company_or_occupation !== undefined ? input.company_or_occupation : existing.company_or_occupation,
-        family_members_count:
-          input.family_members_count !== undefined ? input.family_members_count : existing.family_members_count,
-        rapport_tag: input.rapport_tag ?? existing.rapport_tag,
-        visit_priority: input.visit_priority !== undefined ? input.visit_priority : existing.visit_priority,
-        next_followup_at:
-          input.next_followup_at !== undefined
-            ? input.next_followup_at
-              ? new Date(input.next_followup_at)
-              : null
-            : existing.next_followup_at,
-        manual_summary: input.manual_summary !== undefined ? input.manual_summary : existing.manual_summary,
-        tags: input.tags ?? existing.tags,
-        field_provenance: { ...existing.field_provenance, last_updated_by: actor.actorId, last_updated_at: nowIso() },
-        version: sql`${customers.version} + 1`,
-      })
-      .where(and(eq(customers.id, customerId), eq(customers.version, input.expected_version)))
-      .returning();
 
-    if (!updatedRow) {
-      const [latest] = await this.db.select().from(customers).where(eq(customers.id, customerId));
-      throw new ConflictError(`Version mismatch on customer ${customerId}`, latest ? mapCustomerRow(latest) : undefined);
-    }
-
-    const updated = mapCustomerRow(updatedRow);
     const after: Record<string, unknown> = {
       name: updated.name,
       primary_phone: updated.primary_phone,
@@ -2237,7 +2306,7 @@ export class PostgresStore implements CrmStore {
       company_or_occupation: '职业/单位',
     });
 
-    if (input.enqueue_kjgx_writeback && diffs.length > 0) {
+    if (!input.crm_only && !actor.crmOnly && input.enqueue_kjgx_writeback && diffs.length > 0) {
       await this.enqueueKjgxJob(
         {
           customer_id: updated.id,
@@ -2667,8 +2736,24 @@ export class PostgresStore implements CrmStore {
         updated_at: new Date(nextWriteTime(previous.updated_at)),
       }).where(eq(campaigns.id, campaignId)).returning();
       const campaign = mapCampaignRow(updated!);
+      const job=campaignChange(previous,campaign,input,actor,this.enqueueCampaignChanges);
+      if(job) await tx.insert(appleDeliveries).values(job);
       await tx.insert(auditLogs).values(campaignAudit(campaign, actor, previous));
       return campaign;
+    });
+  }
+
+  async getCampaignBinding(campaignId:string) {
+    const [row]=await this.db.select({binding:campaigns.event_binding}).from(campaigns).where(eq(campaigns.id,campaignId));
+    return row?.binding??null;
+  }
+
+  async advanceCampaignBinding(campaignId:string,expected:EventBinding,etag:string) {
+    return this.db.transaction(async tx=>{
+      const [row]=await tx.select({binding:campaigns.event_binding}).from(campaigns).where(eq(campaigns.id,campaignId)).for('update');
+      if(!row?.binding || bindingKey(row.binding)!==bindingKey(expected) || row.binding.etag!==expected.etag) return false;
+      await tx.update(campaigns).set({event_binding:{...row.binding,etag,verified_at:nowIso()}}).where(eq(campaigns.id,campaignId));
+      return true;
     });
   }
 

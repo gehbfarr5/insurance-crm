@@ -7,7 +7,7 @@ import {
 } from '@insurance-crm/shared';
 import { Calendar, Check, Contact, Copy, Pencil, Phone, Star, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
-import { type Customer360Response, type SyncStatusResponse, api } from '../api.js';
+import { type IcloudPreviewItem, type Customer360Response, type SyncStatusResponse, api } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
 import {
   buildInfoCard,
@@ -104,6 +104,7 @@ export function CustomerDrawer({
   }
   const [tick, setTick] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [contactPreview,setContactPreview] = useState<IcloudPreviewItem | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [noteKind, setNoteKind] = useState('note');
   const [noteText, setNoteText] = useState('');
@@ -156,8 +157,9 @@ export function CustomerDrawer({
     if (!customer) return;
     setBusy(true);
     try {
-      const res = await api.applyIcloudSync({ customer_id: customer.id, create_missing: true });
-      onToast(`已写入 iPhone 通讯录（新建 ${res.created_customers?.length ?? 0}，更新 ${res.pushed_customers.length}）`);
+      const rows = await api.previewIcloudSync({customer_id:customer.id});
+      if (rows.length !== 1 || rows[0]!.customer_id !== customer.id) throw new Error('无法核对原联系人');
+      setContactPreview(rows[0]!);
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
     } finally {
@@ -630,6 +632,8 @@ export function CustomerDrawer({
           </div>
         )}
       </dialog>
+      {contactPreview && customer?.id === contactPreview.customer_id && <ConfirmContactWrite item={contactPreview}
+        onClose={()=>setContactPreview(null)} onToast={onToast}/>}
 
       <EditCustomerDialog
         customer={editOpen && c ? c : null}
@@ -645,4 +649,31 @@ export function CustomerDrawer({
       />
     </>
   );
+}
+
+function ConfirmContactWrite({item,onClose,onToast}:{item:IcloudPreviewItem;onClose:()=>void;onToast:(s:string)=>void}) {
+  const {ref,close}=useDialogControl(true,onClose);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function confirm() {
+    if (busy) return; setBusy(true);setError('');
+    try {
+      const result=await api.applyIcloudSync({customer_id:item.customer_id,create_missing:true,
+        approved_previews:{[item.customer_id]:item.approval_hash}});
+      if (result.created_conflicts.length) throw new Error('原卡有变更，请核对同步冲突');
+      onToast(result.pushed_customers.length ? 'iCloud 联系人已读回' : '客户资料已经一致');
+      close();
+    } catch(e) {setError(e instanceof Error?e.message:String(e));}
+    finally {setBusy(false);}
+  }
+  return <dialog ref={ref} aria-label="预览写入 iCloud 联系人" className="crm-modal"><div className="crm-modal-inner">
+    <h2>写入 iCloud 联系人</h2><p>{item.contact_link_status==='unlinked'?'新建 · 客户组':'更新原卡'} · {item.customer_name}</p>
+    <p>{item.sanitized_payload.phones.join('、')}</p>
+    <p>{[item.sanitized_payload.birthday,item.sanitized_payload.address,item.sanitized_payload.company].filter(Boolean).join(' · ')}</p>
+    <h3>写入后的备注</h3><p className="crm-note-line">{item.planned_followup_note}</p>
+    {!!item.diff.conflicts.length && <p role="status">有 {item.diff.conflicts.length} 个字段需要核对。</p>}
+    {error && <p role="alert">{error}</p>}
+    <div className="crm-actions"><button className={btn} onClick={close}>关闭</button>
+      <button className={btnPrimary} disabled={busy || !!item.diff.conflicts.length} onClick={()=>void confirm()}>确认写入</button></div>
+  </div></dialog>;
 }

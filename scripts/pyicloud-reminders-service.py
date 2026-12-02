@@ -70,6 +70,21 @@ def serialize_reminder(rem, list_title: str | None = None) -> dict:
     return payload
 
 
+def matches_expected_reminder(rem, list_title, expected):
+    actual = serialize_reminder(rem, list_title)
+    if not isinstance(expected, dict):
+        return False
+    for key, value in expected.items():
+        if key not in actual:
+            return False
+        current = actual[key]
+        if key == "due_date" and actual["all_day"] and isinstance(value, str) and len(value) == 10:
+            current = current[:10] if current else None
+        if current != value:
+            return False
+    return True
+
+
 class BridgeConfig:
     def __init__(self, env: dict[str, str]):
         self.host = env.get("PYICLOUD_BRIDGE_HOST", "127.0.0.1")
@@ -275,6 +290,8 @@ class CloudKitRemindersState:
             )
             if not list_obj or list_obj.title not in self.cfg.write_allowed_lists:
                 return 403, {"error": "LIST_NOT_IN_WRITE_ALLOWLIST"}
+            if "expected" in body and not matches_expected_reminder(rem, list_obj.title, body["expected"]):
+                return 409, {"error": "REMINDER_VERSION_CHANGED"}
             if "title" in body and body["title"] is not None:
                 rem.title = str(body["title"])
             if "desc" in body and body["desc"] is not None:
@@ -301,7 +318,7 @@ class CloudKitRemindersState:
             api.reminders.update(rem)
             return 200, serialize_reminder(rem, list_obj.title)
 
-    def delete_reminder(self, reminder_id: str) -> tuple[int, dict]:
+    def delete_reminder(self, reminder_id: str, body: dict) -> tuple[int, dict]:
         gate_err = self._check_write_gate(None)
         if gate_err:
             return gate_err
@@ -314,6 +331,8 @@ class CloudKitRemindersState:
             )
             if not list_obj or list_obj.title not in self.cfg.write_allowed_lists:
                 return 403, {"error": "LIST_NOT_IN_WRITE_ALLOWLIST"}
+            if "expected" in body and not matches_expected_reminder(rem, list_obj.title, body["expected"]):
+                return 409, {"error": "REMINDER_VERSION_CHANGED"}
             api.reminders.delete(rem)
             return 200, {"deleted": True, "id": reminder_id}
 
@@ -456,7 +475,7 @@ def make_handler(state: CloudKitRemindersState):
             try:
                 if path.startswith("/reminders/"):
                     rem_id = urllib.parse.unquote(path[len("/reminders/") :])
-                    code, data = state.delete_reminder(rem_id)
+                    code, data = state.delete_reminder(rem_id, self._read_json())
                     self._send_json(code, data)
                 else:
                     self._send_json(404, {"error": "NOT_FOUND"})

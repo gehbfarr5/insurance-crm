@@ -45,7 +45,7 @@ describe('MUSE Reminders Routing v1.0', () => {
       'G0538-DEMO',
     );
     expect(payload.listName).toBe(MUSE_REMINDER_LISTS.work);
-    expect(payload.title).toBe('确认续保方案（林致远）');
+    expect(payload.title).toBe('林致远 确认续保方案');
     expect(payload.priority).toBe('High');
     expect(payload.notes).toContain('FollowupID: fu-demo-1');
   });

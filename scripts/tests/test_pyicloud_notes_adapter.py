@@ -122,6 +122,28 @@ class CloudNotesTests(unittest.TestCase):
 
 
 class BridgeRoutingTests(unittest.TestCase):
+    def test_remote_reminder_edited_after_preview_is_preserved(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fixture_reminders", Path(__file__).resolve().parents[1] / "pyicloud-reminders-service.py")
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        state = bridge.CloudKitRemindersState(bridge.BridgeConfig(dict(
+            PYICLOUD_REMINDERS_WRITE_ENABLED="true", PYICLOUD_WRITE_ALLOWED_LISTS="工作待办 Work")))
+        reminder = SimpleNamespace(id="synthetic", list_id="list", title="现有标题", desc="手机刚补充的文字",
+            completed=False, all_day=True, due_date=datetime(2026, 12, 2))
+        api = Mock()
+        api.reminders.get.return_value = reminder
+        api.reminders.lists.return_value = [SimpleNamespace(id="list", title="工作待办 Work")]
+        state._get_api_locked = Mock(return_value=api)
+        stale = {"expected": {"desc": "原备注"}}
+        self.assertEqual(state.update_reminder(reminder.id, {**stale, "desc": "覆盖"})[0], 409)
+        self.assertEqual(state.delete_reminder(reminder.id, stale)[0], 409)
+        api.reminders.update.assert_not_called()
+        api.reminders.delete.assert_not_called()
+        fresh = {"expected": {"desc": reminder.desc, "due_date": "2026-12-02"}, "completed": True}
+        self.assertEqual(state.update_reminder(reminder.id, fresh)[0], 200)
+        self.assertTrue(reminder.completed)
+
     def test_notes_credential_is_independent_and_degraded_notes_keeps_reminders_reachable(self):
         import importlib.util
         from io import BytesIO

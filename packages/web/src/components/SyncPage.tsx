@@ -2,7 +2,6 @@ import type { KjgxWritebackJob } from '@insurance-crm/shared';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { type IcloudPreviewItem, type SyncStatusResponse, api } from '../api.js';
-import { fmtMoney } from '../lib/format.js';
 import { btn, btnPrimary, chipCls, inputCls } from '../lib/ui.js';
 
 const APPROVAL_LABEL: Record<string, string> = {
@@ -246,7 +245,8 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
   const write = async (ids: string[], label: string) => {
     setWriting(label);
     try {
-      const res = await api.applyIcloudSync({ customer_ids: ids, create_missing: true, limit: ids.length });
+      const res = await api.applyIcloudSync({ customer_ids: ids, create_missing: true, limit: ids.length,
+        approved_previews:Object.fromEntries((items ?? []).filter(i=>ids.includes(i.customer_id)).map(i=>[i.customer_id,i.approval_hash])) });
       onToast(`已写入通讯录：新建 ${res.created_customers?.length ?? 0}，更新 ${res.pushed_customers.length}，冲突 ${res.created_conflicts.length}`);
       await load();
     } catch (err) {
@@ -330,9 +330,7 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
               <div className="tnum space-y-0.5 text-[12.5px] text-[color:var(--muted-foreground)]">
                 <div>手机：{it.sanitized_payload.phones.join(' / ') || '—'}</div>
                 <div>地址：{it.sanitized_payload.address ?? '—'}</div>
-                <div>
-                  保费：{fmtMoney(it.sanitized_payload.totalPremium ?? null)}（{it.sanitized_payload.policyTotal ?? 0} 张）
-                </div>
+
               </div>
               {it.planned_followup_note && (
                 <details>

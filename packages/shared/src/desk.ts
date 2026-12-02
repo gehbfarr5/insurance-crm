@@ -32,6 +32,7 @@ export const EMPTY_CALL_STATS: CallStats = {
 export type DeskCustomer = Customer & CallStats & { age: number | null; id_no: string | null };
 
 export interface DeskResponse {
+  selection_key?: string;
   items: DeskCustomer[];
   total: number;
   limit: number;

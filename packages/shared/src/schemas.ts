@@ -154,6 +154,7 @@ export const UpdateCustomerInputSchema = z.object({
   next_followup_at: z.string().nullable().optional(),
   manual_summary: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
+  crm_only: z.boolean().optional(),
   enqueue_kjgx_writeback: z.boolean().optional(),
 });
 export type UpdateCustomerInput = z.infer<typeof UpdateCustomerInputSchema>;
@@ -313,6 +314,7 @@ export const CreateCampaignInputSchema = CampaignEditableFields.extend({
 export type CreateCampaignInput = z.infer<typeof CreateCampaignInputSchema>;
 
 export const UpdateCampaignInputSchema = CampaignEditableFields.partial().extend({
+  sync_destination: z.enum(['crm_only', 'icloud_calendar']).optional(),
   expected_updated_at: CampaignTransferDate,
 }).strict();
 export type UpdateCampaignInput = z.infer<typeof UpdateCampaignInputSchema>;

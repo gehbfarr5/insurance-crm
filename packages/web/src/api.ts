@@ -127,6 +127,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export interface IcloudPreviewItem {
+  approval_hash: string;
   customer_id: string;
   customer_name: string;
   contact_link_status: string;
@@ -309,6 +310,7 @@ export const api = {
       address?: string | null;
       birthday?: string | null;
       rapport_tag?: Customer['rapport_tag'];
+      crm_only?: boolean;
       enqueue_kjgx_writeback?: boolean;
     },
   ) => req<Customer>(`api/v1/customers/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -440,6 +442,7 @@ export const api = {
     return req<IcloudPreviewItem[]>(`api/v1/sync/icloud/preview?${sp.toString()}`);
   },
   applyIcloudSync: (body: {
+    approved_previews?: Record<string,string>;
     customer_id?: string;
     customer_ids?: string[];
     create_missing?: boolean;

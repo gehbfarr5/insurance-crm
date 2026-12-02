@@ -13,6 +13,7 @@ interface Props {
     address: string;
     birthday: string | null;
     rapport_tag: Customer['rapport_tag'];
+    crm_only: boolean;
     enqueue_kjgx_writeback: boolean;
   }) => Promise<void>;
 }
@@ -29,6 +30,7 @@ export function EditCustomerDialog({ customer, open, onClose, onSave }: Props) {
   const [address, setAddress] = useState('');
   const [birthday, setBirthday] = useState('');
   const [rapport, setRapport] = useState<Customer['rapport_tag']>('unassessed');
+  const [crmOnly, setCrmOnly] = useState(false);
   const [enqueueKjgx, setEnqueueKjgx] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -39,6 +41,7 @@ export function EditCustomerDialog({ customer, open, onClose, onSave }: Props) {
       setAddress(customer.address ?? '');
       setBirthday(customer.birthday ?? '');
       setRapport(customer.rapport_tag);
+      setCrmOnly(false);
       setEnqueueKjgx(true);
       setErr(null);
     }
@@ -55,7 +58,8 @@ export function EditCustomerDialog({ customer, open, onClose, onSave }: Props) {
         address: address.trim(),
         birthday: birthday || null,
         rapport_tag: rapport,
-        enqueue_kjgx_writeback: enqueueKjgx,
+        crm_only: crmOnly,
+        enqueue_kjgx_writeback: !crmOnly && enqueueKjgx,
       });
       close();
     } catch (error) {
@@ -133,9 +137,14 @@ export function EditCustomerDialog({ customer, open, onClose, onSave }: Props) {
             </label>
           </div>
           <label className="flex cursor-pointer items-center gap-2 pt-1 text-[12.5px]">
+            <input type="checkbox" checked={crmOnly} onChange={e => setCrmOnly(e.target.checked)} className="size-3.5 accent-[var(--primary)]"/>
+            本次仅保存到 CRM
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 pt-1 text-[12.5px]">
             <input
               type="checkbox"
-              checked={enqueueKjgx}
+              disabled={crmOnly}
+              checked={!crmOnly && enqueueKjgx}
               onChange={(e) => setEnqueueKjgx(e.target.checked)}
               className="size-3.5 accent-[var(--primary)]"
             />

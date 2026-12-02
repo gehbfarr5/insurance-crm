@@ -17,7 +17,7 @@ export const plannerTools=[
     inputSchema:{type:'object',required:['from','to'],properties:{from:{type:'string',format:'date-time'},to:{type:'string',format:'date-time'}}}},
   {name:'crm_intake_confirm',description:'Execute only the selected items of the human-reviewed, actor-owned draft revision and read the original objects back.',
     inputSchema:{type:'object',required:['draft_id','revision','confirmed','item_ids'],additionalProperties:false,
-      properties:{draft_id:{type:'string',format:'uuid'},revision:{type:'integer'},confirmed:{const:true},item_ids:{type:'array',items:{type:'string',format:'uuid'}}}}},
+      properties:{draft_id:{type:'string',format:'uuid'},revision:{type:'integer'},confirmed:{const:true},delivery_mode:{enum:['direct','background']},item_ids:{type:'array',items:{type:'string',format:'uuid'}}}}},
 ];
 export function canUsePlannerTool(actor:ActorContext,name:string) {
   return name==='crm_intake_confirm' ? actor.actorType==='human' : canAccessCrmWorkflow(actor,name);
@@ -26,7 +26,7 @@ export function runPlannerTool(planner:PlannerIntake,name:string,args:unknown,ac
   if(!canUsePlannerTool(actor,name)) throw new Error('当前身份未获准处理此项');
   if(name==='crm_today_read') {const p=timeRange.parse(args);return planner.today(p.from,p.to);}
   if(name==='crm_intake_confirm') {
-    const p=intakeConfirmInput.parse(args);return planner.confirm(p.draft_id,p.revision,p.item_ids,actor);
+    const p=intakeConfirmInput.parse(args);return planner.confirm(p.draft_id,p.revision,p.item_ids,actor,p.delivery_mode);
   }
   throw new Error('未知的工作台工具');
 }

@@ -45,6 +45,8 @@ export interface CardDavTransport {
     patch: CardDavContactPatch,
     mergedNote: string | null,
   ): Promise<{ href: string; etag: string | null }>;
+  addToCustomerGroup?(uid: string): Promise<void>;
+  isInCustomerGroup?(uid:string):Promise<boolean>;
   deleteCard(href: string, expectedEtag?: string | null): Promise<void>;
 }
 
@@ -412,7 +414,7 @@ export class DirectIcloudCardDavClient implements CardDavTransport {
     return this.cachedBookUrl;
   }
 
-  async listContacts(): Promise<CardDavContactRecord[]> {
+  async listContacts(includeGroups = false): Promise<CardDavContactRecord[]> {
     const bookUrl = await this.discoverAddressBook();
     const idxRes = await this.davRequest('PROPFIND', bookUrl, {
       depth: '1',
@@ -473,11 +475,42 @@ export class DirectIcloudCardDavClient implements CardDavTransport {
     const contacts: CardDavContactRecord[] = [];
     for (const ref of currentRefs) {
       const rec = this.etagCache.get(ref.fullUrl);
-      if (rec && !rec.parsed.isGroup) {
+      if (rec && (includeGroups || !rec.parsed.isGroup)) {
         contacts.push(rec);
       }
     }
     return contacts;
+  }
+
+  private async customerGroup() {
+    const groups = (await this.listContacts(true)).filter(c => c.parsed.isGroup && c.parsed.fn === '客户');
+    if (groups.length !== 1) throw new ConflictError('需要唯一的现有「客户」组');
+    const group = await this.getCard(groups[0]!.href);
+    if (!group?.etag || !group.parsed.isGroup || group.parsed.fn !== '客户') throw new ConflictError('客户分组发生变化');
+    return group;
+  }
+
+  private hasMember(group:CardDavContactRecord,uid:string) {
+    const member = 'x-addressbookserver-member:urn:uuid:' + uid.toLowerCase();
+    return unfoldVcardLines(group.rawVcard).some(line => line.toLowerCase() === member);
+  }
+
+  async isInCustomerGroup(uid:string) { return this.hasMember(await this.customerGroup(),uid); }
+
+  async addToCustomerGroup(uid: string): Promise<void> {
+    if (!/^[a-z0-9-]+$/i.test(uid)) throw new Error('联系人原编号无效');
+    const group = await this.customerGroup();
+    const member = 'X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:' + uid;
+    if (this.hasMember(group,uid)) return;
+    const lines = group.rawVcard.split(/\r?\n/);
+    const end = lines.findIndex(line => line.toUpperCase() === 'END:VCARD');
+    if (end < 0) throw new Error('原生分组格式无效');
+    lines.splice(end, 0, member);
+    const result = await this.davRequest('PUT', group.href, {contentType:'text/vcard; charset=utf-8',
+      body:lines.join('\r\n'),extraHeaders:{'If-Match':group.etag!}});
+    if (!result.ok) throw new Error('客户分组写入未核实 HTTP ' + result.status);
+    const verified = await this.getCard(group.href);
+    if (!verified || !this.hasMember(verified,uid)) throw new Error('原分组未读回新成员');
   }
 
   async getCard(href: string): Promise<CardDavContactRecord | null> {

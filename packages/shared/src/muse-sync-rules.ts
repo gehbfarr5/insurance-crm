@@ -1,3 +1,4 @@
+import {stripNameCategoryPrefix} from './v14-sync-rules.js';
 import type { Customer, Followup, Interaction, Policy } from './schemas.js';
 
 export const CRM_DOSSIER_BEGIN = '[#CRM-BEGIN]';
@@ -76,9 +77,10 @@ export function formatMuseReminderPayload(
 ): MuseReminderPayload {
   const category = routeReminderCategory(followup.title, undefined, true);
   const listName = MUSE_REMINDER_LISTS[category];
-  const cleanTitle = followup.title.includes(customerName)
-    ? followup.title.trim()
-    : `${followup.title.trim()}（${customerName}）`;
+  const name = stripNameCategoryPrefix(customerName).trim();
+  const original = followup.title.trim();
+  const action = original.replace('（' + name + '）', '').replace(name, '').trim();
+  const cleanTitle = [name, action].filter(Boolean).join(' ');
   const priority = followup.priority === 'high' ? 'High' : 'None';
   const noteParts = [
     `来源: CRM 双向同步 (${listName})`,

@@ -1,0 +1,129 @@
+import {randomUUID} from 'node:crypto';
+import {buildIcloudContactPayload,normalizePhone,type Customer,type ExternalLink,type AppleDeliveryStatus} from '@insurance-crm/shared';
+import {AppleDeliveryJournal,newDelivery,type DeliveryInternal,type DeliverySeed} from './apple-deliveries.js';
+import type {CardDavContactRecord,CardDavContactPatch,CardDavTransport} from './carddav-client.js';
+import {ConflictError,ValidationError,type ActorContext,type CrmStore} from './store.js';
+
+export const contactFields=['fullName','phones','birthday','address','company'] as const;
+function phones(values:string[]) {return [...new Set(values.map(p=>normalizePhone(p)||p))].sort();}
+export function cardFields(card:CardDavContactRecord):Record<string,unknown> {
+  const c=card.parsed;
+  return {fullName:c.fn,phones:phones(c.rawPhones),birthday:c.birthday,address:c.address,company:c.company};
+}
+function crmFields(c:Customer):Record<string,unknown> {
+  const p=buildIcloudContactPayload(c);
+  return {fullName:p.fullName,phones:phones(p.phones),birthday:p.birthday,address:p.address,company:p.company};
+}
+const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+
+export function contactChange(prior:Customer,current:Customer,link:Pick<ExternalLink,'id'|'external_id'|'secondary_key'>,actor:ActorContext) {
+  const old=crmFields(prior),next=crmFields(current);
+  const before:Record<string,unknown>={},after:Record<string,unknown>={};
+  for(const field of contactFields) if(!same(old[field],next[field])) {before[field]=old[field];after[field]=next[field];}
+  if(!Object.keys(after).length) return;
+  return newDelivery({id:randomUUID(),source:'background',operation:'update',destination:'contact_fields',
+    actorId:actor.actorId,actorType:actor.actorType,target:current.name,before,after,reconcileKind:'contact_fields'},'queued',
+    '已保存 CRM 资料，等待核对关联的 iCloud 原联系人',
+    {customerId:current.id,binding:link.id,href:link.external_id,uid:link.secondary_key,version:current.version});
+}
+
+export class ContactDeliveryWorker {
+  private timer?:ReturnType<typeof setInterval>;
+  private active?:Promise<void>;
+  constructor(private readonly journal:AppleDeliveryJournal,private readonly store:CrmStore,
+    private readonly cardDav:CardDavTransport|undefined,readonly enabled:boolean) {}
+  start(seconds:number) {
+    if(!this.enabled || !this.cardDav || !Number.isFinite(seconds) || seconds<=0) return;
+    this.timer=setInterval(()=>{void this.tick().catch(e=>console.error('[crm-contact-delivery]',e instanceof Error?e.name:'error'));},seconds*1000);
+    this.timer.unref();
+  }
+  async stop() {if(this.timer) clearInterval(this.timer);await this.active;}
+  async tick() {
+    if(this.active) return this.active;
+    this.active=this.processPending().finally(()=>{this.active=undefined;});
+    return this.active;
+  }
+  private async processPending() {
+    if(!this.enabled || !this.cardDav) return;
+    for(let n=0;n<20;n++) {
+      if(!await this.journal.backgroundAllowed('contact_fields')) break;
+      const picked=await this.journal.nextContact();
+      if(!picked) break;
+      await this.apply(picked.row,picked.recover);
+    }
+  }
+  async reconcile(id:string) {
+    const row=await this.journal.internal(id);
+    if(!row?.work || row.work.kind==='campaign') throw new ValidationError('没有可核对的后台联系人变更');
+    if(row.status==='needs_review' || row.status==='blocked') await this.apply(row,true);
+    return this.journal.get(id);
+  }
+  async retry(id:string) {
+    const row=await this.journal.internal(id);
+    if(!row?.work || row.work.kind==='campaign' || row.status!=='blocked') throw new ValidationError('仅已确定尚未写入的联系人变更可重新排队');
+    const seed=this.seed(row);
+    await this.journal.record(seed,'queued','顾问要求按原始资料差异和最新版本重新检查');
+    return this.journal.get(id);
+  }
+  private seed(row:DeliveryInternal):DeliverySeed {
+    return {id:row.id,groupId:row.group_id,source:'background',actorId:row.actor_id,actorType:row.actor_type,
+      destination:row.destination,operation:row.operation,target:row.target,before:row.before,after:row.after,reconcileKind:'contact_fields'};
+  }
+  private async apply(row:DeliveryInternal,readOnly:boolean) {
+    const w=row.work,seed=this.seed(row);
+    if(!w || w.kind==='campaign') throw new ValidationError('原联系人任务不存在');
+    let dispatched=false,status:AppleDeliveryStatus='blocked',message='';
+    try {
+      if(!this.cardDav) throw new Error('iCloud 通讯录未连接');
+      const {external_links}=await this.store.getCustomer360(w.customerId);
+      const bindings=external_links.filter(l=>l.system==='icloud_contact' && l.sync_status==='linked');
+      const link=bindings.length===1 ? bindings[0]:undefined;
+      if(!link || link.id!==w.binding || link.external_id!==w.href || (w.uid && link.secondary_key!==w.uid)) throw new Error('原联系人关联已变更，须核对');
+      let card=await this.cardDav.getCard(w.href);
+      if(!card || !card.etag || !card.parsed.uid || card.href!==w.href || card.parsed.isGroup || (w.uid && card.parsed.uid!==w.uid)) throw new Error('未能核对原联系人编号和版本');
+      const fields=Object.keys(row.after),observed=(c:CardDavContactRecord)=>Object.fromEntries(fields.map(k=>[k,cardFields(c)[k]]));
+      const current=observed(card);seed.observed=current;
+      if(!same(current,row.after) && !fields.every(k=>same(current[k],row.after[k]))) {
+        const patch:Record<string,unknown>={};
+        for(const k of fields) {
+          if(same(row.after[k],current[k])) continue;
+          if(!same(row.before[k],current[k])) throw new Error('iCloud 和 CRM 都已修改同一字段，需要核对双方内容');
+          patch[k]=row.after[k];
+        }
+        if(readOnly) throw new Error('已核对当前原件，目标字段尚未写入；可以重新排队');
+        if(!this.enabled || !await this.journal.backgroundAllowed('contact_fields')) {
+          await this.journal.record(seed,'queued','后台已暂停，保留本次变更');return;
+        }
+        // Replacing TEL/ADR/ORG replaces that structured property. A user may have
+        // extra addresses, labels or organisations on the phone: require review in that case.
+        if(('address' in patch && (card.rawVcard.match(/^(?:[^.:\r\n]+\.)?ADR[;:]/gim)??[]).length>1) ||
+           ('company' in patch && (card.rawVcard.match(/^(?:[^.:\r\n]+\.)?ORG[;:]/gim)??[]).length>1))
+          throw new Error('原联系人有多组地址或单位，需手工核对');
+        dispatched=true;
+        await this.cardDav.updateCardSurgical(card.href,card.etag,card.rawVcard,patch as CardDavContactPatch,null);
+        const read=await this.cardDav.getCard(w.href);
+        if(!read || !read.etag || read.href!==w.href || read.parsed.uid!==card.parsed.uid) throw new Error('写后未能按原编号读回');
+        card=read;
+      }
+      seed.observed=observed(card);
+      if(!fields.every(k=>same(row.after[k],seed.observed![k]))) throw new Error('原联系人的字段读回不一致');
+      // Update only fields whose remote content was independently verified.
+      const links=await this.store.listExternalLinks(w.customerId);
+      const latest=links.find(l=>l.id===link.id && l.external_id===w.href && l.sync_status==='linked');
+      if(!latest) throw new Error('读回后原联系人关联已变化');
+      await this.store.upsertExternalLink({...latest,remote_etag:card.etag,last_synced_at:new Date().toISOString(),
+        last_synced_payload:{...latest.last_synced_payload,...seed.observed}});
+      status='verified';message='已按原编号核对 iCloud 联系人及本次变更字段';
+    } catch(error) {
+      const errorText=error instanceof Error ? error.message:'';
+      const transient=error instanceof Error && (['AbortError','TimeoutError'].includes(error.name) ||
+        /(?:fetch failed|network|ECONNRESET|ETIMEDOUT|HTTP (?:429|50[0234]))/i.test(errorText));
+      if(!readOnly && !dispatched && transient &&
+        await this.journal.deferContact({...row,work:w},'读取原联系人暂时失败，已延后重试，尚未向 Apple 派发写入')) return;
+      status=dispatched && !(error instanceof ConflictError) ? 'needs_review' : 'blocked';
+      if(readOnly && row.status==='needs_review' && !seed.observed) status='needs_review';
+      message=error instanceof Error ? error.message : '原联系人未能核对';
+    }
+    await this.journal.record(seed,status,message);
+  }
+}

@@ -11,6 +11,7 @@ import {
   EMPTY_CALL_STATS,
   ageFromBirthday,
 } from '@insurance-crm/shared';
+import { createHash } from 'node:crypto';
 import type { CrmStore } from './store.js';
 
 export interface DeskQuery {
@@ -56,9 +57,7 @@ function matchesView(c: Customer, view: FollowupView, startOfToday: number, star
  * Outbound-call desk query: multi-dimension filtering (gender / age / premium / address /
  * call history / followup view) with call-count aggregation and plaintext ID for the authenticated advisor.
  */
-export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResponse> {
-  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.trunc(q.limit!) : 50, 1), 200);
-  const offset = Math.max(Number.isFinite(q.offset) ? Math.trunc(q.offset!) : 0, 0);
+async function matchingRows(store: CrmStore, q: DeskQuery) {
   const callFilter: CallFilter = (CALL_FILTERS as readonly string[]).includes(q.call_filter ?? '')
     ? (q.call_filter as CallFilter)
     : 'all';
@@ -163,9 +162,24 @@ export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResp
     const pa = a.customer.total_premium ?? -1;
     const pb = b.customer.total_premium ?? -1;
     if (pa !== pb) return pb - pa;
-    return a.customer.name.localeCompare(b.customer.name, 'zh-CN');
+    return a.customer.name.localeCompare(b.customer.name, 'zh-CN') || a.customer.id.localeCompare(b.customer.id);
   });
 
+  return { rows, view_counts };
+}
+
+function selectionKey(ids: string[]) {
+  return createHash('sha256').update(ids.join('\n')).digest('hex');
+}
+
+export async function deskSelection(store: CrmStore, query: DeskQuery) {
+  const { rows } = await matchingRows(store, query);
+  const ids = rows.map(row => row.customer.id);
+  return { ids, key: selectionKey(ids) };
+}
+
+type DeskRows = Awaited<ReturnType<typeof matchingRows>>['rows'];
+async function renderPage(store: CrmStore, rows: DeskRows, offset: number, limit: number) {
   const page = rows.slice(offset, offset + limit);
   const idMap = await store.getDecryptedIdMap(page.map((r) => r.customer.id));
   const items: DeskCustomer[] = page.map((r) => ({
@@ -175,5 +189,29 @@ export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResp
     id_no: idMap.get(r.customer.id) ?? null,
   }));
 
-  return { items, total: rows.length, limit, offset, view_counts };
+  return { items, total: rows.length, limit, offset };
+}
+
+export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResponse> {
+  const limit = Math.min(Math.max(Number.isFinite(q.limit) ? Math.trunc(q.limit!) : 50, 1), 200);
+  const offset = Math.max(Number.isFinite(q.offset) ? Math.trunc(q.offset!) : 0, 0);
+  const { rows, view_counts } = await matchingRows(store, q);
+  return { ...await renderPage(store, rows, offset, limit), view_counts,
+    selection_key: selectionKey(rows.map(row => row.customer.id)) };
+}
+
+/** A saved screening keeps the original members and their order; archived customers stay hidden. */
+export async function querySavedDesk(store: CrmStore, ids: string[], offset: number, limit: number): Promise<DeskResponse> {
+  const active = new Map<string, Customer>();
+  for (let i = 0; i < ids.length; i += 500) {
+    const page = await store.searchCustomers({ customer_ids: ids.slice(i, i + 500), limit: 500 });
+    for (const customer of page.customers) active.set(customer.id, customer);
+  }
+  const stats = await store.getPhoneCallStats();
+  const rows: DeskRows = [];
+  for (const id of ids) {
+    const customer = active.get(id);
+    if (customer) rows.push({ customer, stats: stats.get(id) ?? EMPTY_CALL_STATS, age: ageFromBirthday(customer.birthday, customer.age_override) });
+  }
+  return renderPage(store, rows, offset, limit);
 }

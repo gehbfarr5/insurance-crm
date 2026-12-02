@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { CampaignListItem, TodayResult, TodaySource } from '@insurance-crm/shared';
+import type { CampaignListItem, RecentWork, TodayResult, TodaySource } from '@insurance-crm/shared';
 import { ApiRequestError, ApiUnauthorizedError, api, getBearerToken, req } from '../api.js';
 import {
   openTodayCache,
@@ -34,6 +34,7 @@ const labels: Record<TodayPart, string> = {
   reminders: 'iCloud 提醒',
   tasks: 'CRM 待办',
   memos: 'CRM 备忘',
+  recentWork: '近期工作',
   appleNotes: 'iCloud 备忘录',
   campaigns: '活动记录',
 };
@@ -178,7 +179,7 @@ export function useTodayData({
         errors: { ...old.errors, [labels[name]]: formatError(problem) },
       }));
     };
-    const getList = async <K extends 'tasks' | 'memos' | 'appleNotes' | 'campaigns'>(
+    const getList = async <K extends 'tasks' | 'memos' | 'appleNotes' | 'campaigns' | 'recentWork'>(
       part: K,
       fetcher: () => Promise<TodayData[K]>,
     ) => {
@@ -231,6 +232,7 @@ export function useTodayData({
       getList('tasks', () => req('api/v1/followups')),
       getList('memos', () => req('api/v1/memos')),
       getList('appleNotes', async () => (await req<{items: TodayData['appleNotes']}>('api/v1/apple-notes')).items),
+      getList('recentWork', async () => [await req<RecentWork>('api/v1/recent-work')]),
       getList('campaigns', async () =>
         (await api.getCampaigns()).map(({ id, event_binding }: CampaignListItem) => ({ id, event_binding })),
       ),
@@ -275,6 +277,7 @@ export function useTodayData({
     source,
     liveSource: current.liveSource,
     serverTasks: current.entries.tasks?.items ?? [],
+    recentWork: current.entries.recentWork?.items[0],
     memos: current.entries.memos?.items ?? [],
     appleNotes: current.entries.appleNotes?.items ?? [],
     campaigns: current.entries.campaigns?.items ?? [],
@@ -286,6 +289,7 @@ export function useTodayData({
       reminders: freshness('reminders'),
       tasks: freshness('tasks'),
       memos: freshness('memos'),
+      recentWork: freshness('recentWork'),
       appleNotes: freshness('appleNotes'),
       campaigns: freshness('campaigns'),
     },

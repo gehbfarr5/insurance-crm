@@ -1,0 +1,19 @@
+.crm-log-modal { width: min(640px, calc(100% - 24px)); }
+.crm-log-tools { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .75rem; }
+.crm-log-list { list-style: none; padding: 0; margin: 0; }
+.crm-log-list > li { border-top: 1px solid var(--card-border); }
+.crm-log-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; width: 100%; padding: .7rem .1rem; text-align: start; }
+.crm-log-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.crm-log-row small { display: block; color: var(--muted-foreground); margin-top: .2rem; }
+.crm-log-state { white-space: nowrap; color: var(--muted-foreground); }
+.crm-log-needs_review,.crm-log-blocked { color: var(--error-fg,var(--foreground)); font-weight: 600; }
+.crm-log-detail { padding: .75rem; background: var(--hover); border-radius: 8px; margin-bottom: .75rem; }
+.crm-log-detail h4 { font-weight: 600; margin: .65rem 0 .25rem; }
+.crm-log-fields > div { display: grid; grid-template-columns: minmax(4.5rem,auto) 1fr; gap: .6rem; }
+.crm-log-fields dt,.crm-log-detail time { color: var(--muted-foreground); font-size: .84rem; }
+.crm-log-fields dd,.crm-log-detail li span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.crm-log-detail ol { list-style: none; padding: 0; }
+.crm-log-detail li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: baseline; }
+
+.crm-log-rule-list { display: flex; gap: .5rem 1rem; flex-wrap: wrap; padding-block: .7rem; }
+.crm-log-rule-list label { display: inline-flex; align-items: center; gap: .4rem; }
