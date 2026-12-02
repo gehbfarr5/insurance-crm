@@ -2,18 +2,21 @@ import {createHash} from 'node:crypto';
 import {
   type Customer,
   type Followup,
+  type ExternalLink,
   type ResolveConflictInput,
+  type UpdateCustomerInput,
   buildIcloudContactPayload,
   computeThreeWayDiff,
   formatV14ContactNote,
   stripNameCategoryPrefix,
   formatMuseReminderPayload,
   normalizePhone,
-
+  isValidIsoDate,
 } from '@insurance-crm/shared';
 import type { CardDavContactPatch, CardDavContactRecord, CardDavTransport } from './carddav-client.js';
 import type { AppleDeliveryJournal } from './apple-deliveries.js';
 import { claimAppleWrite, deliverySeed, seedFromLog } from './legacy-apple-delivery.js';
+import { cardFields, contactFields, contactFieldValue, contactPhoneSet } from './contact-delivery.js';
 import { type ActorContext, ConflictError, type CrmStore } from './store.js';
 
 export class IcloudWriteLockedError extends Error {
@@ -110,7 +113,7 @@ export interface IcloudPreviewItem {
   pending_reminders: Array<ReturnType<typeof formatMuseReminderPayload>>;
 }
 
-const CONTACT_SYNC_FIELDS = ['fullName', 'phones', 'birthday', 'address', 'company'];
+const CONTACT_SYNC_FIELDS = [...contactFields];
 
 // Fill missing base lines without rewriting personal notes or existing historical entries.
 function contactNote(existing: string, base: string): string {
@@ -123,8 +126,44 @@ function contactNote(existing: string, base: string): string {
 }
 
 function cardValues(card:CardDavContactRecord): Record<string,unknown> {
-  return {fullName:card.parsed.fn, phones:card.parsed.phones, birthday:card.parsed.birthday,
-    address:card.parsed.address, company:card.parsed.company, note:card.parsed.note ?? ''};
+  return { ...cardFields(card), note: card.parsed.note ?? '' };
+}
+
+function sameContactField(field: string, a: unknown, b: unknown) {
+  return JSON.stringify(contactFieldValue(field, a)) === JSON.stringify(contactFieldValue(field, b));
+}
+
+function readableBirthday(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && isValidIsoDate(value));
+}
+
+function pullContactFields(customer: Customer, fields: Record<string, unknown>, nativePhones: string[]): UpdateCustomerInput {
+  const patch: UpdateCustomerInput = { expected_version: customer.version, crm_only: true };
+  if ('fullName' in fields) {
+    if (typeof fields.fullName !== 'string' || !fields.fullName.trim()) throw new ConflictError('原联系人姓名为空，请核对后再同步');
+    const name = customer.name.trim();
+    const prefix = name.slice(0, name.length - stripNameCategoryPrefix(name).length);
+    patch.name = prefix + fields.fullName.trim();
+  }
+  if ('phones' in fields) {
+    const phones = [...new Set(nativePhones.map(phone => normalizePhone(phone) || phone))];
+    const currentPrimary = normalizePhone(customer.primary_phone);
+    patch.primary_phone = phones.includes(currentPrimary) ? currentPrimary : phones[0] ?? null;
+    patch.phones = phones.map(value => {
+      const previous = customer.phones.find(phone => (normalizePhone(phone.value) || phone.value) === value);
+      return { value, label: previous?.label ?? 'mobile', is_primary: value === patch.primary_phone };
+    });
+  }
+  if ('birthday' in fields) {
+    if (!readableBirthday(fields.birthday)) {
+      throw new ConflictError('原联系人生日缺少年月日，请核对后再同步');
+    }
+    patch.birthday = fields.birthday;
+    patch.birthday_source = 'icloud';
+  }
+  if ('address' in fields) patch.address = fields.address as string | null;
+  if ('company' in fields) patch.company_or_occupation = fields.company as string | null;
+  return patch;
 }
 
 export class IcloudSyncService {
@@ -147,13 +186,14 @@ export class IcloudSyncService {
     const card=await dav.getCard(native_href);
     const values=card && cardValues(card);
     const exact=card?.parsed.uid===native_uid && values && [...CONTACT_SYNC_FIELDS,'note'].every(
-      field=>JSON.stringify(entry.after[field])===JSON.stringify(values[field]));
+      field=>sameContactField(field,entry.after[field],values[field]));
     const groupOk=entry.operation!=='create' || (exact && await dav.isInCustomerGroup?.(native_uid));
     const seed=seedFromLog(entry);
     if (exact && groupOk && card?.etag) {
       const link=(await this.store.listExternalLinks(customer_id)).find(l=>l.system==='icloud_contact');
       if(link && link.external_id!==native_href) throw new ConflictError('客户当前已关联另一原卡');
-      await this.store.upsertExternalLink({customer_id,system:'icloud_contact',external_id:native_href,
+      if (link) await this.store.observeIcloudContact({link, etag:card.etag, uid:native_uid, values});
+      else await this.store.upsertExternalLink({customer_id,system:'icloud_contact',external_id:native_href,
         secondary_key:native_uid,remote_etag:card.etag,last_synced_hash:null,last_synced_payload:values,
         sync_status:'linked',last_synced_at:new Date().toISOString()});
       await journal.record({...seed,observed:{...values,etag:card.etag}},'verified','已重新读取同一联系人，逐字段核对一致');
@@ -190,12 +230,14 @@ export class IcloudSyncService {
     if (data.contact_id !== id) throw new ConflictError('MCP 未返回同一原联系人');
     const fullName = (data.name as {full?:string}|undefined)?.full;
     if (!fullName || !Array.isArray(data.phones)) throw new ConflictError('MCP 原卡缺少核对姓名与电话所需字段');
-    const fields:Record<string,unknown> = {fullName, phones:data.phones.map((phone:unknown)=>{
+    const phoneValues = data.phones.map((phone:unknown)=>{
       const value=typeof phone==='string'?phone:(phone as {value?:string}|null)?.value;
-      if (!value) throw new ConflictError('MCP 原卡电话格式无法核对');
-      return normalizePhone(value) || value;
-    }),note:data.note ?? '',birthday:data.birthday ?? null,address:data.address ?? null,company:data.company ?? null};
-    return {fields,etag:typeof data.etag==='string'?data.etag:null};
+      if (typeof value !== 'string' || !value) throw new ConflictError('MCP 原卡电话格式无法核对');
+      return value;
+    });
+    const fields:Record<string,unknown> = {fullName:stripNameCategoryPrefix(fullName), phones:contactPhoneSet(phoneValues),
+      note:data.note ?? '',birthday:data.birthday ?? null,address:data.address ?? null,company:data.company ?? null};
+    return {fields,phoneValues,etag:typeof data.etag==='string'?data.etag:null};
   }
 
   private async loadCardDavLookup(): Promise<{
@@ -207,6 +249,7 @@ export class IcloudSyncService {
     const byHref = new Map<string, CardDavContactRecord>();
     const byPhone = new Map<string, CardDavContactRecord | null>();
     for (const rec of cards) {
+      if (rec.parsed.isGroup) continue;
       byHref.set(rec.href, rec);
       for (const p of rec.parsed.phones) {
         if (p) byPhone.set(p, byPhone.has(p) && byPhone.get(p)?.href !== rec.href ? null : rec);
@@ -246,7 +289,10 @@ export class IcloudSyncService {
       typeof filterOrCustomerId === 'string'
         ? { customerId: filterOrCustomerId, limit: legacyLimit }
         : filterOrCustomerId ?? { limit: legacyLimit };
+    return (await this.prepareSync(filter)).map(({item})=>item);
+  }
 
+  private async prepareSync(filter: IcloudPreviewFilter) {
     const safeLimit = Math.min(Math.max(Number.isFinite(filter.limit) ? Math.trunc(filter.limit!) : 20, 1), 50);
     const safeOffset = Math.max(Number.isFinite(filter.offset) ? Math.trunc(filter.offset!) : 0, 0);
     const targets: Customer[] = [];
@@ -286,7 +332,7 @@ export class IcloudSyncService {
       ? 'enabled'
       : 'locked_preview_only';
 
-    const items: IcloudPreviewItem[] = [];
+    const items: Array<{item: IcloudPreviewItem; customer: Customer; link?: ExternalLink}> = [];
     for (const c of targets) {
       const decryptedIdNo = decryptedIdMap.get(c.id) ?? null;
       const {phones,birthday,address,company} = buildIcloudContactPayload(c);
@@ -296,11 +342,17 @@ export class IcloudSyncService {
       const base = (link?.last_synced_payload ?? {}) as Record<string, unknown>;
 
       const remote: Record<string, unknown> = { ...base };
-      const cardMatch = this.matchCardRecord(sanitized.phones, link?.external_id, cardLookup);
+      let cardMatch = this.matchCardRecord(sanitized.phones, link?.external_id, cardLookup);
+      if (!cardMatch && link && this.opts.cardDav) cardMatch = await this.opts.cardDav.getCard(link.external_id);
+      if (cardMatch && (cardMatch.parsed.isGroup || !cardMatch.parsed.uid ||
+        (link?.secondary_key && link.secondary_key !== cardMatch.parsed.uid))) {
+        throw new ConflictError('原联系人编号已变化，请核对关联');
+      }
       if (!link && cardMatch && stripNameCategoryPrefix(cardMatch.parsed.fn ?? '').trim() !== sanitized.fullName.trim())
         throw new ConflictError('电话匹配的原卡姓名不同，请先核对身份');
       let matchedHref = cardMatch?.href ?? null;
       let matchedEtag = cardMatch?.etag ?? null;
+      let nativePhones = cardMatch?.parsed.rawPhones ?? [];
       if (cardMatch) {
         Object.assign(remote,cardValues(cardMatch));
       } else if (!this.opts.cardDav && this.transport.isLive && link?.external_id && filter.sessionId) {
@@ -308,30 +360,31 @@ export class IcloudSyncService {
         Object.assign(remote, native.fields);
         matchedHref = link.external_id;
         matchedEtag = native.etag;
+        nativePhones = native.phoneValues;
       }
 
-      for (const cf of openConflicts) {
+      for (const cf of matchedHref ? [] : openConflicts) {
         if (cf.entity_id === c.id && cf.source_system === 'icloud_contact') {
           const mappedField = cf.field_name === 'primary_phone' ? 'phones' : cf.field_name;
-          remote[mappedField] = cf.remote_value;
+          remote[mappedField] = contactFieldValue(mappedField, cf.remote_value);
         }
       }
 
-      const normalizedCrmPhones = sanitized.phones.map((p) => normalizePhone(p) || p);
       const crmComparable: Record<string, unknown> = {
         fullName: sanitized.fullName,
-        phones: normalizedCrmPhones,
+        phones: contactPhoneSet(sanitized.phones),
         birthday: sanitized.birthday,
         address: sanitized.address,
         company: sanitized.company,
       };
-      const baseNormalized: Record<string, unknown> = {
-        ...base,
-        phones: Array.isArray(base.phones)
-          ? (base.phones as string[]).map((p) => normalizePhone(p) || p)
-          : base.phones,
-      };
+      const baseNormalized = Object.fromEntries(Object.entries(base).map(([field,value]) => [field,contactFieldValue(field,value)]));
       const diff = computeThreeWayDiff(baseNormalized, crmComparable, remote, CONTACT_SYNC_FIELDS);
+      // A vCard can store a birthday with no year, which the CRM date column cannot represent.
+      if ('birthday' in diff.toPullToCrm && !readableBirthday(diff.toPullToCrm.birthday)) {
+        diff.conflicts.push({field:'birthday',baseValue:baseNormalized.birthday ?? null,
+          crmValue:crmComparable.birthday,remoteValue:diff.toPullToCrm.birthday});
+        delete diff.toPullToCrm.birthday;
+      }
 
       const custFollowups = allFollowups.filter((f: Followup) => f.customer_id === c.id && f.external_sync_allowed !== false);
       const pendingReminders = custFollowups.map((f) =>
@@ -344,12 +397,15 @@ export class IcloudSyncService {
           : typeof base.note === 'string'
             ? base.note
             : null;
-      const plannedNote = contactNote(existingNote ?? '', formatV14ContactNote({name:c.name,
-        gender:c.gender, birthday:c.birthday, phone:c.primary_phone, idNo:decryptedIdNo, homeAddress:c.address}));
-      items.push({
+      const pull = matchedHref && Object.keys(diff.toPullToCrm).length ? pullContactFields(c, diff.toPullToCrm, nativePhones) : undefined;
+      const plannedNote = contactNote(existingNote ?? '', formatV14ContactNote({name:pull?.name ?? c.name, gender:c.gender,
+        birthday:pull?.birthday !== undefined ? pull.birthday : c.birthday,
+        phone:pull?.primary_phone !== undefined ? pull.primary_phone : c.primary_phone, idNo:decryptedIdNo,
+        homeAddress:pull?.address !== undefined ? pull.address : c.address}));
+      items.push({customer:c,link,item:{
         customer_id: c.id,
         customer_name: c.name,
-        approval_hash:createHash('sha256').update(JSON.stringify([c.id,c.version,matchedHref,matchedEtag,plannedNote,sanitized,diff])).digest('hex'),
+        approval_hash:createHash('sha256').update(JSON.stringify([c.id,c.version,link?.id,matchedHref,matchedEtag,plannedNote,sanitized,diff])).digest('hex'),
         matched_href:matchedHref, matched_etag:matchedEtag,
         contact_link_status: link?.sync_status ?? (cardMatch ? 'matched_by_phone' : 'unlinked'),
         write_gate_status: gateStatus,
@@ -358,7 +414,7 @@ export class IcloudSyncService {
         sanitized_payload: sanitized,
         diff,
         pending_reminders: pendingReminders,
-      });
+      }});
     }
     return items;
   }
@@ -396,7 +452,7 @@ export class IcloudSyncService {
 
     const requestedLimit = params.limit ?? (params.customerIds?.length ? params.customerIds.length : 10);
     const clampLimit = Math.min(Math.max(Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 10, 1), 50);
-    const previews = await this.previewSync({
+    const previews = await this.prepareSync({
       sessionId: params.sessionId,
       customerId: params.customerId,
       customerIds: params.customerIds,
@@ -408,11 +464,9 @@ export class IcloudSyncService {
       offset: params.offset,
     });
     if (params.approvedPreviews && (previews.length !== Object.keys(params.approvedPreviews).length ||
-        previews.some(p => params.approvedPreviews![p.customer_id] !== p.approval_hash))) {
+        previews.some(({item}) => params.approvedPreviews![item.customer_id] !== item.approval_hash))) {
       throw new ConflictError('客户资料或原联系人已变化，请重新预览后确认');
     }
-    const cardLookup = await this.loadCardDavLookup();
-
     const createdCustomers: string[] = [];
     const pushedCustomers: string[] = [];
     const pulledCustomers: string[] = [];
@@ -420,7 +474,7 @@ export class IcloudSyncService {
     const unlinkedCustomers: string[] = [];
     const skippedUnmatched: string[] = [];
 
-    for (const item of previews) {
+    for (const {item, customer, link: previewLink} of previews) {
       if (item.diff.conflicts.length > 0) {
         const conflictSeed = deliverySeed(actor,'icloud_contact','update',item.customer_name,
           [item.customer_id, item.matched_etag, item.diff.conflicts],item.diff.toPushToRemote);
@@ -428,7 +482,7 @@ export class IcloudSyncService {
         const existingOpen = await this.store.listConflicts('open');
         for (const cf of item.diff.conflicts) {
           const alreadyOpen = existingOpen.some(
-            (e) => e.entity_id === item.customer_id && e.field_name === cf.field,
+            (e) => e.entity_id === item.customer_id && e.source_system === 'icloud_contact' && e.field_name === cf.field,
           );
           if (!alreadyOpen) {
             const created = await this.store.createConflict({
@@ -440,7 +494,7 @@ export class IcloudSyncService {
               base_value: cf.baseValue,
               crm_value: cf.crmValue,
               remote_value: cf.remoteValue,
-              remote_etag: null,
+              remote_etag: item.matched_etag,
               status: 'open',
             });
             createdConflicts.push(created.id);
@@ -449,61 +503,65 @@ export class IcloudSyncService {
         continue;
       }
 
-      if (Object.keys(item.diff.toPullToCrm).length > 0) {
-        const detail = await this.store.getCustomer360(item.customer_id);
-        await this.store.updateCustomer(
-          item.customer_id,
-          {
-            expected_version: detail.customer.version,
-            address:
-              'address' in item.diff.toPullToCrm
-                ? (item.diff.toPullToCrm.address as string | null)
-                : undefined,
-            birthday:
-              'birthday' in item.diff.toPullToCrm
-                ? (item.diff.toPullToCrm.birthday as string | null)
-                : undefined,
-            company_or_occupation:
-              'company' in item.diff.toPullToCrm
-                ? (item.diff.toPullToCrm.company as string | null)
-                : undefined,
-          },
-          { actorType: 'sync_daemon', actorId: 'icloud_sync', crmOnly: true },
-        );
+      let link = previewLink;
+      const cardHref = item.matched_href ?? link?.external_id;
+      const cardRec = this.opts.cardDav && cardHref ? await this.opts.cardDav.getCard(cardHref) : null;
+      const original = !this.opts.cardDav && this.transport.isLive && params.sessionId && link
+        ? await this.readMcpCard(link.external_id, params.sessionId) : undefined;
+      const etag = cardRec?.etag ?? original?.etag;
+      const uid = cardRec?.parsed.uid ?? (original ? link?.secondary_key ?? link?.external_id : undefined);
+      if ((item.matched_href || cardRec || original) && (!etag || etag !== item.matched_etag || !uid ||
+          (cardRec && (cardRec.href !== item.matched_href || cardRec.parsed.isGroup ||
+            (link?.secondary_key && link.secondary_key !== uid))))) {
+        const message = '原卡在预览后发生变化，请重新预览';
+        const seed = deliverySeed(actor,'icloud_contact','update',item.customer_name,
+          [item.customer_id,item.matched_href,item.matched_etag,'changed'],item.diff.toPushToRemote);
+        await this.deliveries?.recordPreflight(seed,message);
+        throw new ConflictError(message);
+      }
+
+      if (this.opts.cardDav && !cardRec && link) {
+        await this.store.upsertExternalLink({...link, sync_status:'unlinked'});
+        unlinkedCustomers.push(item.customer_id);
+        const missing = deliverySeed(actor,'icloud_contact','update',item.customer_name,[item.customer_id,link.external_id,'missing']);
+        await this.deliveries?.recordPreflight(missing,'原卡已移除，请核对关联');
+        continue;
+      }
+
+      const native = cardRec ? cardValues(cardRec) : original?.fields;
+      const needsPush = Object.keys(item.diff.toPushToRemote).length > 0 || !link ||
+        (!!item.planned_followup_note && native?.note !== item.planned_followup_note);
+      const pulling = native && Object.keys(item.diff.toPullToCrm).length > 0;
+      let customerVersion = customer.version;
+      if (pulling) {
+        const patch = pullContactFields(customer, item.diff.toPullToCrm,
+          cardRec?.parsed.rawPhones ?? original!.phoneValues);
+        const observation = link && etag && uid
+          ? {link, etag, uid, values: needsPush ? item.diff.toPullToCrm : native}
+          : undefined;
+        const updated = await this.store.updateCustomer(customer.id, patch,
+          { actorType: 'sync_daemon', actorId: 'icloud_sync', crmOnly: true }, observation);
+        customerVersion = updated.version;
         pulledCustomers.push(item.customer_id);
-      }
-
-      const links = await this.store.listExternalLinks(item.customer_id);
-      const link = links.find((l) => l.system === 'icloud_contact');
-      let cardRec: CardDavContactRecord | null = null;
-      if (this.opts.cardDav) {
-        cardRec = this.matchCardRecord(item.sanitized_payload.phones, link?.external_id, cardLookup);
-        if (!cardRec && link?.external_id) {
-          cardRec = await this.opts.cardDav.getCard(link.external_id);
+        if (observation) {
+          link = { ...observation.link, secondary_key: observation.uid, remote_etag: observation.etag, sync_status: 'linked',
+            last_synced_payload: { ...observation.link.last_synced_payload, ...observation.values } };
         }
       }
-
-      const baseNote = typeof link?.last_synced_payload?.note === 'string' ? link.last_synced_payload.note : null;
-      const remoteNote = cardRec ? (cardRec.parsed.note ?? '') : null;
-      const needsNoteUpdate = Boolean(
-        item.planned_followup_note &&
-          ((cardRec ? remoteNote : baseNote) !== item.planned_followup_note),
-      );
-      const needsPush = Object.keys(item.diff.toPushToRemote).length > 0 || !link || needsNoteUpdate;
-
-        if (this.opts.cardDav && !cardRec && link) {
-          await this.store.upsertExternalLink({...link, sync_status:'unlinked'});
-          unlinkedCustomers.push(item.customer_id);
-          const missing = deliverySeed(actor,'icloud_contact','update',item.customer_name,[item.customer_id,link.external_id,'missing']);
-          await this.deliveries?.recordPreflight(missing,'原卡已移除，请核对关联');
-          continue;
+      if (!needsPush) {
+        if (!pulling && link && native && etag && uid && (link.remote_etag !== etag || link.sync_status !== 'linked' ||
+          Object.keys(native).some(field => !sameContactField(field, native[field], link.last_synced_payload?.[field])))) {
+          await this.store.observeIcloudContact({link, etag, uid, values:native});
         }
-      if (!needsPush) continue;
+        continue;
+      }
 
-      const normalizedPhones = item.sanitized_payload.phones.map((p) => normalizePhone(p) || p);
+      if ((await this.store.getCustomer360(customer.id)).customer.version !== customerVersion) {
+        throw new ConflictError('客户资料已经变化，请重新预览');
+      }
       const syncedPayloadSnapshot: Record<string, unknown> = {
         fullName: item.sanitized_payload.fullName,
-        phones: normalizedPhones,
+        phones: contactPhoneSet(item.sanitized_payload.phones),
         birthday: item.sanitized_payload.birthday,
         address: item.sanitized_payload.address,
         company: item.sanitized_payload.company,
@@ -522,10 +580,6 @@ export class IcloudSyncService {
         seed.reconcileKind='legacy_contact';
         seed.after={...expected,customer_id:item.customer_id,native_uid:cardRec?.parsed.uid ?? item.customer_id,
           native_href:cardRec?.href ?? new URL(item.customer_id+'.vcf',await this.opts.cardDav.discoverAddressBook()).href};
-        if (cardRec && (!cardRec.etag || cardRec.etag !== item.matched_etag || cardRec.href !== item.matched_href)) {
-          await this.deliveries?.recordPreflight(seed,'原卡在预览后发生变化');
-          throw new ConflictError('原卡在预览后发生变化');
-        }
         if (!cardRec && !this.opts.cardDav.addToCustomerGroup) throw new Error('此通讯录通道无法核对「客户」分组');
         await claimAppleWrite(this.deliveries,seed);
         let appleAccepted = false;
@@ -539,11 +593,12 @@ export class IcloudSyncService {
             throw new Error('未能按原联系人编号及版本核对写入');
           const observed = cardValues(read);
           for (const field of [...CONTACT_SYNC_FIELDS,'note']) {
-            if (JSON.stringify(observed[field]) !== JSON.stringify(expected[field]))
+            if (!sameContactField(field, observed[field], expected[field]))
               throw new Error('原联系人读回不符，请核对 ' + field);
           }
           if (!cardRec) await this.opts.cardDav.addToCustomerGroup!(read.parsed.uid);
-          await this.store.upsertExternalLink({customer_id:item.customer_id, system:'icloud_contact',
+          if (link) await this.store.observeIcloudContact({link, etag:read.etag, uid:read.parsed.uid, values:observed});
+          else await this.store.upsertExternalLink({customer_id:item.customer_id, system:'icloud_contact',
             external_id:read.href,secondary_key:read.parsed.uid,remote_etag:read.etag,last_synced_hash:null,
             last_synced_payload:observed,sync_status:'linked',last_synced_at:new Date().toISOString()});
           await this.deliveries?.record({...seed,observed:{...observed,etag:read.etag, ...(cardRec ? {} : {group:'客户'})}},
@@ -564,13 +619,10 @@ export class IcloudSyncService {
         continue;
       }
 
-      if (!this.transport.isLive || !params.sessionId || !link) {
+      if (!original || !params.sessionId || !link || !uid) {
         skippedUnmatched.push(item.customer_id);
         continue;
       }
-      const original = await this.readMcpCard(link.external_id, params.sessionId);
-      if (!original.etag || original.etag !== item.matched_etag || item.matched_href !== link.external_id)
-        throw new ConflictError('MCP 原卡版本不一致，请重新预览');
       const patch = {...item.diff.toPushToRemote, note:item.planned_followup_note};
       const expected:Record<string,unknown> = {...original.fields, ...patch};
       const seed = deliverySeed(actor,'icloud_contact','update',item.customer_name,
@@ -580,10 +632,9 @@ export class IcloudSyncService {
         await this.transport.callTool('contacts_update', {session_id:params.sessionId,contact_id:link.external_id,
           expected_etag:original.etag,patch});
         const result = await this.readMcpCard(link.external_id, params.sessionId);
-        if (!result.etag || Object.keys(expected).some(k=>JSON.stringify(expected[k])!==JSON.stringify(result.fields[k])))
+        if (!result.etag || Object.keys(expected).some(k=>!sameContactField(k,expected[k],result.fields[k])))
           throw new Error('MCP 原联系人写后读回不一致');
-        await this.store.upsertExternalLink({...link,last_synced_payload:result.fields,remote_etag:result.etag,
-          sync_status:'linked',last_synced_at:new Date().toISOString()});
+        await this.store.observeIcloudContact({link, etag:result.etag, uid, values:result.fields});
         await this.deliveries?.record({...seed,observed:result.fields},'verified','已从 MCP 重读原联系人');
       } catch (err) {
         await this.deliveries?.record(seed,'needs_review','MCP 写入结果待核对原联系人');

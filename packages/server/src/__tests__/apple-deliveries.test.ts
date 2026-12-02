@@ -96,6 +96,34 @@ for(const pg of (database?[false,true]:[false])) {
         expect(h.writes()).toBe(0);
       } finally {await h.close();}
     });
+    it('uses the verified Apple baseline through queued and CRM-only edits', async () => {
+      const h = await setup(pg);
+      try {
+        const first = await h.store.updateCustomer(h.c.id, { expected_version:h.c.version, address:'排队地址' }, human);
+        const local = await h.store.updateCustomer(h.c.id, { expected_version:first.version, address:'仅 CRM 的旧地址',
+          company_or_occupation:'仅 CRM 的单位', crm_only:true }, human);
+        await h.store.updateCustomer(h.c.id, { expected_version:local.version, address:'最终工作地址' }, human);
+        await h.worker.tick();
+        expect(h.writes()).toBe(2);
+        expect(h.raw()).toMatchObject({address:'最终工作地址', company:null, note:'保留原注'});
+        expect((await h.journal.list()).items.filter(row=>row.target===h.c.name).map(row=>row.status)).toEqual(['verified','verified']);
+        expect((await h.store.listExternalLinks(h.c.id))[0]?.last_synced_payload).toEqual({address:'最终工作地址'});
+      } finally { await h.close(); }
+    });
+
+    it('keeps a later manual Apple reconciliation from becoming approval for an older queued change', async () => {
+      const h = await setup(pg);
+      try {
+        await h.store.updateCustomer(h.c.id, { expected_version:h.c.version, address:'CRM 排队地址' }, human);
+        h.editAddress('手机独立地址');
+        const [link] = await h.store.listExternalLinks(h.c.id);
+        await h.store.observeIcloudContact({link:link!, uid:link!.secondary_key!, etag:'v2', values:{address:'手机独立地址'}});
+        await h.worker.tick();
+        expect(h.writes()).toBe(0);
+        expect(h.raw().address).toBe('手机独立地址');
+        expect((await h.journal.list()).items.find(row=>row.target===h.c.name)?.status).toBe('blocked');
+      } finally { await h.close(); }
+    });
     it('lets only one caller retry a definite pre-dispatch block and preserves uncertain outcomes',async()=>{
       const h=await setup(pg);
       try {

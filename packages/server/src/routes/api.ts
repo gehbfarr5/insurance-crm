@@ -291,18 +291,20 @@ export function registerApiRoutes(
     v1.patch('/followups/:id', async (req, reply) => {
       try {
         const { id } = req.params as { id: string };
-        const body = req.body as Record<string, unknown>;
-        const existing = (await store.listFollowups()).find((f) => f.id === id);
-        if (!existing) throw new NotFoundError(`Followup ${id} not found`);
-        const input = UpsertFollowupInputSchema.parse({
-          ...body,
+        const body = UpsertFollowupInputSchema.omit({id:true, customer_id:true}).extend({
+          title: z.string().min(1).nullish(),
+          destination: z.literal('crm_only').optional(),
+        }).parse(req.body);
+        const existing = await store.getFollowup(id);
+        const { destination, ...patch } = body;
+        const input = {
+          ...patch,
           id,
           customer_id: existing.customer_id,
-          title: body.title ?? existing.title,
-        });
+          title: patch.title ?? undefined,
+        };
         const actor = actorOf(req);
-        if (body.destination !== undefined && body.destination !== 'crm_only') throw new ValidationError('未知待办目的地');
-        const updated = await store.upsertFollowup(input, body.destination === 'crm_only' ? { ...actor, crmOnly: true } : actor);
+        const updated = await store.upsertFollowup(input, destination === 'crm_only' ? { ...actor, crmOnly: true } : actor);
         return await autoPushFollowup(updated, actor, input.status !== undefined && input.expected_version !== undefined);
       } catch (err) {
         return handleRouteError(err, reply);

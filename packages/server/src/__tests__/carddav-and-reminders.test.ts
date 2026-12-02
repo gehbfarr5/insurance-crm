@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
+import { createDbClient } from '../db/client.js';
 import {
   buildNewVcard,
   type CardDavContactPatch,
@@ -60,6 +61,82 @@ class InMemoryMockCardDavTransport implements CardDavTransport {
     this.cards.delete(href);
   }
 }
+
+const recoveryDatabase = process.env.CRM_RECOVERY_TEST_DATABASE;
+describe.each(recoveryDatabase ? ['memory','postgres'] as const : ['memory'] as const)('linked contact pull (%s)', storage => {
+  it('applies native fields and advances the contact baseline without another Apple write', async () => {
+    const cardDav = new InMemoryMockCardDavTransport();
+    const updateCard = vi.spyOn(cardDav, 'updateCardSurgical');
+    const options = { storage, databaseUrl:recoveryDatabase, cardDav, icloudContactsWriteEnabled:true,
+      authMode:'bearer' as const, agentKeys:{human_test:'synthetic-contact-pull'}, deliveryIntervalSeconds:0 };
+    const h = await buildApp(options);
+    const pool = storage === 'postgres' ? createDbClient(recoveryDatabase!).pool : undefined;
+    const headers = { authorization:'Bearer synthetic-contact-pull' };
+    try {
+      const created = await h.app.inject({method:'POST', url:'/api/v1/customers', headers, payload:{
+        name:'合成原联系人', primary_phone:'13900000251', address:'原地址', birthday:'1990-01-01',
+        phones:[{value:'13900000251', label:'工作', is_primary:true},{value:'13900000252', label:'家庭'}],
+      }});
+      expect(created.statusCode).toBe(201);
+      const id = created.json().id as string;
+      const apply = (approval?:string) => h.app.inject({method:'POST',url:'/api/v1/sync/icloud/apply',headers,
+        payload:{customer_id:id,create_missing:true,approved_previews:approval?{[id]:approval}:undefined}});
+      const preview = async () => (await h.app.inject({url:'/api/v1/sync/icloud/preview?customer_id='+id,headers})).json()[0];
+      expect((await apply()).json().created_customers).toEqual([id]);
+      const [card] = [...cardDav.cards.values()];
+      const change = { fullName:'真机侧合成新姓名', phones:['13900000259','13900000251'],
+        birthday:'1990-02-03', address:'真机侧合成地址', company:'真机侧合成单位' };
+      const rawVcard = patchVcardSurgical(card!.rawVcard,change,null);
+      const native = { ...card!, rawVcard, etag:'"fixture-phone-edit"', parsed:parseVcard(rawVcard) };
+      cardDav.cards.set(native.href,native);
+      const plan = await preview();
+      expect(plan.diff.toPullToCrm).toEqual({...change,phones:['13900000251','13900000259']});
+      const staleRead = vi.spyOn(cardDav,'getCard').mockResolvedValueOnce({...native,etag:'"changed-after-preview"'});
+      try {
+        expect((await apply(plan.approval_hash)).statusCode).toBe(409);
+        expect((await h.store.getCustomer360(id)).customer.address).toBe('原地址');
+      } finally { staleRead.mockRestore(); }
+
+      if (pool) {
+        const original = await h.store.getCustomer360(id);
+        await pool.query(`ALTER TABLE audit_logs ADD CONSTRAINT fail_contact_pull_audit
+          CHECK (entity_id <> '${id}'::uuid OR action NOT LIKE '更新客户%') NOT VALID`);
+        try {
+          expect((await apply(plan.approval_hash)).statusCode).toBe(500);
+          const afterFailure = await h.store.getCustomer360(id);
+          expect(afterFailure.customer).toEqual(original.customer);
+          expect(afterFailure.external_links).toEqual(original.external_links);
+        } finally {
+          await pool.query('ALTER TABLE audit_logs DROP CONSTRAINT fail_contact_pull_audit');
+        }
+      }
+
+      const applied = await apply(plan.approval_hash);
+      expect(applied.statusCode).toBe(200);
+      expect(applied.json().pulled_customers).toEqual([id]);
+      const after = await h.store.getCustomer360(id);
+      expect(after.customer).toMatchObject({name:change.fullName,primary_phone:'13900000251',birthday:change.birthday,
+        birthday_source:'icloud',address:change.address,company_or_occupation:change.company,
+        phones:[{value:'13900000259',is_primary:false},{value:'13900000251',is_primary:true,label:'工作'}]});
+      expect(after.external_links[0]).toMatchObject({remote_etag:native.etag,last_synced_payload:{...change,phones:['13900000251','13900000259']}});
+      expect(updateCard).not.toHaveBeenCalled();
+      expect((await preview()).diff.inSync).toBe(true);
+
+      await h.store.updateCustomer(id,{expected_version:after.customer.version,address:'CRM 下一次地址'},
+        {actorType:'human',actorId:'human_test'});
+      expect((await preview()).diff).toMatchObject({toPushToRemote:{address:'CRM 下一次地址'},toPullToCrm:{},conflicts:[]});
+      expect((await apply()).json().pushed_customers).toEqual([id]);
+      expect(updateCard).toHaveBeenCalledTimes(1);
+
+      const verified = cardDav.cards.get(native.href)!;
+      const partial = patchVcardSurgical(verified.rawVcard,{birthday:'--05-18'},null);
+      cardDav.cards.set(native.href,{...verified,etag:'"partial-birthday"',rawVcard:partial,parsed:parseVcard(partial)});
+      expect((await preview()).diff).toMatchObject({toPullToCrm:{},conflicts:[{field:'birthday',remoteValue:'--05-18'}]});
+      expect((await apply()).json().created_conflicts).toHaveLength(1);
+      expect((await h.store.getCustomer360(id)).customer.birthday).toBe(change.birthday);
+    } finally { await h.close(); await pool?.end(); }
+  });
+});
 
 describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
   it('parses and surgically patches vCard preserving PHOTO, X-ABLabel, and personal NOTE', () => {

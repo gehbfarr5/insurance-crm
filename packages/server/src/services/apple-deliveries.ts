@@ -20,7 +20,17 @@ export interface DeliverySeed {
   after?: Record<string, unknown>;
   observed?: Record<string, unknown>;
 }
-export interface ContactWork { kind?:'contact'; retryCount?:number; retryAt?:string; customerId: string; binding: string; href: string; uid: string | null; version: number }
+export interface ContactWork {
+  kind?: 'contact';
+  retryCount?: number;
+  retryAt?: string;
+  customerId: string;
+  binding: string;
+  href: string;
+  uid: string | null;
+  version: number;
+  remoteBefore?: Record<string, unknown>;
+}
 export interface CampaignEventValues {title:string;body:string;start:string;end:string;status:string}
 export interface CampaignPlan {targetId:string;uid:string;etag:string;before:CampaignEventValues;after:CampaignEventValues}
 export interface CampaignWork {kind:'campaign';campaignId:string;binding:string;version:number;eventBinding:EventBinding;plan?:CampaignPlan}
@@ -144,6 +154,24 @@ export class AppleDeliveryJournal {
     }
     const rows=[...this.memory.values()].filter(e=>e.status==='verified' && e.reconcile_kind==='legacy_reminder' && e.after.crm_followup_id===crmId);
     const row=rows.sort((a,b)=>b.updated_at.localeCompare(a.updated_at))[0];return row && expose(row);
+  }
+
+  async priorVerifiedContactValues(work: ContactWork, fields: string[]): Promise<Record<string, unknown>> {
+    if (this.pool) {
+      const result = await this.pool.query<{key: string; value: unknown}>(`
+        SELECT DISTINCT ON (field.key) field.key, field.value
+        FROM crm_apple_deliveries j CROSS JOIN LATERAL jsonb_each(j.observed) field
+        WHERE j.reconcile_kind = 'contact_fields' AND j.status = 'verified'
+          AND j.work->>'binding' = $1 AND (j.work->>'version')::bigint < $2
+          AND field.key = ANY($3::text[])
+        ORDER BY field.key, (j.work->>'version')::bigint DESC
+      `, [work.binding, work.version, fields]);
+      return Object.fromEntries(result.rows.map(row => [row.key, row.value]));
+    }
+    const prior = [...this.memory.values()].filter(row => row.reconcile_kind === 'contact_fields' &&
+      row.status === 'verified' && row.work?.binding === work.binding && row.work.version < work.version);
+    prior.sort((a, b) => a.work!.version - b.work!.version);
+    return Object.assign({}, ...prior.map(row => row.observed));
   }
 
   async internal(id:string):Promise<DeliveryInternal|undefined> {

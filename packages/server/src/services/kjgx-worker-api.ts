@@ -1,11 +1,16 @@
-import { KjgxReceiptSchema, type EnqueueKjgxJobInput, type KjgxWritebackJob } from '@insurance-crm/shared';
+import { KjgxReceiptSchema, type EnqueueKjgxJobInput, type KjgxReceipt, type KjgxWritebackJob } from '@insurance-crm/shared';
 import {
   KjgxDirectApiClient,
   KjgxSessionExpiredError,
   type KhzxProbeResult,
   type KjgxSession,
 } from './kjgx-api-client.js';
-import type { ActorContext, CrmStore } from './store.js';
+import { ConflictError, NotFoundError, type ActorContext, type CrmStore } from './store.js';
+
+function blockedDispatch(route: string, error: string, appResult: Record<string, unknown>) {
+  return { route_result: route, edit_page_seen: false, customer_name_seen: false, readback_matched: false,
+    app_result: appResult, error };
+}
 
 export interface KjgxWorkerHeartbeat {
   device_id: string;
@@ -430,69 +435,41 @@ export class KjgxWritebackService {
   ): Promise<{ ok: boolean; dry_run: boolean; job: KjgxWritebackJob; receipt?: unknown }> {
     const job = await this.store.getKjgxJob(jobId);
     if (!job) {
-      throw new Error(`KJGX job ${jobId} not found`);
+      throw new NotFoundError(`KJGX job ${jobId} not found`);
     }
     if (job.approval_status !== 'approved' && job.approval_status !== 'auto_approved') {
-      throw new Error(`Job ${jobId} is not approved (approval_status=${job.approval_status})`);
+      throw new ConflictError(`Job ${jobId} is not approved (approval_status=${job.approval_status})`);
     }
     if (!opts.dryRun && (job.execution_status !== 'queued' || job.attempts >= job.max_attempts)) {
-      throw new Error(`Job ${jobId} is not executable (status=${job.execution_status}, attempts=${job.attempts}/${job.max_attempts})`);
+      throw new ConflictError(`Job ${jobId} is not executable (status=${job.execution_status}, attempts=${job.attempts}/${job.max_attempts})`);
     }
 
     const deviceId =
       this.sessionSource === 'server_login'
         ? 'server-direct'
         : (this.lastHeartbeat?.device_id ?? 'server-direct');
+    const block = async (stage: string, blocked: ReturnType<typeof blockedDispatch>) => {
+      if (opts.dryRun) return { ok: false, dry_run: true, job, receipt: blocked };
+      const updated = await this.store.claimKjgxJob({ jobId, deviceId, stage, blocked }, actor);
+      if (!updated) throw new ConflictError('任务已被领取或已变更');
+      return { ok: false, dry_run: false, job: updated };
+    };
     if (this.isGateArmed() && this.lastHeartbeat && !this.lastHeartbeat.bundle_hash_matched) {
-      const blocked = await this.store.updateKjgxJob(
-        job.id,
-        {
-          execution_status: 'blocked_ota',
-          assigned_device: deviceId,
-          stage: 'l0_ota_mismatch',
-          receipt: {
-            assigned_device: deviceId,
-            attempts: job.attempts,
-            route_result: 'L0_OTA_ABORT',
-            edit_page_seen: false,
-            customer_name_seen: false,
-            readback_matched: false,
-            app_result: { expected_prefix: this.expectedBundleHash.slice(0, 12) },
-            error: 'OTA_HASH_MISMATCH: Bundle hash changed, halting fail-closed',
-          },
-        },
-        actor,
-      );
-      return { ok: false, dry_run: Boolean(opts.dryRun), job: blocked };
+      return block('l0_ota_mismatch', blockedDispatch('L0_OTA_ABORT',
+        'OTA_HASH_MISMATCH: Bundle hash changed, halting fail-closed', { expected_prefix: this.expectedBundleHash.slice(0, 12) }));
     }
 
     if (this.isH5GateArmed()) {
       const h5 = await this.checkH5Gate();
       if (!h5.matched) {
-        const blocked = await this.store.updateKjgxJob(
-          job.id,
-          {
-            execution_status: 'blocked_ota',
-            assigned_device: deviceId,
-            stage: 'l0_h5_mismatch',
-            receipt: {
-              assigned_device: deviceId,
-              attempts: job.attempts,
-              route_result: 'L0_H5_ABORT',
-              edit_page_seen: false,
-              customer_name_seen: false,
-              readback_matched: false,
-              app_result: { expected_prefix: this.expectedH5Hash.slice(0, 12), actual_prefix: h5.prefix },
-              error: 'H5_HASH_MISMATCH: khzx frontend assets changed, halting fail-closed',
-            },
-          },
-          actor,
-        );
-        return { ok: false, dry_run: Boolean(opts.dryRun), job: blocked };
+        return block('l0_h5_mismatch', blockedDispatch('L0_H5_ABORT',
+          'H5_HASH_MISMATCH: khzx frontend assets changed, halting fail-closed',
+          { expected_prefix: this.expectedH5Hash.slice(0, 12), actual_prefix: h5.prefix }));
       }
     }
 
-    if (!this.liveSession?.accesstoken || !this.liveSession?.empNoAES) {
+    const session = this.liveSession;
+    if (!session?.accesstoken || !session.empNoAES) {
       throw new Error('SESSION_MISSING: KJGX session is not available; please sign in via CRM UI');
     }
 
@@ -505,34 +482,27 @@ export class KjgxWritebackService {
         job,
         customer: detail.customer,
         decryptedIdNo,
-        session: this.liveSession,
+        session,
         deviceId,
         dryRun: true,
       });
       return { ok: true, dry_run: true, job, receipt: dryReceipt };
     }
 
-    const claimed = await this.store.updateKjgxJob(
-      job.id,
-      {
-        execution_status: 'claimed',
-        assigned_device: deviceId,
-        attempts: job.attempts + 1,
-        stage: 'direct_khzx_api_running',
-      },
-      actor,
+    const claimed = await this.store.claimKjgxJob(
+      { jobId, deviceId, stage: 'direct_khzx_api_running' }, actor,
     );
+    if (!claimed) throw new ConflictError('任务已被领取或已变更');
 
+    let receipt: KjgxReceipt;
     try {
-      const receipt = await this.apiClient.executeWritebackJob({
+      receipt = await this.apiClient.executeWritebackJob({
         job: claimed,
         customer: detail.customer,
         decryptedIdNo,
-        session: this.liveSession,
+        session,
         deviceId,
       });
-      const completed = await this.completeJob(job.id, receipt, deviceId);
-      return { ok: receipt.readback_matched === true, dry_run: false, job: completed, receipt };
     } catch (err) {
       if (err instanceof KjgxSessionExpiredError) {
         this.liveSession = null;
@@ -541,22 +511,11 @@ export class KjgxWritebackService {
         await this.store.clearKjgxSession().catch(() => {});
       }
       const errMsg = err instanceof Error ? err.message : String(err);
-      const failed = await this.completeJob(
-        job.id,
-        {
-          assigned_device: deviceId,
-          attempts: claimed.attempts,
-          route_result: err instanceof KjgxSessionExpiredError ? 'SESSION_EXPIRED' : 'DIRECT_KHZX_EXCEPTION',
-          edit_page_seen: false,
-          customer_name_seen: false,
-          readback_matched: false,
-          app_result: { error: errMsg },
-          error: errMsg,
-        },
-        deviceId,
-      );
-      return { ok: false, dry_run: false, job: failed };
+      receipt = { assigned_device: deviceId, attempts: claimed.attempts,
+        ...blockedDispatch(err instanceof KjgxSessionExpiredError ? 'SESSION_EXPIRED' : 'DIRECT_KHZX_EXCEPTION', errMsg, { error: errMsg }) };
     }
+    const completed = await this.completeJob(job.id, receipt, deviceId);
+    return { ok: receipt.readback_matched, dry_run: false, job: completed, receipt };
   }
 
   /**
@@ -575,55 +534,15 @@ export class KjgxWritebackService {
       last_seen_at: new Date().toISOString(),
     };
 
-    const jobs = await this.store.listKjgxJobs({ execution_status: 'queued' });
-    const eligible = jobs
-      .filter((j) => (j.approval_status === 'approved' || j.approval_status === 'auto_approved') && j.attempts < j.max_attempts)
-      .sort((a, b) => a.created_at.localeCompare(b.created_at));
-
-    if (eligible.length === 0) {
-      return { ok: true as const, job: null };
-    }
-
-    const nextJob = eligible[0]!;
-    if (gateActive && params.bundleHash !== configuredHash) {
-      const blocked = await this.store.updateKjgxJob(
-        nextJob.id,
-        {
-          execution_status: 'blocked_ota',
-          assigned_device: params.deviceId,
-          stage: 'l0_ota_mismatch',
-          receipt: {
-            assigned_device: params.deviceId,
-            attempts: nextJob.attempts,
-            route_result: 'L0_OTA_ABORT',
-            edit_page_seen: false,
-            customer_name_seen: false,
-            readback_matched: false,
-            app_result: { expected_hash: configuredHash, actual_hash: params.bundleHash, app_version: params.appVersion },
-            error: 'OTA_HASH_MISMATCH: Bundle hash changed, halting fail-closed',
-          },
-        },
-        { actorType: 'kjgx_worker', actorId: params.deviceId },
-      );
-      return {
-        ok: false as const,
-        code: 'OTA_HASH_MISMATCH',
-        job: blocked,
-      };
-    }
-
-    const claimed = await this.store.updateKjgxJob(
-      nextJob.id,
-      {
-        execution_status: 'claimed',
-        assigned_device: params.deviceId,
-        attempts: nextJob.attempts + 1,
-        stage: 'claimed_by_worker',
-      },
-      { actorType: 'kjgx_worker', actorId: params.deviceId },
-    );
-
-    return { ok: true as const, job: claimed };
+    const blocked = gateActive && params.bundleHash !== configuredHash
+      ? blockedDispatch('L0_OTA_ABORT', 'OTA_HASH_MISMATCH: Bundle hash changed, halting fail-closed',
+        { expected_hash: configuredHash, actual_hash: params.bundleHash, app_version: params.appVersion })
+      : undefined;
+    const job = await this.store.claimKjgxJob({
+      deviceId: params.deviceId, stage: blocked ? 'l0_ota_mismatch' : 'claimed_by_worker', blocked,
+    }, { actorType: 'kjgx_worker', actorId: params.deviceId });
+    if (job && blocked) return { ok: false as const, code: 'OTA_HASH_MISMATCH', job };
+    return { ok: true as const, job };
   }
 
   /**
@@ -631,23 +550,6 @@ export class KjgxWritebackService {
    * Any mismatch or false flag fails closed (`failed`) without blind retry.
    */
   async completeJob(jobId: string, rawReceipt: unknown, deviceId: string): Promise<KjgxWritebackJob> {
-    const receipt = KjgxReceiptSchema.parse(rawReceipt);
-    const succeeded = receipt.readback_matched === true;
-    const updated = await this.store.updateKjgxJob(
-      jobId,
-      {
-        execution_status: succeeded ? 'succeeded' : 'failed',
-        stage: succeeded ? 'completed' : 'readback_mismatch_halted',
-        receipt,
-      },
-      { actorType: 'kjgx_worker', actorId: deviceId },
-    );
-    if (succeeded && receipt.app_result && typeof receipt.app_result === 'object') {
-      const rawAddId = receipt.app_result.addcustomerId;
-      if (typeof rawAddId === 'number' || (typeof rawAddId === 'string' && rawAddId.trim())) {
-        await this.store.setCustomerKjgxDbId(updated.customer_id, String(rawAddId).trim());
-      }
-    }
-    return updated;
+    return this.store.finishKjgxJob(jobId, KjgxReceiptSchema.parse(rawReceipt), { actorType: 'kjgx_worker', actorId: deviceId });
   }
 }

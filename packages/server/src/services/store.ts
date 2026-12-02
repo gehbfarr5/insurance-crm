@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   type AuditLogEntry,
   type AttendanceHistoryItem,
@@ -25,6 +26,7 @@ import {
   type ImportStagingItem,
   type Interaction,
   type KjgxFieldDiffItem,
+  type KjgxReceipt,
   type KjgxWritebackJob,
   type Policy,
   type ResolveConflictInput,
@@ -36,7 +38,7 @@ import {
   CallOccurredAtSchema,
   normalizePhone,
 } from '@insurance-crm/shared';
-import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { IdVault } from '../crypto/id-vault.js';
 import type { DbClient } from '../db/client.js';
 import {
@@ -141,6 +143,80 @@ export interface PersistedKjgxSession {
   updated_at: string;
 }
 
+type FollowupWriteInput = Omit<UpsertFollowupInput, 'title'> & {
+  title?: string;
+  last_synced_payload?: Followup['last_synced_payload'];
+};
+
+type ContactObservation = {
+  link: ExternalLink;
+  etag: string;
+  uid: string;
+  values: Record<string, unknown>;
+};
+
+function observedContactValues({link, etag, uid, values}: ContactObservation) {
+  if (link.system !== 'icloud_contact' || (link.secondary_key && link.secondary_key !== uid)) {
+    throw new ConflictError('原联系人关联已变化，请重新预览');
+  }
+  return {
+    secondary_key: uid, remote_etag: etag, last_synced_hash: null,
+    last_synced_payload: { ...link.last_synced_payload, ...values },
+    sync_status: 'linked' as const, last_synced_at: nowIso(),
+  };
+}
+
+type KjgxDispatch = {
+  jobId?: string;
+  deviceId: string;
+  stage: string;
+  blocked?: Omit<KjgxReceipt, 'assigned_device' | 'attempts'>;
+};
+
+const dispatchApprovals = ['approved', 'auto_approved'] as const;
+const unfinishedKjgx = ['claimed', 'running', 'readback_verifying'] as const;
+
+function dispatchPatch(job: KjgxWritebackJob, request: KjgxDispatch): Partial<KjgxWritebackJob> {
+  const common = { assigned_device: request.deviceId, stage: request.stage };
+  if (request.blocked) {
+    return { ...common, execution_status: 'blocked_ota',
+      receipt: { ...request.blocked, assigned_device: request.deviceId, attempts: job.attempts } };
+  }
+  return { ...common, execution_status: 'claimed', attempts: job.attempts + 1 };
+}
+
+function completionPatch(job: KjgxWritebackJob, receipt: KjgxReceipt, actor: ActorContext): Partial<KjgxWritebackJob> | null {
+  if (job.assigned_device !== actor.actorId || receipt.assigned_device !== actor.actorId || job.attempts !== receipt.attempts) {
+    throw new ConflictError('回执与任务的领取设备或执行次数不符');
+  }
+  if (job.execution_status === 'succeeded' || job.execution_status === 'failed') {
+    if (isDeepStrictEqual(job.receipt, receipt)) return null;
+    throw new ConflictError('任务已有不同的完成回执');
+  }
+  if (!unfinishedKjgx.some((status) => job.execution_status === status)) throw new ConflictError('任务当前不能收取完成回执');
+  return {
+    execution_status: receipt.readback_matched ? 'succeeded' : 'failed',
+    stage: receipt.readback_matched ? 'completed' : 'readback_mismatch_halted',
+    receipt,
+  };
+}
+
+function checkedKjgxCustomerId(receipt: KjgxReceipt): string | undefined {
+  if (!receipt.readback_matched || typeof receipt.app_result !== 'object') return;
+  const id = receipt.app_result.addcustomerId;
+  if (typeof id === 'number' || typeof id === 'string') return String(id).trim() || undefined;
+}
+
+function kjgxAudit(job: KjgxWritebackJob, actor: ActorContext, previous?: KjgxWritebackJob): Omit<AuditLogEntry, 'id' | 'created_at'> {
+  return {
+    actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'kjgx_writeback_jobs', entity_id: job.id,
+    action: `更新回写任务状态: ${job.approval_status}/${job.execution_status}`,
+    before_state: previous ? { approval_status: previous.approval_status, execution_status: previous.execution_status } : null,
+    after_state: { approval_status: job.approval_status, execution_status: job.execution_status },
+    metadata: { assigned_device: job.assigned_device, attempts: job.attempts },
+  };
+}
+
 export interface CrmStore {
   searchCustomers(params: SearchCustomersParams): Promise<{ customers: Customer[]; total: number; truncated: boolean }>;
   getCustomer360(customerId: string): Promise<Customer360>;
@@ -148,7 +224,7 @@ export interface CrmStore {
     input: CreateCustomerInput,
     actor: ActorContext,
   ): Promise<{ created: true; customer: Customer } | { created: false; duplicates: Customer[] }>;
-  updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext): Promise<Customer>;
+  updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext, contact?: ContactObservation): Promise<Customer>;
   deleteCustomer(customerId: string, actor: ActorContext): Promise<{ deleted: true; id: string }>;
   previewCallIntake(input: CallIntakePreviewInput): Promise<CallIntakePreview>;
   logInteraction(
@@ -159,7 +235,8 @@ export interface CrmStore {
   deleteInteraction(interactionId: string, actor: ActorContext): Promise<{ deleted: true; customer_id: string }>;
 
   listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]>;
-  upsertFollowup(input: UpsertFollowupInput, actor: ActorContext): Promise<Followup>;
+  getFollowup(id: string): Promise<Followup>;
+  upsertFollowup(input: FollowupWriteInput, actor: ActorContext): Promise<Followup>;
 
   listMemos(params?: { id?: string; customer_id?: string; limit?: number }): Promise<Memo[]>;
   createMemo(input: CreateMemoInput, actor: ActorContext): Promise<Memo>;
@@ -186,6 +263,7 @@ export interface CrmStore {
   upsertExternalLink(
     link: Omit<ExternalLink, 'id' | 'created_at' | 'updated_at'>,
   ): Promise<ExternalLink>;
+  observeIcloudContact(observation: ContactObservation): Promise<ExternalLink>;
 
   listKjgxJobs(params?: { customer_id?: string; execution_status?: string; approval_status?: string }): Promise<KjgxWritebackJob[]>;
   getKjgxJob(jobId: string): Promise<KjgxWritebackJob | null>;
@@ -204,6 +282,8 @@ export interface CrmStore {
     actor: ActorContext,
   ): Promise<KjgxWritebackJob>;
   updateKjgxJob(jobId: string, patch: Partial<KjgxWritebackJob>, actor: ActorContext): Promise<KjgxWritebackJob>;
+  claimKjgxJob(dispatch: KjgxDispatch, actor: ActorContext): Promise<KjgxWritebackJob | null>;
+  finishKjgxJob(jobId: string, receipt: KjgxReceipt, actor: ActorContext): Promise<KjgxWritebackJob>;
 
   listConflicts(status?: string): Promise<SyncConflict[]>;
   createConflict(
@@ -942,7 +1022,7 @@ export class InMemoryDemoStore implements CrmStore {
     return { created: true as const, customer };
   }
 
-  async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext): Promise<Customer> {
+  async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext, contact?: ContactObservation): Promise<Customer> {
     const idx = this.customers.findIndex((c) => c.id === customerId && !c.deleted_at);
     if (idx === -1) throw new NotFoundError(`Customer ${customerId} not found`);
     const existing = this.customers[idx]!;
@@ -988,6 +1068,10 @@ export class InMemoryDemoStore implements CrmStore {
       version: existing.version + 1,
       updated_at: nowIso(),
     };
+    if (contact) {
+      if (contact.link.customer_id !== customerId) throw new ConflictError('原联系人客户编号不一致');
+      this.saveContactObservation(contact);
+    }
     if(this.contactOutbox && !input.crm_only && !actor.crmOnly && (actor.actorType==='human' || actor.actorType==='agent')) {
       const links=this.externalLinks.filter(l=>l.customer_id===customerId && l.system==='icloud_contact' && l.sync_status==='linked');
       if(links.length===1) {
@@ -1173,7 +1257,13 @@ export class InMemoryDemoStore implements CrmStore {
     });
   }
 
-  async upsertFollowup(input: UpsertFollowupInput, actor: ActorContext): Promise<Followup> {
+  async getFollowup(id: string): Promise<Followup> {
+    const followup = this.followups.find((item) => item.id === id);
+    if (!followup) throw new NotFoundError(`Followup ${id} not found`);
+    return followup;
+  }
+
+  async upsertFollowup(input: FollowupWriteInput, actor: ActorContext): Promise<Followup> {
     const customer = this.customers.find((c) => c.id === input.customer_id && !c.deleted_at);
     if (!customer) throw new NotFoundError(`Customer ${input.customer_id} not found`);
     const ts = nowIso();
@@ -1199,6 +1289,8 @@ export class InMemoryDemoStore implements CrmStore {
         icloud_reminder_id:
           input.icloud_reminder_id !== undefined ? input.icloud_reminder_id : existing.icloud_reminder_id,
         icloud_list_id: input.icloud_list_id !== undefined ? input.icloud_list_id : existing.icloud_list_id,
+        last_synced_payload:
+          input.last_synced_payload !== undefined ? input.last_synced_payload : existing.last_synced_payload,
         sync_state: input.sync_state ?? 'pending_push',
         version: existing.version + 1,
         updated_at: ts,
@@ -1207,7 +1299,8 @@ export class InMemoryDemoStore implements CrmStore {
       return updated;
     }
 
-    const created = this.newFollowup(input, actor, ts);
+    if (input.title === undefined) throw new ValidationError('新待办需要标题');
+    const created = this.newFollowup({ ...input, title: input.title }, actor, ts);
     this.followups.unshift(created);
     return created;
   }
@@ -1476,6 +1569,24 @@ export class InMemoryDemoStore implements CrmStore {
     return created;
   }
 
+  async observeIcloudContact(observation: ContactObservation): Promise<ExternalLink> {
+    return this.saveContactObservation(observation);
+  }
+
+  private saveContactObservation(observation: ContactObservation): ExternalLink {
+    const {link} = observation;
+    const index = this.externalLinks.findIndex(item => item.id === link.id);
+    const current = this.externalLinks[index];
+    if (!current || current.customer_id !== link.customer_id || current.external_id !== link.external_id ||
+        current.secondary_key !== link.secondary_key || current.sync_status !== link.sync_status ||
+        current.remote_etag !== link.remote_etag || !isDeepStrictEqual(current.last_synced_payload, link.last_synced_payload)) {
+      throw new ConflictError('原联系人关联或已核对内容已变化，请重新预览');
+    }
+    const updated = { ...current, ...observedContactValues(observation), updated_at: nowIso() };
+    this.externalLinks[index] = updated;
+    return updated;
+  }
+
   async listKjgxJobs(params?: { customer_id?: string; execution_status?: string; approval_status?: string }) {
     return this.kjgxJobs.filter((j) => {
       if (params?.customer_id && j.customer_id !== params.customer_id) return false;
@@ -1545,19 +1656,36 @@ export class InMemoryDemoStore implements CrmStore {
   async updateKjgxJob(jobId: string, patch: Partial<KjgxWritebackJob>, actor: ActorContext): Promise<KjgxWritebackJob> {
     const idx = this.kjgxJobs.findIndex((j) => j.id === jobId);
     if (idx === -1) throw new NotFoundError(`KJGX job ${jobId} not found`);
+    if (!['queued', 'blocked_ota'].includes(this.kjgxJobs[idx]!.execution_status)) throw new ConflictError('任务已开始执行或结束');
+    return this.writeKjgxJob(idx, patch, actor);
+  }
+
+  private async writeKjgxJob(idx: number, patch: Partial<KjgxWritebackJob>, actor: ActorContext): Promise<KjgxWritebackJob> {
     const existing = this.kjgxJobs[idx]!;
     const updated: KjgxWritebackJob = { ...existing, ...patch, updated_at: nowIso() };
     this.kjgxJobs[idx] = updated;
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'kjgx_writeback_jobs',
-      entity_id: jobId,
-      action: `更新回写任务状态: ${updated.approval_status}/${updated.execution_status}`,
-      before_state: { approval_status: existing.approval_status, execution_status: existing.execution_status },
-      after_state: { approval_status: updated.approval_status, execution_status: updated.execution_status },
-      metadata: {},
-    });
+    await this.appendAudit(kjgxAudit(updated, actor, existing));
+    return updated;
+  }
+
+  async claimKjgxJob(request: KjgxDispatch, actor: ActorContext): Promise<KjgxWritebackJob | null> {
+    const candidate = this.kjgxJobs.filter((job) =>
+      (!request.jobId || request.jobId === job.id) && job.execution_status === 'queued' &&
+      dispatchApprovals.some((approval) => approval === job.approval_status) && job.attempts < job.max_attempts,
+    ).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))[0];
+    if (!candidate) return null;
+    return this.writeKjgxJob(this.kjgxJobs.indexOf(candidate), dispatchPatch(candidate, request), actor);
+  }
+
+  async finishKjgxJob(jobId: string, receipt: KjgxReceipt, actor: ActorContext): Promise<KjgxWritebackJob> {
+    const idx = this.kjgxJobs.findIndex((job) => job.id === jobId);
+    if (idx === -1) throw new NotFoundError(`KJGX job ${jobId} not found`);
+    const job = this.kjgxJobs[idx]!;
+    const patch = completionPatch(job, receipt, actor);
+    if (!patch) return job;
+    const updated = this.writeKjgxJob(idx, patch, actor);
+    const customerId = checkedKjgxCustomerId(receipt);
+    if (customerId) await this.setCustomerKjgxDbId(job.customer_id, customerId);
     return updated;
   }
 
@@ -1854,6 +1982,7 @@ export class InMemoryDemoStore implements CrmStore {
     const idx = this.customers.findIndex((c) => c.id === customerId && !c.deleted_at);
     if (idx === -1) return;
     const prev = this.customers[idx]!;
+    if (prev.kjgx_db_customer_id === kjgxDbCustomerId) return;
     this.customers[idx] = {
       ...prev,
       kjgx_db_customer_id: kjgxDbCustomerId,
@@ -2272,7 +2401,7 @@ export class PostgresStore implements CrmStore {
     return { created: true as const, customer: mapped };
   }
 
-  async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext): Promise<Customer> {
+  async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext, contact?: ContactObservation): Promise<Customer> {
     return this.db.transaction(async (tx) => {
       const [existing] = await tx
         .select()
@@ -2316,6 +2445,10 @@ export class PostgresStore implements CrmStore {
       }
 
       const updated = mapCustomerRow(updatedRow);
+      if (contact) {
+        if (contact.link.customer_id !== customerId) throw new ConflictError('原联系人客户编号不一致');
+        await this.observeIcloudContact(contact, tx);
+      }
       if(this.enqueueContactChanges && !input.crm_only && !actor.crmOnly && (actor.actorType==='human' || actor.actorType==='agent')) {
         const links=await tx.select().from(externalLinks).where(and(eq(externalLinks.customer_id,customerId),
           eq(externalLinks.system,'icloud_contact'),eq(externalLinks.sync_status,'linked'))).limit(2).for('share');
@@ -2526,37 +2659,44 @@ export class PostgresStore implements CrmStore {
     return rows.map(mapFollowupRow);
   }
 
-  async upsertFollowup(input: UpsertFollowupInput, actor: ActorContext): Promise<Followup> {
+  async getFollowup(id: string): Promise<Followup> {
+    const [row] = await this.db.select().from(followups).where(eq(followups.id, id));
+    if (!row) throw new NotFoundError(`Followup ${id} not found`);
+    return mapFollowupRow(row);
+  }
+
+  async upsertFollowup(input: FollowupWriteInput, actor: ActorContext): Promise<Followup> {
     if (input.id) {
-      const [existing] = await this.db.select().from(followups).where(eq(followups.id, input.id));
-      if (!existing) throw new NotFoundError(`Followup ${input.id} not found`);
-      const nextStatus = input.status ?? existing.status;
       const conds = [eq(followups.id, input.id)];
       if (input.expected_version != null) conds.push(eq(followups.version, input.expected_version));
+      const completedAt = input.status === 'done'
+        ? sql`COALESCE(${followups.completed_at}, now())`
+        : input.status === undefined ? undefined : null;
       const [updated] = await this.db
         .update(followups)
         .set({
           ...(actor.crmOnly ? { external_sync_allowed: false } : {}),
-          title: input.title ?? existing.title,
-          action_type: input.action_type ?? existing.action_type,
-          due_at: input.due_at !== undefined ? (input.due_at ? new Date(input.due_at) : null) : existing.due_at,
-          priority: input.priority ?? existing.priority,
-          status: nextStatus,
-          completed_at: nextStatus === 'done' ? existing.completed_at ?? new Date() : null,
-          notes: input.notes !== undefined ? input.notes : existing.notes,
-          icloud_reminder_id:
-            input.icloud_reminder_id !== undefined ? input.icloud_reminder_id : existing.icloud_reminder_id,
-          icloud_list_id: input.icloud_list_id !== undefined ? input.icloud_list_id : existing.icloud_list_id,
+          title: input.title,
+          action_type: input.action_type,
+          due_at: input.due_at ? new Date(input.due_at) : input.due_at === undefined ? undefined : null,
+          priority: input.priority,
+          status: input.status,
+          completed_at: completedAt,
+          notes: input.notes,
+          icloud_reminder_id: input.icloud_reminder_id,
+          icloud_list_id: input.icloud_list_id,
+          last_synced_payload: input.last_synced_payload,
           sync_state: input.sync_state ?? 'pending_push',
           version: sql`${followups.version} + 1`,
         })
         .where(and(...conds))
         .returning();
-      if (!updated) throw new ConflictError('Followup version mismatch');
+      if (!updated) throw new ConflictError('Followup version mismatch', await this.getFollowup(input.id));
       return mapFollowupRow(updated);
     }
 
-    return this.createFollowup(input, actor, this.db);
+    if (input.title === undefined) throw new ValidationError('新待办需要标题');
+    return this.createFollowup({ ...input, title: input.title }, actor, this.db);
   }
 
   private async createFollowup(input: UpsertFollowupInput, actor: ActorContext, db: Pick<DbClient, 'insert'>): Promise<Followup> {
@@ -2923,6 +3063,21 @@ export class PostgresStore implements CrmStore {
     };
   }
 
+  async observeIcloudContact(observation: ContactObservation, db: Pick<DbClient, 'update'> = this.db): Promise<ExternalLink> {
+    const {link} = observation;
+    const values = observedContactValues(observation);
+    const [row] = await db.update(externalLinks).set({ ...values, last_synced_at: new Date(values.last_synced_at) })
+      .where(and(eq(externalLinks.id, link.id), eq(externalLinks.customer_id, link.customer_id),
+        eq(externalLinks.system, 'icloud_contact'), eq(externalLinks.external_id, link.external_id),
+        eq(externalLinks.sync_status, link.sync_status),
+        sql`${externalLinks.secondary_key} IS NOT DISTINCT FROM ${link.secondary_key}`,
+        sql`${externalLinks.remote_etag} IS NOT DISTINCT FROM ${link.remote_etag}`,
+        sql`${externalLinks.last_synced_payload} IS NOT DISTINCT FROM ${link.last_synced_payload && JSON.stringify(link.last_synced_payload)}::jsonb`,
+      )).returning();
+    if (!row) throw new ConflictError('原联系人关联或已核对内容已变化，请重新预览');
+    return { ...link, ...values, updated_at: row.updated_at.toISOString() };
+  }
+
   private async loadCustomerNameMap(ids: string[]): Promise<Map<string, string>> {
     const uniq = Array.from(new Set(ids.filter(Boolean)));
     if (uniq.length === 0) return new Map();
@@ -2995,7 +3150,44 @@ export class PostgresStore implements CrmStore {
   }
 
   async updateKjgxJob(jobId: string, patch: Partial<KjgxWritebackJob>, actor: ActorContext): Promise<KjgxWritebackJob> {
-    const [row] = await this.db
+    return this.db.transaction(async tx => {
+      const [row] = await tx.select().from(kjgxWritebackJobs).where(eq(kjgxWritebackJobs.id, jobId)).for('update');
+      if (!row) throw new NotFoundError(`KJGX job ${jobId} not found`);
+      if (!['queued', 'blocked_ota'].includes(row.execution_status)) throw new ConflictError('任务已开始执行或结束');
+      return this.writeKjgxJob(row, patch, actor, tx);
+    });
+  }
+
+  async claimKjgxJob(request: KjgxDispatch, actor: ActorContext): Promise<KjgxWritebackJob | null> {
+    return this.db.transaction(async tx => {
+      const [row] = await tx.select().from(kjgxWritebackJobs).where(and(
+        request.jobId ? eq(kjgxWritebackJobs.id, request.jobId) : undefined,
+        eq(kjgxWritebackJobs.execution_status, 'queued'),
+        inArray(kjgxWritebackJobs.approval_status, [...dispatchApprovals]),
+        lt(kjgxWritebackJobs.attempts, kjgxWritebackJobs.max_attempts),
+      )).orderBy(asc(kjgxWritebackJobs.created_at), asc(kjgxWritebackJobs.id))
+        .limit(1).for('update', request.jobId ? undefined : { skipLocked: true });
+      if (!row) return null;
+      return this.writeKjgxJob(row, dispatchPatch(mapJobRow(row), request), actor, tx);
+    });
+  }
+
+  async finishKjgxJob(jobId: string, receipt: KjgxReceipt, actor: ActorContext): Promise<KjgxWritebackJob> {
+    return this.db.transaction(async tx => {
+      const [row] = await tx.select().from(kjgxWritebackJobs).where(eq(kjgxWritebackJobs.id, jobId)).for('update');
+      if (!row) throw new NotFoundError(`KJGX job ${jobId} not found`);
+      const job = mapJobRow(row);
+      const patch = completionPatch(job, receipt, actor);
+      if (!patch) return job;
+      const customerId = checkedKjgxCustomerId(receipt);
+      if (customerId) await this.setCustomerKjgxDbId(job.customer_id, customerId, tx);
+      return this.writeKjgxJob(row, patch, actor, tx);
+    });
+  }
+
+  private async writeKjgxJob(previous: typeof kjgxWritebackJobs.$inferSelect, patch: Partial<KjgxWritebackJob>, actor: ActorContext,
+    tx: Pick<DbClient, 'update' | 'insert'>): Promise<KjgxWritebackJob> {
+    const [row] = await tx
       .update(kjgxWritebackJobs)
       .set({
         approval_status: patch.approval_status,
@@ -3007,21 +3199,12 @@ export class PostgresStore implements CrmStore {
         stage: patch.stage,
         receipt: patch.receipt as Record<string, unknown> | null | undefined,
       })
-      .where(eq(kjgxWritebackJobs.id, jobId))
+      .where(eq(kjgxWritebackJobs.id, previous.id))
       .returning();
-    if (!row) throw new NotFoundError(`KJGX job ${jobId} not found`);
-
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'kjgx_writeback_jobs',
-      entity_id: jobId,
-      action: `更新回写任务状态: ${row.approval_status}/${row.execution_status}`,
-      before_state: null,
-      after_state: { approval_status: row.approval_status, execution_status: row.execution_status },
-      metadata: {},
-    });
-    return mapJobRow(row);
+    if (!row) throw new NotFoundError(`KJGX job ${previous.id} not found`);
+    const updated = mapJobRow(row);
+    await tx.insert(auditLogs).values(kjgxAudit(updated, actor, mapJobRow(previous)));
+    return updated;
   }
 
   async listConflicts(status?: string): Promise<SyncConflict[]> {
@@ -3468,14 +3651,15 @@ export class PostgresStore implements CrmStore {
     await this.db.delete(kjgxSessions).where(eq(kjgxSessions.id, 'default'));
   }
 
-  async setCustomerKjgxDbId(customerId: string, kjgxDbCustomerId: string): Promise<void> {
-    await this.db
+  async setCustomerKjgxDbId(customerId: string, kjgxDbCustomerId: string, db: Pick<DbClient, 'update'> = this.db): Promise<void> {
+    await db
       .update(customers)
       .set({
         kjgx_db_customer_id: kjgxDbCustomerId,
         version: sql`${customers.version} + 1`,
       })
-      .where(and(eq(customers.id, customerId), isNull(customers.deleted_at)));
+      .where(and(eq(customers.id, customerId), isNull(customers.deleted_at),
+        sql`${customers.kjgx_db_customer_id} IS DISTINCT FROM ${kjgxDbCustomerId}`));
   }
 
   async getDashboard() {

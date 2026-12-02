@@ -1,30 +1,40 @@
 import {randomUUID} from 'node:crypto';
-import {buildIcloudContactPayload,normalizePhone,type Customer,type ExternalLink,type AppleDeliveryStatus} from '@insurance-crm/shared';
+import {buildIcloudContactPayload,normalizePhone,stripNameCategoryPrefix,type Customer,type ExternalLink,type AppleDeliveryStatus} from '@insurance-crm/shared';
 import {AppleDeliveryJournal,newDelivery,type DeliveryInternal,type DeliverySeed} from './apple-deliveries.js';
 import type {CardDavContactRecord,CardDavContactPatch,CardDavTransport} from './carddav-client.js';
 import {ConflictError,ValidationError,type ActorContext,type CrmStore} from './store.js';
 
 export const contactFields=['fullName','phones','birthday','address','company'] as const;
-function phones(values:string[]) {return [...new Set(values.map(p=>normalizePhone(p)||p))].sort();}
+export function contactPhoneSet(values: readonly string[]) {
+  return [...new Set(values.map(p => normalizePhone(p) || p))].sort();
+}
+export function contactFieldValue(field: string, value: unknown): unknown {
+  if (field === 'phones' && Array.isArray(value) && value.every(p => typeof p === 'string')) return contactPhoneSet(value);
+  if (field === 'fullName' && typeof value === 'string') return stripNameCategoryPrefix(value);
+  return value;
+}
 export function cardFields(card:CardDavContactRecord):Record<string,unknown> {
   const c=card.parsed;
-  return {fullName:c.fn,phones:phones(c.rawPhones),birthday:c.birthday,address:c.address,company:c.company};
+  return {fullName:contactFieldValue('fullName',c.fn),phones:contactPhoneSet(c.rawPhones),birthday:c.birthday,address:c.address,company:c.company};
 }
 function crmFields(c:Customer):Record<string,unknown> {
   const p=buildIcloudContactPayload(c);
-  return {fullName:p.fullName,phones:phones(p.phones),birthday:p.birthday,address:p.address,company:p.company};
+  return {fullName:stripNameCategoryPrefix(p.fullName),phones:contactPhoneSet(p.phones),birthday:p.birthday,address:p.address,company:p.company};
 }
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 
-export function contactChange(prior:Customer,current:Customer,link:Pick<ExternalLink,'id'|'external_id'|'secondary_key'>,actor:ActorContext) {
+export function contactChange(prior:Customer,current:Customer,link:Pick<ExternalLink,'id'|'external_id'|'secondary_key'|'last_synced_payload'>,actor:ActorContext) {
   const old=crmFields(prior),next=crmFields(current);
   const before:Record<string,unknown>={},after:Record<string,unknown>={};
   for(const field of contactFields) if(!same(old[field],next[field])) {before[field]=old[field];after[field]=next[field];}
   if(!Object.keys(after).length) return;
+  const base = link.last_synced_payload ?? {};
+  const remoteBefore = Object.fromEntries(Object.keys(after).filter(field => Object.hasOwn(base, field))
+    .map(field => [field, contactFieldValue(field, base[field])]));
   return newDelivery({id:randomUUID(),source:'background',operation:'update',destination:'contact_fields',
     actorId:actor.actorId,actorType:actor.actorType,target:current.name,before,after,reconcileKind:'contact_fields'},'queued',
     '已保存 CRM 资料，等待核对关联的 iCloud 原联系人',
-    {customerId:current.id,binding:link.id,href:link.external_id,uid:link.secondary_key,version:current.version});
+    {customerId:current.id,binding:link.id,href:link.external_id,uid:link.secondary_key,version:current.version,remoteBefore});
 }
 
 export class ContactDeliveryWorker {
@@ -72,7 +82,7 @@ export class ContactDeliveryWorker {
   private async apply(row:DeliveryInternal,readOnly:boolean) {
     const w=row.work,seed=this.seed(row);
     if(!w || w.kind==='campaign') throw new ValidationError('原联系人任务不存在');
-    let dispatched=false,status:AppleDeliveryStatus='blocked',message='';
+    let dispatched=false,appleAccepted=false,status:AppleDeliveryStatus='blocked',message='';
     try {
       if(!this.cardDav) throw new Error('iCloud 通讯录未连接');
       const {external_links}=await this.store.getCustomer360(w.customerId);
@@ -80,15 +90,32 @@ export class ContactDeliveryWorker {
       const link=bindings.length===1 ? bindings[0]:undefined;
       if(!link || link.id!==w.binding || link.external_id!==w.href || (w.uid && link.secondary_key!==w.uid)) throw new Error('原联系人关联已变更，须核对');
       let card=await this.cardDav.getCard(w.href);
-      if(!card || !card.etag || !card.parsed.uid || card.href!==w.href || card.parsed.isGroup || (w.uid && card.parsed.uid!==w.uid)) throw new Error('未能核对原联系人编号和版本');
-      const fields=Object.keys(row.after),observed=(c:CardDavContactRecord)=>Object.fromEntries(fields.map(k=>[k,cardFields(c)[k]]));
+      if(!card || !card.etag || !card.parsed.uid || card.href!==w.href || card.parsed.isGroup ||
+        ((w.uid ?? link.secondary_key) && card.parsed.uid!==(w.uid ?? link.secondary_key))) throw new Error('未能核对原联系人编号和版本');
+      const fields=Object.keys(row.after);
+      const observed=(c:CardDavContactRecord)=>{
+        const values = cardFields(c);
+        return Object.fromEntries(fields.map(k=>[k,values[k]]));
+      };
+      const targets=Object.fromEntries(fields.map(field => [field,contactFieldValue(field,row.after[field])]));
       const current=observed(card);seed.observed=current;
-      if(!same(current,row.after) && !fields.every(k=>same(current[k],row.after[k]))) {
+      const changedFields=fields.filter(field => !same(current[field],targets[field]));
+      if(changedFields.length) {
         const patch:Record<string,unknown>={};
-        for(const k of fields) {
-          if(same(row.after[k],current[k])) continue;
-          if(!same(row.before[k],current[k])) throw new Error('iCloud 和 CRM 都已修改同一字段，需要核对双方内容');
-          patch[k]=row.after[k];
+        const latest=link.last_synced_payload ?? {};
+        const queuedBase=w.remoteBefore ?? (link.last_synced_at && link.last_synced_at<=row.created_at ? latest : {});
+        const previous=await this.journal.priorVerifiedContactValues(w, changedFields);
+        for(const field of changedFields) {
+          // A different baseline is safe when an earlier queued change verified it, not
+          // merely because a later manual refresh observed another value on the phone.
+          const hasBaseline=Object.hasOwn(latest,field);
+          const original=Object.hasOwn(queuedBase,field) ? queuedBase[field] : row.before[field];
+          const fromQueue=Object.hasOwn(previous,field) && same(current[field],contactFieldValue(field,previous[field]));
+          const known= same(current[field],contactFieldValue(field,original)) || fromQueue;
+          if(!known || (hasBaseline && !same(current[field],contactFieldValue(field,latest[field])))) {
+            throw new Error('iCloud 和 CRM 都已修改同一字段，需要核对双方内容');
+          }
+          patch[field]=targets[field];
         }
         if(readOnly) throw new Error('已核对当前原件，目标字段尚未写入；可以重新排队');
         if(!this.enabled || !await this.journal.backgroundAllowed('contact_fields')) {
@@ -101,18 +128,16 @@ export class ContactDeliveryWorker {
           throw new Error('原联系人有多组地址或单位，需手工核对');
         dispatched=true;
         await this.cardDav.updateCardSurgical(card.href,card.etag,card.rawVcard,patch as CardDavContactPatch,null);
+        appleAccepted=true;
         const read=await this.cardDav.getCard(w.href);
         if(!read || !read.etag || read.href!==w.href || read.parsed.uid!==card.parsed.uid) throw new Error('写后未能按原编号读回');
         card=read;
       }
       seed.observed=observed(card);
-      if(!fields.every(k=>same(row.after[k],seed.observed![k]))) throw new Error('原联系人的字段读回不一致');
+      if(!fields.every(k=>same(targets[k],seed.observed![k]))) throw new Error('原联系人的字段读回不一致');
       // Update only fields whose remote content was independently verified.
-      const links=await this.store.listExternalLinks(w.customerId);
-      const latest=links.find(l=>l.id===link.id && l.external_id===w.href && l.sync_status==='linked');
-      if(!latest) throw new Error('读回后原联系人关联已变化');
-      await this.store.upsertExternalLink({...latest,remote_etag:card.etag,last_synced_at:new Date().toISOString(),
-        last_synced_payload:{...latest.last_synced_payload,...seed.observed}});
+      if(!card.etag || !card.parsed.uid) throw new Error('读回后原联系人缺少编号或版本');
+      await this.store.observeIcloudContact({link,etag:card.etag,uid:card.parsed.uid,values:seed.observed});
       status='verified';message='已按原编号核对 iCloud 联系人及本次变更字段';
     } catch(error) {
       const errorText=error instanceof Error ? error.message:'';
@@ -120,7 +145,7 @@ export class ContactDeliveryWorker {
         /(?:fetch failed|network|ECONNRESET|ETIMEDOUT|HTTP (?:429|50[0234]))/i.test(errorText));
       if(!readOnly && !dispatched && transient &&
         await this.journal.deferContact({...row,work:w},'读取原联系人暂时失败，已延后重试，尚未向 Apple 派发写入')) return;
-      status=dispatched && !(error instanceof ConflictError) ? 'needs_review' : 'blocked';
+      status=dispatched && (appleAccepted || !(error instanceof ConflictError)) ? 'needs_review' : 'blocked';
       if(readOnly && row.status==='needs_review' && !seed.observed) status='needs_review';
       message=error instanceof Error ? error.message : '原联系人未能核对';
     }
