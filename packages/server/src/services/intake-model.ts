@@ -22,6 +22,7 @@ export function intakeInstructions() {
       'item 字段为 destination,operation(create/update),title,body,due_at,start,end,status,outcome。不要生成任何 id、版本、电话号码。',
       '保留客户原话、意见和顾问判断的区别。已邀约不推导客户答应、出席、购买意向。客户参加状态只有明确指定时才进对应原事件。',
       '用原话和当次指定目的地。提醒标题按明确的人名加动作；没说时刻只填 YYYY-MM-DD；写背景及来源。没有独立任务不要添加待办或闹铃。没有真实约定不添加日历。',
+      '普通工作待办没有关联人物时只用具体动作。contact_note 用 update，正文每行只写 YYYY-MM-DD 交流事实。依据原话确定事实日期，不确定时提问。保单资料和 CRM 内部字段不进联系人备注。',
       'calendar 的更改用 update。整理已明确给的标题、正文和时间，书写已约时刻须有时区、成对给出起止。不要猜原对象或创造身份信息。',
       '通话 outcome 仅从 connected,no_answer,rejected,invited,followed_up 中选。仅明确的手机通话可用该字段。只有事实的客户口述可仅提供 body。',
       '今天是 '+today+'，时区 Asia/Shanghai。'

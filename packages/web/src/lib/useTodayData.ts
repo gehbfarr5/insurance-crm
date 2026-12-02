@@ -33,7 +33,8 @@ const labels: Record<TodayPart, string> = {
   calendar: 'iCloud 日历',
   reminders: 'iCloud 提醒',
   tasks: 'CRM 待办',
-  memos: '工作备忘',
+  memos: 'CRM 备忘',
+  appleNotes: 'iCloud 备忘录',
   campaigns: '活动记录',
 };
 const pending = new Map<string, Promise<unknown>>();
@@ -177,7 +178,7 @@ export function useTodayData({
         errors: { ...old.errors, [labels[name]]: formatError(problem) },
       }));
     };
-    const getList = async <K extends 'tasks' | 'memos' | 'campaigns'>(
+    const getList = async <K extends 'tasks' | 'memos' | 'appleNotes' | 'campaigns'>(
       part: K,
       fetcher: () => Promise<TodayData[K]>,
     ) => {
@@ -229,6 +230,7 @@ export function useTodayData({
       getApple(),
       getList('tasks', () => req('api/v1/followups')),
       getList('memos', () => req('api/v1/memos')),
+      getList('appleNotes', async () => (await req<{items: TodayData['appleNotes']}>('api/v1/apple-notes')).items),
       getList('campaigns', async () =>
         (await api.getCampaigns()).map(({ id, event_binding }: CampaignListItem) => ({ id, event_binding })),
       ),
@@ -274,6 +276,7 @@ export function useTodayData({
     liveSource: current.liveSource,
     serverTasks: current.entries.tasks?.items ?? [],
     memos: current.entries.memos?.items ?? [],
+    appleNotes: current.entries.appleNotes?.items ?? [],
     campaigns: current.entries.campaigns?.items ?? [],
     errors: current.errors,
     loading: !current.settled && !Object.keys(current.entries).length,
@@ -283,6 +286,7 @@ export function useTodayData({
       reminders: freshness('reminders'),
       tasks: freshness('tasks'),
       memos: freshness('memos'),
+      appleNotes: freshness('appleNotes'),
       campaigns: freshness('campaigns'),
     },
     refresh,

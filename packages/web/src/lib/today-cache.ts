@@ -1,15 +1,16 @@
 import { clear, createStore, get, update } from 'idb-keyval';
-import type { CalendarEntry, CampaignListItem, Followup, Memo, WorkReminder } from '@insurance-crm/shared';
+import type { CalendarEntry, CampaignListItem, Followup, Memo, TodayAppleNote, WorkReminder } from '@insurance-crm/shared';
 
 export interface TodayData {
   calendar: CalendarEntry[];
   reminders: WorkReminder[];
   tasks: Followup[];
   memos: Memo[];
+  appleNotes: TodayAppleNote[];
   campaigns: Pick<CampaignListItem, 'id' | 'event_binding'>[];
 }
 export type TodayPart = keyof TodayData;
-export const todayParts: TodayPart[] = ['calendar', 'reminders', 'tasks', 'memos', 'campaigns'];
+export const todayParts: TodayPart[] = ['calendar', 'reminders', 'tasks', 'memos', 'appleNotes', 'campaigns'];
 export const todayInvalidated = 'crm:today-invalidated';
 export type SavedPart<K extends TodayPart> = { items: TodayData[K]; updatedAt: string; partial?: boolean };
 export type SavedToday = { [K in TodayPart]?: SavedPart<K> };
@@ -154,7 +155,7 @@ export async function readTodayCache(
   const daySlots = days.map((day) => 'day/' + day);
   const result: SavedToday = {};
   const rows = await Promise.all(
-    [...daySlots, 'reminders', 'tasks', 'memos', 'campaigns'].map(async (id) => {
+    [...daySlots, 'reminders', 'tasks', 'memos', 'appleNotes', 'campaigns'].map(async (id) => {
       const slot = ticket.stored[id];
       if (!slot || !withinRetention(slot)) return undefined;
       const plain = await crypto.subtle.decrypt(
@@ -321,6 +322,7 @@ export async function invalidateTodayAfterWrite(token: string, path: string, met
 const readParts: Record<string, TodayPart[]> = {
   today: ['calendar', 'reminders'],
   memos: ['memos'],
+  'apple-notes': ['appleNotes'],
   followups: ['tasks'],
   campaigns: ['campaigns'],
 };

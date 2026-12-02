@@ -9,7 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { LayoutGroup, motion, useReducedMotion } from 'motion/react';
-import type { CalendarEntry, Followup, TodayResult, WorkReminder } from '@insurance-crm/shared';
+import type { CalendarEntry, Followup, TodayAppleNote, TodayResult, WorkReminder } from '@insurance-crm/shared';
 import { req } from '../api.js';
 import { useTodayData } from '../lib/useTodayData.js';
 import { TaskCheck } from './TaskCheck.js';
@@ -55,9 +55,13 @@ function eventOverlaps(e: CalendarEntry, key: string) {
 function dueDay(s: string | null) {
   return s ? (s.length === 10 ? s : dayKey(s)) : null;
 }
+function dueTime(s: string | null) {
+  return s ? Date.parse(s.length === 10 ? s + 'T00:00:00+08:00' : s) : Number.MAX_SAFE_INTEGER;
+}
 function taskGroup(due: string | null, done: boolean, key: string) {
   return done ? '已完成' : !due ? '未定日期' : due < key ? '逾期' : due === key ? '今天' : '以后';
 }
+const taskFilters = ['未完成', '逾期', '今天', '以后', '未定日期', '已完成', '全部'] as const;
 function err(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
@@ -99,7 +103,7 @@ export function TodayPage({
   const [homeDay, setHomeDay] = useState(today);
   const reduceMotion = useReducedMotion();
   const [saveError, setSaveError] = useState('');
-  const [filter, setFilter] = useState('未完成');
+  const [filter, setFilter] = useState<(typeof taskFilters)[number]>('未完成');
   const [openTask, setOpenTask] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -116,7 +120,7 @@ export function TodayPage({
           : key;
   const num = view !== 'calendar' ? 14 : mode === '月' ? 42 : mode === '周' ? 7 : 1;
   const end = offset(begin, num);
-  const { source, liveSource, serverTasks, memos, campaigns, errors, freshness, refreshing, refresh } =
+  const { source, liveSource, serverTasks, memos, appleNotes, campaigns, errors, freshness, refreshing, refresh } =
     useTodayData({
       begin,
       end,
@@ -164,7 +168,7 @@ export function TodayPage({
   tasks.sort(
     (a, b) =>
       Number(a.done) - Number(b.done) ||
-      (a.due ?? '9999').localeCompare(b.due ?? '9999') ||
+      dueTime(a.due) - dueTime(b.due) ||
       a.title.localeCompare(b.title, 'zh-CN'),
   );
   const sourceStatus = (kind: keyof typeof freshness, name: string) => {
@@ -277,6 +281,15 @@ export function TodayPage({
       </li>
     );
   };
+  function openNote(note: TodayAppleNote, operation: 'update' | 'delete') {
+    onIntake({
+      text: (operation === 'delete' ? '移至最近删除' : '更新') + ' iCloud 备忘录「' + note.title + '」',
+      item: {
+        destination: 'apple_note', operation, target_id: note.note_id, etag: note.etag,
+        title: note.title, body: note.body,
+      },
+    });
+  }
   function nativeTask(t: TaskRow, status: 'done' | 'open', due: string | null) {
     if (readOnly || !t.native) return;
     onIntake({
@@ -383,11 +396,14 @@ export function TodayPage({
   }
   const days = Array.from({ length: num }, (_, i) => offset(begin, i));
   const selectedEvents = events.filter((e) => eventOverlaps(e, key));
-  const due = tasks.filter((t) => !t.done && t.due && dueDay(t.due)! <= today);
-  const filtered = tasks.filter(
-    (t) =>
-      filter === '全部' || (filter === '未完成' ? !t.done : taskGroup(dueDay(t.due), t.done, today) === filter),
-  );
+  const pending = tasks.filter((t) => !t.done);
+  const groups: Record<ReturnType<typeof taskGroup>, TaskRow[]> = {
+    逾期: [], 今天: [], 以后: [], 未定日期: [], 已完成: [],
+  };
+  for (const t of tasks) groups[taskGroup(dueDay(t.due), t.done, today)].push(t);
+  const due = [...groups.逾期, ...groups.今天];
+  const homeTasks = due.length ? due.slice(0, 6) : groups.以后.slice(0, 1);
+  const filtered = filter === '全部' ? tasks : filter === '未完成' ? pending : groups[filter];
   function dayButton(d: string, selected: string, choose: (day: string) => void, month = false) {
     const count = events.filter((e) => eventOverlaps(e, d)).length;
     const countText =
@@ -439,6 +455,9 @@ export function TodayPage({
     </>
   );
   const tasksReady = freshness.reminders.state === 'live' && freshness.tasks.state === 'live';
+  const hasBothTaskSources = [freshness.reminders.state, freshness.tasks.state].every(
+    (state) => state === 'live' || state === 'cached',
+  );
   return (
     <div className="crm-today" data-view={view}>
       <header className="crm-page-head crm-today-head">
@@ -513,24 +532,61 @@ export function TodayPage({
             <header className="crm-section-head">
               <h2 id="crm-tasks-title">
                 <ListChecks size={19} />
-                到期待办
+                待跟进
+                {hasBothTaskSources && (
+                  <span className="crm-followup-total">{pending.length}{!tasksReady && ' · 含缓存'}</span>
+                )}
               </h2>
-              <button className="crm-section-link" onClick={() => onView('tasks')}>
+              <button
+                className="crm-section-link"
+                onClick={() => {
+                  setFilter('未完成');
+                  onView('tasks');
+                }}
+              >
                 全部待办
                 <ChevronRight size={15} />
               </button>
             </header>
             {taskSources}
-            <ul>{due.slice(0, 6).map(rowTask)}</ul>
-            {tasksReady && !due.length && <p className="crm-empty">今天没有到期或逾期的待办。</p>}
+            {hasBothTaskSources && pending.length > 0 && (
+              <div className="crm-followup-counts" aria-label="未完成待办分布">
+                {groups.逾期.length > 0 && <span>逾期 <b>{groups.逾期.length}</b></span>}
+                <span>今天 <b>{groups.今天.length}</b></span>
+                <span>以后 <b>{groups.以后.length}</b></span>
+                <span>未定日期 <b>{groups.未定日期.length}</b></span>
+              </div>
+            )}
+            {!due.length && homeTasks.length > 0 && hasBothTaskSources && (
+              <p className="crm-followup-next">下次跟进</p>
+            )}
+            <ul>{homeTasks.map(rowTask)}</ul>
+            {tasksReady && !pending.length && <p className="crm-empty">暂无待跟进事项。</p>}
           </section>
           <section className="crm-section crm-memos" aria-labelledby="crm-memos-title">
             <header className="crm-section-head">
               <h2 id="crm-memos-title">
                 <NotebookPen size={19} />
-                最近备忘
+                工作备忘
               </h2>
             </header>
+            <h3 className="crm-note-source">iCloud 备忘录</h3>
+            {sourceStatus('appleNotes', 'iCloud 备忘录')}
+            {appleNotes.map((note) => (
+              <article className="crm-memo" key={note.note_id}>
+                <time dateTime={note.modified_at}>{label(dayKey(note.modified_at), { month: 'short', day: 'numeric' })}</time>
+                <div>
+                  <strong>{note.title}</strong>
+                  <p>{note.body}</p>
+                  <div className="crm-note-actions">
+                    <button className="crm-link" disabled={readOnly || freshness.appleNotes.state !== 'live'} onClick={() => openNote(note, 'update')}>编辑</button>
+                    <button className="crm-link" disabled={readOnly || freshness.appleNotes.state !== 'live'} onClick={() => openNote(note, 'delete')}>移至最近删除</button>
+                  </div>
+                </div>
+              </article>
+            ))}
+            {freshness.appleNotes.state === 'live' && !appleNotes.length && <p className="crm-empty">暂无经 CRM 创建的 iCloud 备忘。</p>}
+            <h3 className="crm-note-source">CRM 工作备忘</h3>
             {sourceStatus('memos', 'CRM 备忘')}
             {memos.slice(0, 8).map((m) => (
               <article className="crm-memo" key={m.id}>
@@ -548,7 +604,7 @@ export function TodayPage({
                 )}
               </article>
             ))}
-            {freshness.memos.state === 'live' && !memos.length && <p className="crm-empty">暂无工作备忘。</p>}
+            {freshness.memos.state === 'live' && !memos.length && <p className="crm-empty">暂无 CRM 工作备忘。</p>}
           </section>
         </div>
       )}
@@ -556,7 +612,7 @@ export function TodayPage({
         <section className="crm-section">
           <LayoutGroup id="today-task-filters">
             <div className="crm-segments crm-filter-segments" role="group" aria-label="筛选待办">
-              {['未完成', '逾期', '今天', '以后', '未定日期', '已完成', '全部'].map((s) => (
+              {taskFilters.map((s) => (
                 <button aria-pressed={s === filter} key={s} onClick={() => setFilter(s)}>
                   {s === filter && (
                     <motion.span

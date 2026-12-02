@@ -2,17 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { normalizePhone, type IntakeItem, type IntakePreviewInput, type IntakePreview,
   type IntakeReceipt, type TodayResult, type TodaySource } from '@insurance-crm/shared';
 import type { CardDavTransport } from './carddav-client.js';
-import { AppleNotesUnavailable, type AppleNotesWorker } from './apple-notes.js';
+import { AppleNotesUnavailable, type AppleNotesProvider } from './apple-notes.js';
 import { z } from 'zod';
 import type { WorkCalendar } from './work-calendar.js';
 import { matchesWorkReminder, type RemindersSyncService } from './reminders-sync.js';
+import {appendContactFacts, checkWorkReminder} from './intake-writing-rules.js';
 import { IntakeJournal, type StoredIntake } from './intake-journal.js';
 import type { IntakeModel } from './intake-model.js';
 import { ConflictError, ValidationError, type CrmStore, type ActorContext } from './store.js';
 
 export interface PlannerOptions {
   store: CrmStore; journal: IntakeJournal; reminders: RemindersSyncService; calendar?: WorkCalendar;
-  notes?: AppleNotesWorker;
+  notes?: AppleNotesProvider;
   cardDav?: CardDavTransport; contactsWrite: boolean; calendarWrite: boolean;
   model?: (provider?: IntakePreviewInput['provider'])=>IntakeModel | undefined;
 }
@@ -25,9 +26,6 @@ function errorText(error: unknown) {
 function assertRule(value: unknown, message:string): asserts value {
   if (!value) throw new ValidationError(message);
 }
-const validDue = (s:string) => /^\d{4}-\d{2}-\d{2}$/.test(s)
-  ? Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10)===s
-  : /T.*(?:Z|[+-]\d\d:\d\d)$/.test(s) && Number.isFinite(Date.parse(s));
 const present = (s?: string) => !!s?.trim();
 const sourceOf=(item:IntakeItem,input:IntakePreviewInput)=>input.source_call_id || 'crm-intake:'+item.id;
 const phoneInput=(item:IntakeItem,input:IntakePreviewInput)=>({phone:input.phone!,occurred_at:input.occurred_at!,
@@ -77,19 +75,25 @@ export class PlannerIntake {
     assertRule(cards[0].etag,'联系人版本不可用');
     return cards[0];
   }
+  async listAppleNotes() {
+    if (!this.o.notes?.list) throw new AppleNotesUnavailable('首尔 iCloud 备忘录列表尚未连接');
+    return this.o.notes.list();
+  }
+
   async readAppleNote(id: string) {
-    if (!this.o.notes) throw new AppleNotesUnavailable('当前 CRM 未连接 Mac 原生 Apple 备忘录');
+    if (!this.o.notes) throw new AppleNotesUnavailable('当前 CRM 未连接原生 Apple 备忘录');
     return this.o.notes.get(id);
   }
 
   private async validateAppleNote(item: IntakeItem) {
     const notes = this.o.notes;
-    assertRule(notes, '当前 CRM 未连接 Mac 原生 Apple 备忘录，保留本项草稿');
+    assertRule(notes, '当前 CRM 未连接原生 Apple 备忘录，保留本项草稿');
     if (item.operation === 'create') {
       assertRule(!item.target_id && !item.etag, '新备忘不能指向已有编号或版本');
       assertRule(present(item.title), '请填写新备忘的标题');
       assertRule(typeof item.body === 'string', '请填写新备忘的最终正文');
-      const {folder} = await notes.probe();
+      const {folder,scope} = await notes.probe();
+      item.note_scope=scope;
       item.target_label = folder + ' · 新建 · ' + item.title;
       return;
     }
@@ -146,7 +150,6 @@ export class PlannerIntake {
     if (item.destination==='icloud_reminder') {
       assertRule(this.o.reminders.isConfigured,'iCloud 工作待办未连接');
       assertRule(item.status!=='cancelled','请选择完成或改期；本入口不删除提醒');
-      assertRule(!item.due_at || validDue(item.due_at),'提醒日期须为真实日期或含时区的时刻');
       const rows=await this.o.reminders.listWork();
       const matches=item.target_id ? rows.filter(r=>r.id===item.target_id) : rows.filter(r=>r.title===item.title && !r.completed);
       assertRule(matches.length<2,'有多条同名提醒，请选择原事项');
@@ -158,9 +161,8 @@ export class PlannerIntake {
       } else {
         assertRule(!item.target_id && item.operation==='create','未找到原工作提醒');
         assertRule(item.status!=='done','不能新建一条已完成提醒');
-        assertRule(present(item.title),'请填写提醒标题');
-        item.body=item.body??'';
       }
+      await checkWorkReminder(item,matches[0]?.customer_id??null,this.o.store);
       item.target_label=workList+' · '+item.title;
       assertRule(this.o.reminders.writeEnabled,'iCloud 工作待办写入尚未开启');
       return;
@@ -203,12 +205,7 @@ export class PlannerIntake {
     item.target_id=card.href;item.etag=card.etag!;
     const original=card.parsed.note??'';
     item.before={body:original};
-    assertRule(present(item.body),'请填写本次追加的时间记录');
-    const line=item.body!.trim();
-    if (original && !line.startsWith(original+'\n') && original!==line) {
-      if (original.split(/\r?\n/).includes(line)) item.body=original;
-      else item.body=original.trimEnd()+'\n'+line;
-    }
+    item.body=appendContactFacts(original,item.body);
     assertRule(this.o.contactsWrite,'联系人备注写入尚未开启');
   }
   async preview(input:IntakePreviewInput, actor:ActorContext):Promise<IntakePreview> {
@@ -268,7 +265,7 @@ export class PlannerIntake {
     const local={...actor,crmOnly:true};
     if (item.destination === 'apple_note') {
       const notes = this.o.notes;
-      assertRule(notes && actor.actorType === 'human', 'Mac 备忘录通道未连接或身份无权写入');
+      assertRule(notes && actor.actorType === 'human', 'Apple 备忘录通道未连接或身份无权写入');
       const noteId = item.operation === 'create' ? item.id : item.target_id!;
       const identity = {note_id:noteId, request_id:item.id};
       let changed: Awaited<ReturnType<typeof notes.mutate>>;
@@ -277,17 +274,18 @@ export class PlannerIntake {
       } else if (item.operation === 'update') {
         changed = await notes.mutate({op:'update', ...identity, title:item.title!, body:item.body!, expected_etag:item.etag!}, dispatch);
       } else {
-        changed = await notes.mutate({op:'create', ...identity, title:item.title!, body:item.body!}, dispatch);
+        changed = await notes.mutate({op:'create', ...identity, title:item.title!, body:item.body!,
+          ...(item.note_scope && {expected_scope:item.note_scope})}, dispatch);
       }
       await remember(noteId);
       // A conflict while reading after an acknowledged mutation is uncertain,
       // unlike a version conflict rejected before the Mac applied that mutation.
       const read = await this.readAppleResult(item, changed.status === 'present' ? changed.native_id : undefined)
         .catch((error: unknown) => {
-          if (error instanceof ConflictError) throw new ValidationError('Mac 写后原笔记发生变化，请按原编号核对');
+          if (error instanceof ConflictError) throw new ValidationError('写后原笔记发生变化，请按原编号核对');
           throw error;
         });
-      assertRule(read, 'Mac 备忘录写后独立读回不一致');
+      assertRule(read, 'Apple 备忘录写后独立读回不一致');
       return read;
     }
     if (item.destination==='crm_work_memo' || (item.destination==='crm_timeline' && !item.outcome)) {
@@ -322,6 +320,7 @@ export class PlannerIntake {
       assertRule(this.o.contactsWrite && this.o.cardDav,'联系人备注写入已关闭');
       const card=await this.contact(item.customer_id!);
       assertRule(card.href===item.target_id && card.etag===item.etag && (card.parsed.note??'')===item.before?.body,'联系人版本或备注已变');
+      assertRule(appendContactFacts(card.parsed.note??'',item.body)===item.body,'原草稿需按当前联系人标准重新预览');
       if (item.body!==card.parsed.note) {
         dispatch();await this.o.cardDav.updateCardSurgical(card.href,card.etag,card.rawVcard,{},item.body!);
       }

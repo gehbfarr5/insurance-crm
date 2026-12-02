@@ -2,6 +2,7 @@ import { type Customer, type Followup, type IntakeItem, type WorkReminder, forma
 import { z } from 'zod';
 import { IcloudWriteLockedError } from './icloud-sync.js';
 import { type ActorContext, type CrmStore, ValidationError } from './store.js';
+import { checkWorkReminder } from './intake-writing-rules.js';
 
 export interface RemindersSyncOptions {
   bridgeUrl?: string;
@@ -81,6 +82,7 @@ export class RemindersSyncService {
       throw new ValidationError('原待办已变化，请重新预览');
     }
     if (item.operation==='create' && rows.some(r=>r.title===item.title && !r.completed)) throw new ValidationError('已有同标题工作待办，请重新预览原事项');
+    await checkWorkReminder(item,old?.customer_id??null,this.store);
     const payload: Record<string,unknown>={title:item.title,desc:item.body};
     if (item.due_at !== undefined) {
       payload.due_date=item.due_at;

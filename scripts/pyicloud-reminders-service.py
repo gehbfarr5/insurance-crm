@@ -75,6 +75,10 @@ class BridgeConfig:
         self.host = env.get("PYICLOUD_BRIDGE_HOST", "127.0.0.1")
         self.port = int(env.get("PYICLOUD_BRIDGE_PORT", "18768"))
         self.token = env.get("PYICLOUD_BRIDGE_TOKEN", "").strip()
+        self.notes_token = env.get("PYICLOUD_NOTES_BRIDGE_TOKEN", "").strip()
+        self.notes_state_dir = env.get("PYICLOUD_NOTES_STATE_DIR", "").strip()
+        self.notes_folder = env.get("PYICLOUD_NOTES_FOLDER_ID", "").strip()
+        self.notes_write_enabled = parse_bool(env.get("PYICLOUD_NOTES_WRITE_ENABLED"))
         self.apple_id = env.get("PYICLOUD_APPLE_ID", "").strip()
         self.cookie_dir = env.get("PYICLOUD_COOKIE_DIR", "").strip()
         self.china_mainland = parse_bool(env.get("PYICLOUD_CHINA_MAINLAND"), False)
@@ -324,6 +328,14 @@ def check_bearer_auth(auth_header: str | None, expected_token: str) -> bool:
 
 
 def make_handler(state: CloudKitRemindersState):
+    notes = None
+    if state.cfg.notes_token and state.cfg.notes_token != state.cfg.token and state.cfg.notes_folder and state.cfg.notes_state_dir:
+        from pyicloud_notes_adapter import CloudNotesAdapter
+        try:
+            notes = CloudNotesAdapter(state, state.cfg.notes_folder, state.cfg.notes_state_dir, state.cfg.notes_write_enabled)
+        except ValueError:
+            sys.stderr.write("[notes-bridge] invalid Notes scope or state directory; Notes unavailable\n")
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:
             sys.stderr.write(f"[pyicloud-bridge] {self.address_string()} - {format % args}\n")
@@ -342,6 +354,38 @@ def make_handler(state: CloudKitRemindersState):
                 return False
             return True
 
+        def _notes_request(self, command=False):
+            if (not state.cfg.notes_token or state.cfg.notes_token == state.cfg.token or
+                    not check_bearer_auth(self.headers.get("Authorization"), state.cfg.notes_token)):
+                self._send_json(401, {"error":"UNAUTHORIZED"})
+                return
+            if notes is None:
+                self._send_json(503, {"error":"NOTES_NOT_CONFIGURED"})
+                return
+            from pyicloud_notes_adapter import NoteConflict, UnboundNote
+            try:
+                if command:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 200_000:
+                        raise ValueError("invalid command size")
+                    body = self._read_json()
+                    if not isinstance(body, dict):
+                        raise ValueError("invalid command")
+                    result = notes.execute(body)
+                else:
+                    result = notes.list_managed()
+                self._send_json(200, result)
+            except UnboundNote:
+                self._send_json(404, {"error":"UNBOUND_NOTE"})
+            except NoteConflict as exc:
+                self._send_json(200, {"status":"conflict","message":str(exc)})
+            except (ValueError, TypeError):
+                self._send_json(400, {"error":"INVALID_NOTES_COMMAND"})
+            except Exception as exc:
+                # No account IDs, note text, folder IDs, or upstream response bodies in logs.
+                sys.stderr.write(f"[notes-bridge] request failed: {type(exc).__name__}\n")
+                self._send_json(503, {"error":"NOTES_UNAVAILABLE"})
+
         def _read_json(self) -> dict:
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length <= 0:
@@ -349,6 +393,8 @@ def make_handler(state: CloudKitRemindersState):
             return json.loads(self.rfile.read(length).decode("utf-8"))
 
         def do_GET(self) -> None:
+            if urllib.parse.urlparse(self.path).path.rstrip("/") == "/notes/managed":
+                return self._notes_request()
             if not self._require_auth():
                 return
             parsed = urllib.parse.urlparse(self.path)
@@ -370,6 +416,8 @@ def make_handler(state: CloudKitRemindersState):
                 self._send_json(502, {"error": "UPSTREAM_ERROR", "message": str(exc)})
 
         def do_POST(self) -> None:
+            if urllib.parse.urlparse(self.path).path.rstrip("/") == "/notes/command":
+                return self._notes_request(command=True)
             if not self._require_auth():
                 return
             parsed = urllib.parse.urlparse(self.path)

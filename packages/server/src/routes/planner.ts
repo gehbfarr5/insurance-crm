@@ -47,14 +47,16 @@ export function registerPlannerRoutes(v1:FastifyInstance, planner:PlannerIntake,
   }
   const params=z.object({id:z.string().uuid()});
   v1.get('/today',handler('crm_today_read',(req,actor)=>runPlannerTool(planner,'crm_today_read',req.query,actor)));
-  v1.get('/apple-notes/:id', async (req, reply) => {
+  async function readAppleNotes(req:FastifyRequest, reply:FastifyReply, read:()=>Promise<unknown>) {
     if (actorOf(req).actorType !== 'human') return reply.code(403).send({error:'FORBIDDEN'});
-    try { return await planner.readAppleNote(params.parse(req.params).id); }
+    try { return await read(); }
     catch (error) {
       if (error instanceof AppleNotesUnavailable) return reply.code(503).send({error:'NOTES_UNAVAILABLE',message:error.message});
       return onError(error, reply);
     }
-  });
+  }
+  v1.get('/apple-notes', (req, reply) => readAppleNotes(req, reply, () => planner.listAppleNotes()));
+  v1.get('/apple-notes/:id', (req, reply) => readAppleNotes(req, reply, () => planner.readAppleNote(params.parse(req.params).id)));
   v1.get('/intake/providers',async(req,reply)=>actorOf(req).actorType!=='human' ?
     reply.code(403).send({error:'FORBIDDEN'}) : {providers:await intakeProviderStatus()});
   v1.post('/intake/providers/:id/probe',async(req,reply)=>{

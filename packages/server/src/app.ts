@@ -8,6 +8,7 @@ import { IdVault } from './crypto/id-vault.js';
 import { createDbClient } from './db/client.js';
 import { migrateCrmDatabase } from './db/migrate.js';
 import { registerApiRoutes } from './routes/api.js';
+import {CloudAppleNotes} from './services/apple-notes.js';
 import {registerAppleNotesWorker} from './routes/apple-notes-worker.js';
 import {registerIntakeWorkerRoutes} from './routes/intake-worker.js';
 import { registerMcpRoute } from './routes/mcp.js';
@@ -47,6 +48,9 @@ export interface BuildAppOptions {
   calendarWriteEnabled?: boolean;
   intakeModel?: IntakeModel;
   notesWorkerToken?: string;
+  notesBridgeUrl?: string;
+  notesBridgeToken?: string;
+  notesFetch?: typeof fetch;
   googleSync?: GoogleSyncOptions;
   vault?: IdVault;
   logger?: boolean;
@@ -195,12 +199,27 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   }
   const notesWorker = registerAppleNotesWorker(app, notesToken);
 
+  const notesBridgeUrl=(opts.notesBridgeUrl ?? process.env.PYICLOUD_NOTES_BRIDGE_URL ?? '').trim();
+  const notesBridgeToken=(opts.notesBridgeToken ?? process.env.PYICLOUD_NOTES_BRIDGE_TOKEN ?? '').trim();
+  const legacyNotes=notesToken ? notesWorker : undefined;
+  let notes:CloudAppleNotes | typeof legacyNotes = legacyNotes;
+  if (notesBridgeUrl || notesBridgeToken) {
+    const forbiddenTokens=[notesToken,'replace-me',opts.remindersBridgeToken,process.env.PYICLOUD_BRIDGE_TOKEN,
+      process.env.PYICLOUD_REMINDERS_BRIDGE_TOKEN,process.env.CRM_INTAKE_WORKER_TOKEN];
+    if (notesBridgeUrl && notesBridgeToken && !keyMap.has(notesBridgeToken) && !forbiddenTokens.includes(notesBridgeToken)) {
+      notes=new CloudAppleNotes(notesBridgeUrl,notesBridgeToken,opts.notesFetch,legacyNotes);
+    } else {
+      app.log.warn('Notes bridge URL and a dedicated credential are required; Apple Notes is unavailable');
+      notes=undefined;
+    }
+  }
+
   const email=process.env.ICLOUD_ACCOUNT_EMAIL?.trim(), appPassword=process.env.ICLOUD_CARDDAV_APP_PASSWORD?.trim();
   const calendar=opts.workCalendar ?? (email && appPassword && !email.includes('example.com') && appPassword!=='replace-me'
     ? new AppleWorkCalendar(email,appPassword) : undefined);
   const model:NonNullable<ConstructorParameters<typeof PlannerIntake>[0]['model']> =
     provider=>opts.intakeModel??configuredIntakeModel(provider);
-  const planner=new PlannerIntake({store,journal:intakeJournal,calendar,cardDav,notes:notesToken ? notesWorker : undefined,contactsWrite:contactsWriteEnabled,
+  const planner=new PlannerIntake({store,journal:intakeJournal,calendar,cardDav,notes,contactsWrite:contactsWriteEnabled,
     calendarWrite:opts.calendarWriteEnabled??process.env.ICLOUD_CALENDAR_WRITE_ENABLED==='true',reminders:remindersSync,model});
   registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });
   registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner });

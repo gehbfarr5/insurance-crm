@@ -111,13 +111,14 @@ describe('device Today snapshots', () => {
   it('forgets only denied GET sources across reopen and defeats a late snapshot from before denial', async () => {
     setBearerToken(token);
     const old = await ticket();
-    const saveEmpty = (part: 'calendar' | 'reminders' | 'memos' | 'campaigns') =>
+    const saveEmpty = (part: 'calendar' | 'reminders' | 'memos' | 'appleNotes' | 'campaigns') =>
       saveTodayPart(old, part, { items: [], updatedAt: now() }, monday, tuesday);
     await Promise.all([
       saveEmpty('calendar'),
       saveEmpty('reminders'),
       saveEmpty('memos'),
       saveEmpty('campaigns'),
+      saveEmpty('appleNotes'),
     ]);
     const restoring = await ticket();
     vi.stubGlobal(
@@ -134,6 +135,9 @@ describe('device Today snapshots', () => {
     expect((await read()).memos).toBeDefined();
     await expect(req('api/v1/memos')).rejects.toMatchObject({ status: 403 });
     await expect(req('api/v1/campaigns')).rejects.toMatchObject({ status: 403 });
+    expect((await read()).appleNotes).toBeDefined();
+    await expect(req('api/v1/apple-notes')).rejects.toMatchObject({ status: 403 });
+    await saveEmpty('appleNotes');
     expect(await read()).toEqual({});
     expect(await hasTodayCache(token)).toBe(false);
   });

@@ -23,6 +23,10 @@ const beforeLabels: Record<string, string> = {
   status: '状态',
 };
 type Editable = IntakeItemInput & { id: string };
+const usesSelectedCustomer = (dest: Editable['destination']) =>
+  dest === 'crm_timeline' || dest === 'contact_note' || dest === 'icloud_reminder';
+const initialOperation = (dest: Editable['destination']) =>
+  dest === 'contact_note' || dest === 'icloud_calendar' ? 'update' : 'create';
 const localDraftKey = 'crm.v1.composer';
 type LocalDraft = {
   text: string;
@@ -71,7 +75,7 @@ export function IntakePanel({
   onCustomer: (id: string) => void;
 }) {
   const origin = start.item
-    ? start.item.destination + ':' + (start.item.target_id ?? '')
+    ? JSON.stringify([start.item.destination, start.item.operation, start.item.target_id, start.item.etag])
     : (start.person?.id ?? 'today');
   const [initial] = useState(() => storedDraft(origin));
   const { ref } = useDialogControl(true, onClose);
@@ -130,7 +134,7 @@ export function IntakePanel({
             ? {
                 items: items.map((i) => ({
                   ...i,
-                  ...(!i.customer_id && person && i.destination === 'crm_timeline' ? { customer_id: person.id } : {}),
+                  ...(!i.customer_id && person && usesSelectedCustomer(i.destination) ? { customer_id: person.id } : {}),
                 })),
               }
             : {}),
@@ -272,10 +276,17 @@ export function IntakePanel({
           <CustomerPicker
             person={person}
             onChange={(p) => {
+              if (p?.id === person?.id) return;
               setPerson(p);
               setPhone(p?.phone ?? '');
               setItems((rows) =>
-                rows.map((x) => (x.destination === 'crm_timeline' ? { ...x, customer_id: p?.id } : x)),
+                rows.map((x) => {
+                  if (!usesSelectedCustomer(x.destination)) return x;
+                  if (x.destination === 'contact_note' && x.target_id) {
+                    return { ...x, customer_id: p?.id, target_id: undefined, etag: undefined, body: '' };
+                  }
+                  return { ...x, customer_id: p?.id };
+                }),
               );
               setDirty(true);
             }}
@@ -352,10 +363,11 @@ export function IntakePanel({
                         const dest = e.target.value as Editable['destination'];
                         update(item.id, {
                           destination: dest,
-                          operation: dest === 'icloud_calendar' ? 'update' : 'create',
+                          operation: initialOperation(dest),
                           target_id: undefined,
                           etag: undefined,
-                          customer_id: dest === 'crm_timeline' ? person?.id : undefined,
+                          customer_id: usesSelectedCustomer(dest) ? person?.id : undefined,
+                          ...(item.destination === 'contact_note' && item.target_id ? {body: ''} : {}),
                         });
                       }}
                     >
@@ -371,6 +383,7 @@ export function IntakePanel({
                     <select
                       className={inputCls}
                       value={item.operation}
+                      disabled={item.destination === 'contact_note' && item.operation === 'update'}
                       onChange={(e) =>
                         update(item.id, {
                           operation: e.target.value as Editable['operation'],
@@ -381,10 +394,11 @@ export function IntakePanel({
                     >
                       <option value="create">新建</option>
                       <option value="update">更新原记录</option>
+                      {item.destination === 'apple_note' && <option value="delete">移至最近删除</option>}
                     </select>
                   </label>
                 </div>
-                {item.operation === 'update' &&
+                {item.operation !== 'create' && item.destination !== 'contact_note' &&
                   (targetEntries ? (
                     <label>
                       原对象
@@ -448,12 +462,14 @@ export function IntakePanel({
                     ))}
                   </details>
                 )}
-                {item.destination !== 'crm_timeline' && (
+                {item.destination !== 'crm_timeline' && item.destination !== 'contact_note' && (
                   <label>
-                    最终标题
+                    {item.operation === 'delete' ? '待删除的标题' : '最终标题'}
                     <input
                       className={inputCls}
+                      readOnly={item.operation === 'delete'}
                       value={item.title ?? ''}
+                      placeholder={item.destination === 'icloud_reminder' ? (person ? person.name + ' 具体动作' : '具体动作，有明确对象时以人名开头') : undefined}
                       onChange={(e) => update(item.id, { title: e.target.value })}
                     />
                   </label>
@@ -462,10 +478,13 @@ export function IntakePanel({
                   <small>在原描述首段补充取消原因和决定来源，保留之前的联络历史。</small>
                 )}
                 <label>
-                  最终正文
+                  {item.operation === 'delete' ? '待删除的正文' : '最终正文'}
                   <textarea
                     rows={3}
                     className={inputCls}
+                    placeholder={item.destination === 'contact_note' ? 'YYYY-MM-DD 交流事实，每行一条' :
+                      item.destination === 'icloud_reminder' ? '填写这项待办的实际来源或背景' : undefined}
+                    readOnly={item.operation === 'delete'}
                     value={item.body ?? ''}
                     onChange={(e) => update(item.id, { body: e.target.value })}
                   />
@@ -571,9 +590,9 @@ export function IntakePanel({
                 {
                   id: crypto.randomUUID(),
                   destination: addDest,
-                  operation: addDest === 'icloud_calendar' ? 'update' : 'create',
+                  operation: initialOperation(addDest),
                   body: text,
-                  ...(addDest === 'crm_timeline' && person ? { customer_id: person.id } : {}),
+                  ...(usesSelectedCustomer(addDest) && person ? { customer_id: person.id } : {}),
                 },
               ]);
               setDirty(true);

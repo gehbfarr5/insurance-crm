@@ -130,3 +130,53 @@ describe('Mac Apple Notes via confirmed CRM intake', () => {
     } finally {await h.close();}
   });
 });
+
+describe('Seoul managed Apple Notes', () => {
+  it('reads current cloud originals, verifies a confirmed create and isolates Notes outages from Today',async()=>{
+    const calls:string[]=[];
+    const source = { title, body, folder, etag:'cloud-v1', modified_at:'2026-12-02T02:00:00Z' };
+    let originalId:string | undefined;
+    let available=true;
+    const transport:typeof fetch = async(url,init)=>{
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer notes-only');
+      if (!available) return Response.json({error:'NOTES_UNAVAILABLE'}, {status:503});
+      if (String(url).endsWith('/notes/managed')) {
+        return Response.json({items:originalId ? [{...source,note_id:originalId}] : []});
+      }
+      const cmd = JSON.parse(String(init?.body));
+      calls.push(cmd.op);
+      if (cmd.op==='probe') return Response.json({status:'ready',folder,scope:'a'.repeat(64)});
+      if (cmd.op==='create') {
+        expect(cmd.expected_scope).toBe('a'.repeat(64));
+        expect(cmd.title).toBe(title);
+        expect(cmd.body).toBe(body);
+        originalId=cmd.note_id;
+      }
+      if (!originalId || cmd.note_id!==originalId) return Response.json({error:'UNBOUND_NOTE'},{status:404});
+      return Response.json({status:'present',folder,title,body:source.body,etag:source.etag,native_id:'native-fixture',note_id:originalId});
+    };
+    const h = await buildApp({storage:'memory',authMode:'bearer',agentKeys:{human_test:'fixture-human',helper:'fixture-agent'},
+      notesBridgeUrl:'http://bridge.test',notesBridgeToken:'notes-only',notesFetch:transport});
+    const list = (headers=advisor) => h.app.inject({method:'GET',url:'/api/v1/apple-notes',headers});
+    try {
+      expect((await list({authorization:'Bearer fixture-agent'})).statusCode).toBe(403);
+      expect((await list()).json()).toEqual({items:[]});
+      const preview=(await h.app.inject({method:'POST',url:'/api/v1/intake/preview',headers:advisor,
+        payload:{text:'保存合成话术',items:[{destination:'apple_note',operation:'create',title,body}]}})).json();
+      expect(preview.items[0]).toMatchObject({ready:true});
+      const confirmed = await h.app.inject({method:'POST',url:'/api/v1/intake/confirm',headers:advisor,
+        payload:{draft_id:preview.draft_id,revision:preview.revision,confirmed:true,item_ids:[preview.items[0].id]}});
+      expect(confirmed.json().items[0]).toMatchObject({status:'verified',record_id:originalId});
+      expect(calls).toEqual(['probe','create','get']);
+      source.body = '手机改过的合成话术';
+      source.etag = 'cloud-v2';
+      expect((await list()).json().items).toEqual([{...source,note_id:originalId}]);
+      const unknown = await h.app.inject({method:'GET',url:'/api/v1/apple-notes/'+randomUUID(),headers:advisor});
+      expect(unknown.statusCode).toBe(503);
+      available=false;
+      expect((await list()).statusCode).toBe(503);
+      const today=await h.app.inject({method:'GET',url:'/api/v1/today?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z',headers:advisor});
+      expect(today.statusCode).toBe(200);
+    } finally {await h.app.close();}
+  });
+});

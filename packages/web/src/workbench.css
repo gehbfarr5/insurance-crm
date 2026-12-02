@@ -474,6 +474,24 @@
 .crm-today .crm-section { border-radius: 18px; padding: clamp(16px, 2vw, 24px); }
 .crm-today .crm-section-head { min-height: 38px; margin-bottom: 14px; }
 .crm-today .crm-section h2 { font-size: 1rem; font-weight: 620; gap: 9px; }
+.crm-followup-total {
+  border-radius: 1em;
+  padding: 2px 8px;
+  background: var(--surface-subtle);
+  color: var(--secondary-foreground);
+  font-size: .78rem;
+  font-variant-numeric: tabular-nums;
+}
+.crm-followup-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-bottom: 8px;
+  color: var(--muted-foreground);
+  font-size: .8rem;
+}
+.crm-followup-counts b { color: var(--secondary-foreground); font-variant-numeric: tabular-nums; }
+.crm-followup-next { margin: 12px 0 0; color: var(--muted-foreground); font-size: .75rem; }
 .crm-today .crm-memos { grid-column: 1 / -1; }
 .crm-today .crm-week { gap: 3px; padding: 4px; border-radius: 13px; background: var(--surface-subtle); }
 .crm-today .crm-week button {
@@ -599,3 +617,6 @@
   .crm-today-head h1 { font-size: 1.8rem; }
   .crm-task-check { flex-basis: 42px; }
 }
+
+.crm-note-source { margin: 1rem 0 .25rem; font-size: .87rem; font-weight: 600; }
+.crm-note-actions { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: .25rem; }

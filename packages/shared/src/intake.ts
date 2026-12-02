@@ -27,6 +27,7 @@ export type IntakeItem = IntakeItemInput & {
   message?: string;
   before?: { title?: string; body?: string; due_at?: string | null; start?: string; end?: string; status?: string };
   target_label?: string;
+  note_scope?: string;
 };
 export const intakePreviewInput = z.object({
   provider:z.enum(['deepseek','antigravity','custom']).optional(),
@@ -75,4 +76,13 @@ export interface TodaySource<T> {
 export interface TodayResult {
   calendar: TodaySource<CalendarEntry>;
   reminders: TodaySource<WorkReminder>;
+}
+
+export interface TodayAppleNote {
+  note_id:string;
+  title:string;
+  body:string;
+  etag:string;
+  folder:string;
+  modified_at:string;
 }
