@@ -385,17 +385,16 @@ function CampaignRoster({
 }
 
 export function CampaignsPage({
-  focus,onCustomer,onToast,
+  selectedId,onSelect,onCustomer,onToast,
   onUnauthorized,
 }: {
-  focus:{id:string;sequence:number} | null; onCustomer:(id:string)=>void;
+  selectedId:string | null; onSelect:(id:string)=>void; onCustomer:(id:string)=>void;
   onToast: (message: string) => void;
   onUnauthorized: () => void;
 }) {
   const [campaigns, setCampaigns] = useState<CampaignListItem[]>([]);
-  const [selectedId, setSelectedId] = useState<string>();
   const [editor, setEditor] = useState<Editor | null>(null);
-  useEffect(()=>{if(focus){setSelectedId(focus.id);setEditor(null);}},[focus]);
+  useEffect(()=>{if(selectedId)setEditor(null);},[selectedId]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [listError, setListError] = useState('');
@@ -473,7 +472,7 @@ export function CampaignsPage({
         setCampaigns((previous) => previous.some((item) => item.id === result.id)
           ? previous.map((item) => item.id === result.id ? { ...item, ...result } : item)
           : [...previous, { ...result, members: [] }]);
-        setSelectedId(result.id);
+        onSelect(result.id);
       } else if (editor.kind === 'edit') {
         const initial = toFields(editor.campaign);
         const result = await api.updateCampaign(editor.campaign.id, {
@@ -562,7 +561,7 @@ export function CampaignsPage({
                   className={`flex w-full min-w-0 flex-col gap-1 rounded-md px-3 py-2.5 text-left text-[13px] disabled:cursor-default ${
                     campaign?.id === item.id ? 'bg-[var(--primary-soft-bg)] text-[color:var(--primary-soft-fg)]' : 'hover:bg-[var(--hover)]'
                   }`}
-                  onClick={() => { setSelectedId(item.id); setActionError(''); }}>
+                  onClick={() => { onSelect(item.id); setActionError(''); }}>
                   <span className="break-words font-medium">{item.name}</span>
                   <span>{STATUS_LABEL[item.status]}{item.event_date ? ` · ${fmtDateTime(item.event_date)}` : ''}</span>
                 </button>

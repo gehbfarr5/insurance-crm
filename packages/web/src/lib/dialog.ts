@@ -44,16 +44,15 @@ export async function closeTopLayer(el: HTMLDialogElement): Promise<void> {
 export function useDialogControl(open: boolean, onClose: () => void, docked = false) {
   const ref = useRef<HTMLDialogElement>(null);
   const onCloseRef = useRef(onClose);
-  const switchedMode = useRef(false);
+  const requestedOpen = useRef(open);
   onCloseRef.current = onClose;
+  requestedOpen.current = open;
 
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && d.open && d.matches(':modal') === docked) {
-      switchedMode.current = true;
-      d.close();
-    }
+    if (open) d.removeAttribute('data-closing');
+    if (open && d.open && d.matches(':modal') === docked) d.close();
     if (open && !d.open) {
       if (docked) d.show(); else d.showModal();
       notifyTopLayerChanged();
@@ -72,8 +71,8 @@ export function useDialogControl(open: boolean, onClose: () => void, docked = fa
       }
     };
     const onNativeClose = () => {
-      if(switchedMode.current){switchedMode.current=false;return;}
-      onCloseRef.current();
+      // Navigation can close a controlled dialog. Only pass a native close back while the dialog is still requested.
+      if (!d.open && requestedOpen.current) onCloseRef.current();
       notifyTopLayerChanged();
     };
     const onClick = (e: MouseEvent) => {

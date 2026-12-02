@@ -1,5 +1,6 @@
 import { type Customer, type DeskCustomer, RAPPORT_TAGS } from '@insurance-crm/shared';
 import { Phone, Star } from 'lucide-react';
+import type { Ref } from 'react';
 import {
   fmtDateTime,
   fmtMoney,
@@ -143,6 +144,7 @@ export function DialLink({
 export function DeskTable({
   items,
   loading,
+  scrollRef,
   onOpen,
   onQuick,
   onDial,
@@ -150,6 +152,7 @@ export function DeskTable({
 }: {
   items: DeskCustomer[];
   loading: boolean;
+  scrollRef: Ref<HTMLDivElement>;
   onOpen: (c: DeskCustomer) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
@@ -157,6 +160,7 @@ export function DeskTable({
 }) {
   return (
     <div
+      ref={scrollRef}
       tabIndex={0}
       role="region"
       aria-label="客户列表"

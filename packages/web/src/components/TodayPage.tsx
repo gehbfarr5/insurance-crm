@@ -14,10 +14,10 @@ import { req } from '../api.js';
 import { useTodayData } from '../lib/useTodayData.js';
 import { TaskCheck } from './TaskCheck.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
+import { todayTaskFilters, type TodayLocation } from '../lib/workspace-navigation.js';
 import { RecentWorkPanel } from './RecentWorkPanel.js';
 import type { IntakeStart } from './IntakePanel.js';
 
-export type TodayView = 'home' | 'calendar' | 'tasks';
 const tz = 'Asia/Shanghai';
 export const dayKey = (v: string | Date) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(
@@ -62,7 +62,6 @@ function dueTime(s: string | null) {
 function taskGroup(due: string | null, done: boolean, key: string) {
   return done ? '已完成' : !due ? '未定日期' : due < key ? '逾期' : due === key ? '今天' : '以后';
 }
-const taskFilters = ['未完成', '逾期', '今天', '以后', '未定日期', '已完成', '全部'] as const;
 function err(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
@@ -76,8 +75,9 @@ type TaskRow = {
   native?: WorkReminder;
 };
 export function TodayPage({
-  view,
+  location,
   onView,
+  onViewChange,
   onIntake,
   onCampaign,
   onScreening,
@@ -85,10 +85,12 @@ export function TodayPage({
   onSource,
   revision,
   readOnly = false,
+  backLabel,
   onBack,
 }: {
-  view: TodayView;
-  onView: (v: TodayView) => void;
+  location: TodayLocation;
+  onView: (location: TodayLocation) => void;
+  onViewChange: (location: TodayLocation) => void;
   onIntake: (s: IntakeStart) => void;
   onCampaign: (id?: string) => void;
   onScreening: (id:string,title:string) => void;
@@ -96,17 +98,21 @@ export function TodayPage({
   onSource: (s: TodayResult | null) => void;
   revision: number;
   readOnly?: boolean;
-  onBack?: () => void;
+  backLabel: string;
+  onBack: () => void;
 }) {
+  const {view} = location;
   const today = dayKey(new Date());
-  const [anchor, setAnchor] = useState(today);
-  const [mode, setMode] = useState<'日' | '周' | '月'>(() =>
+  const anchor = view === 'calendar' ? location.date ?? today : today;
+  const [preferredMode] = useState<'日' | '周'>(() =>
     window.matchMedia('(max-width: 760px)').matches ? '日' : '周',
   );
-  const [homeDay, setHomeDay] = useState(today);
+  const mode = (view === 'calendar' ? location.mode : undefined) ?? preferredMode;
+  const homeDay = view === 'home' ? location.date ?? today : today;
+  const setAnchor = (date: string) => onViewChange({view:'calendar',date,mode});
   const reduceMotion = useReducedMotion();
   const [saveError, setSaveError] = useState('');
-  const [filter, setFilter] = useState<(typeof taskFilters)[number]>('未完成');
+  const filter = view === 'tasks' ? location.filter ?? '未完成' : '未完成';
   const [openTask, setOpenTask] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -473,10 +479,10 @@ export function TodayPage({
           )}
         </div>
         <div className="crm-actions">
-          {view !== 'home' && onBack && (
+          {view !== 'home' && (
             <button className={btn} onClick={onBack}>
-              <ChevronLeft size={16} />
-              回原客户
+              <ChevronLeft size={16} aria-hidden="true" />
+              {backLabel}
             </button>
           )}
           <button
@@ -517,17 +523,14 @@ export function TodayPage({
               </h2>
               <button
                 className="crm-section-link"
-                onClick={() => {
-                  setAnchor(key);
-                  onView('calendar');
-                }}
+                onClick={() => onView({view:'calendar',date:key})}
               >
                 完整日历
                 <ChevronRight size={15} />
               </button>
             </header>
             <div className="crm-week crm-agenda-week" role="group" aria-label="未来七天">
-              {days.slice(0, 7).map((d) => dayButton(d, key, setHomeDay))}
+              {days.slice(0, 7).map((d) => dayButton(d, key, date => onViewChange({view:'home',date})))}
             </div>
             {agenda}
           </section>
@@ -542,10 +545,7 @@ export function TodayPage({
               </h2>
               <button
                 className="crm-section-link"
-                onClick={() => {
-                  setFilter('未完成');
-                  onView('tasks');
-                }}
+                onClick={() => onView({view:'tasks'})}
               >
                 全部待办
                 <ChevronRight size={15} />
@@ -617,8 +617,8 @@ export function TodayPage({
         <section className="crm-section">
           <LayoutGroup id="today-task-filters">
             <div className="crm-segments crm-filter-segments" role="group" aria-label="筛选待办">
-              {taskFilters.map((s) => (
-                <button aria-pressed={s === filter} key={s} onClick={() => setFilter(s)}>
+              {todayTaskFilters.map((s) => (
+                <button aria-pressed={s === filter} key={s} onClick={() => onViewChange({view:'tasks',filter:s})}>
                   {s === filter && (
                     <motion.span
                       className="crm-selection"
@@ -671,7 +671,7 @@ export function TodayPage({
             <LayoutGroup id="today-calendar-mode">
               <div className="crm-segments" role="group" aria-label="日历视图">
                 {(['日', '周', '月'] as const).map((v) => (
-                  <button key={v} aria-pressed={v === mode} onClick={() => setMode(v)}>
+                  <button key={v} aria-pressed={v === mode} onClick={() => onViewChange({view:'calendar',date:anchor,mode:v})}>
                     {v === mode && (
                       <motion.span
                         className="crm-selection"

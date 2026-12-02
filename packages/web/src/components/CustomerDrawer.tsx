@@ -5,7 +5,7 @@ import {
   type Interaction,
   RAPPORT_TAGS,
 } from '@insurance-crm/shared';
-import { Calendar, Check, Contact, Copy, Pencil, Phone, Star, Trash2, X } from 'lucide-react';
+import { Calendar, Check, ChevronLeft, Contact, Copy, Pencil, Phone, Star, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { type IcloudPreviewItem, type Customer360Response, type SyncStatusResponse, ApiRequestError, api } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
@@ -60,6 +60,7 @@ function PropertyRow({ label, children }: { label: string; children: React.React
 export function CustomerDrawer({
   customer,
   open,
+  backLabel,
   onClose,
   onQuick,
   onDial,
@@ -72,6 +73,7 @@ export function CustomerDrawer({
 }: {
   customer: DeskCustomer | null;
   open: boolean;
+  backLabel: string;
   onClose: () => void;
   onQuick: (c: DeskCustomer, o?: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
@@ -132,6 +134,8 @@ export function CustomerDrawer({
     setNoteAwaitingReceipt(false);
     setNoteKind('note');
     setCopied(false);
+    setContactPreview(null);
+    setEditOpen(false);
     setPendingDeleteIds(new Set());
   }, [customerId]);
 
@@ -316,11 +320,10 @@ export function CustomerDrawer({
                 <button
                   type="button"
                   onClick={close}
-                  aria-label="关闭详情"
                   autoFocus
-                  className="touch-icon-hit grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-[color:var(--muted-foreground)] transition-colors duration-120 hover:bg-[var(--hover)] hover:text-[color:var(--foreground)]"
+                  className={`${btn} shrink-0`}
                 >
-                  <X className="size-4" />
+                  <ChevronLeft size={16} aria-hidden="true" /> {backLabel}
                 </button>
               </div>
 
@@ -592,7 +595,11 @@ export function CustomerDrawer({
                               </p>
                               {it.campaign_id && <button className="crm-link" onClick={()=>onCampaign(it.campaign_id!)}>原活动</button>}
                               {detail?.campaign_review_links?.filter(l=>l.interaction_id===it.id && l.followup_id).map(l=>{
-                                const f=detail.followups.find(t=>t.id===l.followup_id);return f?<a className="crm-link" key={f.id} href={'#followup-'+f.id}>原待办 · {f.title}</a>:null;
+                                const f=detail.followups.find(t=>t.id===l.followup_id);
+                                return f && <a className="crm-link" key={f.id} href={'#followup-'+f.id} onClick={e=>{
+                                  e.preventDefault();
+                                  document.getElementById('followup-'+f.id)?.scrollIntoView({block:'nearest'});
+                                }}>原待办 · {f.title}</a>;
                               })}
                               {it.channel==='phone' && <button className="crm-link" onClick={()=>setAnnotation({interactionId:it.id,requestId:crypto.randomUUID(),text:'',pending:false})}>补充原通话</button>}
                               {annotation?.interactionId===it.id && <div className="crm-review"><label>补充原通话<textarea className={inputCls} value={annotation.text} disabled={busy || annotation.pending} onChange={e=>setAnnotation({...annotation,text:e.target.value})}/></label><div className="crm-actions"><button className={btn} disabled={busy} onClick={()=>setAnnotation(null)}>收起</button><button className={btnPrimary} disabled={busy || !annotation.text.trim()} onClick={()=>void submitAnnotation()}>{annotation.pending?'用原编号重试':'保存补充'}</button></div></div>}
@@ -650,12 +657,12 @@ export function CustomerDrawer({
           </div>
         )}
       </dialog>
-      {contactPreview && customer?.id === contactPreview.customer_id && <ConfirmContactWrite item={contactPreview}
+      {open && contactPreview && customer?.id === contactPreview.customer_id && <ConfirmContactWrite item={contactPreview}
         onClose={()=>setContactPreview(null)} onToast={onToast}/>}
 
       <EditCustomerDialog
         customer={editOpen && c ? c : null}
-        open={editOpen && Boolean(c)}
+        open={open && editOpen && Boolean(c)}
         onClose={() => setEditOpen(false)}
         onSave={async (patch) => {
           if (!c) return;

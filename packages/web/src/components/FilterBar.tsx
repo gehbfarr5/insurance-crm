@@ -1,6 +1,6 @@
 import type { CallFilter, DeskSortField, FollowupView } from '@insurance-crm/shared';
 import { ArrowDown, ArrowUp, ChevronDown, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
-import { type ReactNode, useId, useState } from 'react';
+import { type ReactNode, useEffect, useId, useState } from 'react';
 import { ADDRESS_PRESETS, AGE_PRESETS, type DeskFilters, PREMIUM_PRESETS } from '../lib/desk-filters.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, btnPrimary, chipCls, inputCls, selectCls } from '../lib/ui.js';
@@ -45,12 +45,14 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function FilterBar({
+  active,
   filters,
   total,
   viewCounts,
   onChange,
   onReset,
 }: {
+  active: boolean;
   filters: DeskFilters;
   total: number;
   viewCounts?: Record<FollowupView, number>;
@@ -59,7 +61,10 @@ export function FilterBar({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const { ref, close } = useDialogControl(sheetOpen, () => setSheetOpen(false));
+  const { ref, close } = useDialogControl(active && sheetOpen, () => setSheetOpen(false));
+  useEffect(() => {
+    if (!active) setSheetOpen(false);
+  }, [active]);
   const sheetTitleId = useId();
 
   const viewOptions: ReadonlyArray<{ value: FollowupView; label: string; count?: number }> = [

@@ -1,8 +1,7 @@
 import { MotionConfig, motion } from 'motion/react';
-import { CalendarDays, Settings, UsersRound } from 'lucide-react';
+import { CalendarDays, ChevronLeft, LogOut, Settings, UsersRound } from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
-import { LogOut } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ApiUnauthorizedError,
   type DashboardResponse,
@@ -19,7 +18,7 @@ import { BottomToastHost } from './components/BottomToastHost.js';
 import { CampaignsPage } from './components/CampaignsPage.js';
 import { DeskPage } from './components/DeskPage.js';
 import { KjgxCapsule, KjgxPanel } from './components/KjgxPanel.js';
-import { TodayPage, type TodayView } from './components/TodayPage.js';
+import { TodayPage } from './components/TodayPage.js';
 import { IntakePanel, type IntakeStart } from './components/IntakePanel.js';
 import {
   CallRecorder,
@@ -37,9 +36,12 @@ import { hasTodayCache } from './lib/today-cache.js';
 import { ConnectionStatusBar, useGoogleConnection } from './components/ConnectionStatusBar.js';
 import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
-import { btnPrimary, inputCls } from './lib/ui.js';
+import { btn, btnPrimary, inputCls } from './lib/ui.js';
+import { loadFilters } from './lib/desk-filters.js';
+import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation } from './lib/workspace-navigation.js';
 
-type Page = 'today' | 'desk' | 'campaigns' | 'sync';
+const todayHome = { page: 'today', location: { view: 'home' } } as const;
+const workCalendar = { page: 'today', location: { view: 'calendar' } } as const;
 
 export function App() {
   const [session, setSession] = useState({version: 0, message: ''});
@@ -65,17 +67,25 @@ export function App() {
 
 function Workspace({initialMessage}: {initialMessage: string}) {
   const [auth, setAuth] = useState<'checking' | 'cached' | 'ok' | 'required'>('checking');
-  const [page, setPage] = useState<Page>(() => (readCall() ? 'desk' : 'today'));
-  const [view, setView] = useState<TodayView>('home');
-  const [cameFromDesk, setCameFromDesk] = useState(false);
-  const [focus, setFocus] = useState<{ id: string; sequence: number } | null>(null);
-  const [campaignFocus, setCampaignFocus] = useState<{ id: string; sequence: number } | null>(null);
+  const [call, setCall] = useState<CallDraft | null>(readCall);
+  const [initialDesk] = useState<DeskLocation>(() => ({ filters: loadFilters(), offset: 0, screening: null }));
+  const { route, entryId, list, previous, onListReady, open, replace, back } = useWorkspaceNavigation(
+    call ? { page: 'desk', list: initialDesk, customerId: null } : todayHome,
+  );
+  const { page } = route;
+  const lastDesk = useRef(initialDesk);
+  const lastLiveDesk = useRef(initialDesk);
+  const listLocation = route.page === 'desk' ? route.list : lastDesk.current;
+  useLayoutEffect(() => {
+    if (route.page !== 'desk') return;
+    lastDesk.current = route.list;
+    if (!route.list.screening) lastLiveDesk.current = route.list;
+  }, [route]);
+  const backLabel = workspaceBackLabel(previous);
   const [source, setSource] = useState<TodayResult | null>(null);
   const [revision, setRevision] = useState(0);
-  const [screeningFocus, setScreeningFocus] = useState<{id:string;name:string} | null>(null);
   const [intake, setIntake] = useState<IntakeStart | null>(null);
-  const [call, setCall] = useState<CallDraft | null>(readCall);
-  const [showCall, setShowCall] = useState(() => Boolean(readCall()));
+  const [showCall, setShowCall] = useState(() => Boolean(call));
   const [authFailure, setAuthFailure] = useState('');
   const callRef = useRef<CallDraft | null>(call);
   function saveCall(d: CallDraft) {
@@ -126,17 +136,27 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   }, []);
   const changed = useCallback(() => setRevision((n) => n + 1), []);
   function customer(id: string) {
-    setPage('desk');
-    setFocus({ id, sequence: Date.now() });
+    if (route.page === 'desk' && route.customerId === id) return;
+    open({ page: 'desk', list: listLocation, customerId: id });
   }
   function activity(id?: string) {
-    setCampaignFocus(id ? { id, sequence: Date.now() } : null);
-    goto('campaigns');
+    if (route.page === 'campaigns' && route.activityId === (id ?? null)) return;
+    setCampaignsMounted(true);
+    open({ page: 'campaigns', activityId: id ?? null });
   }
   function openCalendar() {
-    setCameFromDesk(true);
-    setView('calendar');
-    setPage('today');
+    open(workCalendar);
+  }
+  function screeningList(screening: NonNullable<DeskLocation['screening']>) {
+    open({ page: 'desk', list: { ...listLocation, screening, offset: 0 }, customerId: null });
+  }
+  function liveList() {
+    const live = { page: 'desk', list: lastLiveDesk.current, customerId: null } as const;
+    if (previous?.page === 'desk' && !previous.customerId && !previous.list.screening) {
+      back(live);
+    } else {
+      open(live);
+    }
   }
 
   const [campaignsMounted, setCampaignsMounted] = useState(false);
@@ -144,6 +164,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
+  useEffect(() => {
+    if (page !== 'sync') setKjgxOpen(false);
+  }, [page]);
   const [loginToken, setLoginToken] = useState('');
   const [loginError, setLoginError] = useState<string | null>(initialMessage || null);
 
@@ -213,12 +236,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const kjgx = useKjgxConnection(auth === 'ok');
   const google = useGoogleConnection(auth === 'ok');
 
-  const goto = (p: Page) => {
-    setPage(p);
-    if (p === 'campaigns') setCampaignsMounted(true);
-    if (p === 'sync') setSyncMounted(true);
-  };
-
   if (auth === 'required') {
     return (
       <main className="grid min-h-dvh place-items-center bg-[var(--background)] p-4">
@@ -287,9 +304,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const currentPage = cachedOnly ? 'today' : page;
   const primary = currentPage === 'campaigns' ? 'today' : currentPage;
   function navigate(p: 'today' | 'desk') {
-    setCameFromDesk(false);
-    if (p === 'today') setView('home');
-    goto(p);
+    if (p === 'today' && (route.page !== 'today' || route.location.view !== 'home')) open(todayHome);
+    if (p === 'desk' && (route.page !== 'desk' || route.customerId)) {
+      open({ page: 'desk', list: listLocation, customerId: null });
+    }
   }
   return (
     <MotionConfig reducedMotion="user">
@@ -309,7 +327,11 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             disabled={cachedOnly}
             aria-label="设置 · 连接与同步"
             aria-current={page === 'sync' ? 'page' : undefined}
-            onClick={() => goto('sync')}
+            onClick={() => {
+              if (route.page === 'sync') return;
+              setSyncMounted(true);
+              open({ page: 'sync' });
+            }}
           >
             <Settings size={18} />
             <span>设置</span>
@@ -332,30 +354,42 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       <main className="crm-content">
         {currentPage === 'today' && (
           <TodayPage
-            view={view}
-            onView={setView}
-            onScreening={(id,name) => { setScreeningFocus({id,name}); setPage('desk'); }}
+            location={route.page === 'today' ? route.location : todayHome.location}
+            onView={location => open({ page: 'today', location })}
+            onViewChange={location => {
+              if (route.page === 'today') replace({ page: 'today', location });
+            }}
+            onScreening={(id, name) => screeningList({ id, name })}
             readOnly={cachedOnly}
             onIntake={v => { if (!cachedOnly) setIntake(v); }}
             onCampaign={id => { if (!cachedOnly) activity(id); }}
             onCustomer={id => { if (!cachedOnly) customer(id); }}
             onSource={setSource}
             revision={revision}
-            onBack={
-              cameFromDesk
-                ? () => {
-                    setCameFromDesk(false);
-                    setPage('desk');
-                  }
-                : undefined
-            }
+            backLabel={previous ? backLabel : '返回 Today'}
+            onBack={() => back(todayHome)}
           />
         )}
         {!cachedOnly && <div hidden={page !== 'desk'}>
           <DeskPage
-            screeningFocus={screeningFocus}
+            location={listLocation}
+            listRef={list}
+            onListReady={onListReady}
             active={page === 'desk'}
-            focus={focus}
+            customerId={route.page === 'desk' ? route.customerId : null}
+            backLabel={previous ? backLabel : '返回客户列表'}
+            canReturn={!!previous}
+            onReturn={() => back(todayHome)}
+            onCloseCustomer={() => {
+              if (route.page === 'desk' && route.customerId) {
+                back({ page: 'desk', list: listLocation, customerId: null });
+              }
+            }}
+            onCustomer={customer}
+            onListChange={list => {
+              if (route.page === 'desk') replace({ ...route, list });
+            }}
+            onScreening={screening => { if (screening) screeningList(screening); else liveList(); }}
             revision={revision}
             onOpenMemo={(person) => setIntake({ person })}
             onCalendar={openCalendar}
@@ -370,18 +404,13 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         {!cachedOnly && campaignsMounted && (
           <div hidden={page !== 'campaigns'}>
             <div className="crm-subnav">
-              <button
-                className="crm-link"
-                onClick={() => {
-                  setPage('today');
-                  setView('calendar');
-                }}
-              >
-                ← 返回工作日历
+              <button className={btn} onClick={() => back(workCalendar)}>
+                <ChevronLeft size={16} aria-hidden="true" /> {previous ? backLabel : '返回工作日历'}
               </button>
             </div>
             <CampaignsPage
-              focus={campaignFocus}
+              selectedId={route.page === 'campaigns' ? route.activityId : null}
+              onSelect={activityId => replace({ page: 'campaigns', activityId }, entryId)}
               onCustomer={customer}
               onToast={toast}
               onUnauthorized={onUnauthorized}
@@ -392,6 +421,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           <div hidden={page !== 'sync'}>
             <div className="crm-desk-header">
               <div>
+                <button className={btn} onClick={() => back(todayHome)}>
+                  <ChevronLeft size={16} aria-hidden="true" /> {previous ? backLabel : '返回 Today'}
+                </button>
                 <p className="crm-eyebrow">设置</p>
                 <h1>连接与同步</h1>
               </div>
@@ -421,7 +453,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         />
       )}
       <KjgxPanel
-        open={!cachedOnly && kjgxOpen}
+        open={!cachedOnly && page === 'sync' && kjgxOpen}
         onClose={() => setKjgxOpen(false)}
         state={kjgx.state}
         status={kjgx.status}
