@@ -45,7 +45,7 @@ function entries(cal: InstanceType<typeof ICAL.Component>, href: string, collect
 export interface WorkCalendar {
   list(from: string, to: string): Promise<CalendarEntry[]>;
   get(id: string): Promise<CalendarEntry>;
-  resolveBinding?(binding:EventBinding):Promise<CalendarEntry>;
+  resolveBinding?(binding:EventBinding,originalStart:string):Promise<CalendarEntry>;
   update(item: IntakeItem, dispatch?:()=>void): Promise<CalendarEntry>;
   // Existing read/update-only adapters may still be used with creation disabled.
   createTarget?(itemId:string):Promise<string>;
@@ -66,7 +66,7 @@ export class AppleWorkCalendar implements WorkCalendar {
         address = appleUrl(res.headers.get('location')!, address);
         continue;
       }
-      if (res.status === 412) throw new ConflictError('日历版本已变，请重新预览');
+      if (res.status === 412 && method==='PUT') throw new ConflictError('日历版本已变，请重新预览');
       if (!res.ok) throw new Error('iCloud 日历 HTTP ' + res.status);
       return {res,address};
     }
@@ -126,15 +126,19 @@ export class AppleWorkCalendar implements WorkCalendar {
     return {item:items[0],cal,target};
   }
   async get(id: string) { return (await this.original(id)).item; }
-  async resolveBinding(binding:EventBinding) {
+  async resolveBinding(binding:EventBinding,originalStart:string) {
     const collection=await this.findCollection();
     if (binding.recurrence_id || binding.calendar_id!==collection || !binding.event_uid) {
       throw new ValidationError('原活动须绑定到工作日历的单一场次');
     }
-    const uid=binding.event_uid.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const at=Date.parse(originalStart);
+    if (!Number.isFinite(at)) throw new ValidationError('原活动缺少已核对的开始时间，请重新关联工作日历场次');
+    // Apple CalDAV accepts time-range REPORT; it returns 412 for UID prop-filter queries.
+    // Only the stored UID, never another event at a similar time, establishes identity.
+    const bounds='start="'+utcStamp(new Date(at-1000).toISOString())+'" end="'+utcStamp(new Date(at+1000).toISOString())+'"';
     const body='<c:calendar-query '+namespaces+'><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter>'+
-      '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID">'+
-      '<c:text-match collation="i;ascii-casemap">'+uid+'</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
+      '<c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range '+bounds+'/>'+
+      '</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
     const {rows}=await this.xml(collection,'REPORT','1',body);
     const matches=rows.flatMap(row=>{
       const p=props(row), data=p['calendar-data'];

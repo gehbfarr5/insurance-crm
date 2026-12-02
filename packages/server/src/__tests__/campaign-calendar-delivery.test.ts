@@ -87,6 +87,7 @@ describe('background updates of the existing bound campaign event',()=>{
     f.interrupt();await f.worker.run();
     const [row]=(await f.journal.list()).items;
     expect(row.status).toBe('needs_review');
+    f.calendar.resolveBinding=async()=>{throw new Error('原场次已移出已知窗口，应通过原资源编号读回');};
     expect((await f.worker.reconcile(row.id))?.status).toBe('verified');
     expect(f.writes).toEqual(['"1"']);
     expect((await f.store.getCampaignBinding(campaign.id))?.etag).toBe('"2"');
@@ -121,7 +122,7 @@ describe('background updates of the existing bound campaign event',()=>{
 });
 
 describe('work-calendar UID resolution',()=>{
-  it('queries the bound calendar by escaped UID, discards substring matches, and checks a fresh original GET',async()=>{
+  it('queries only the original time slot, discards different UIDs, and checks a fresh original GET',async()=>{
     const uid='fixture&exact',collection='https://caldav.icloud.com/work/';
     const ics=(value:string)=>'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:'+value+'\r\nSUMMARY:活动\r\nDTSTART:20261208T020000Z\r\nDTEND:20261208T031500Z\r\nEND:VEVENT\r\nEND:VCALENDAR';
     const part=(href:string,props:string)=>'<d:response><d:href>'+href+'</d:href><d:propstat><d:prop>'+props+'</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>';
@@ -134,7 +135,8 @@ describe('work-calendar UID resolution',()=>{
         return multi(part('/work/','<d:displayname>工作</d:displayname><d:resourcetype><c:calendar/></d:resourcetype>'));
       }
       if(options?.method==='REPORT'){
-        expect(path).toBe('/work/');expect(String(options.body)).toContain('fixture&amp;exact');
+        expect(path).toBe('/work/');expect(String(options.body)).toContain('start="20261208T015959Z" end="20261208T020001Z"');
+        expect(String(options.body)).not.toContain('prop-filter');
         const resource=(id:string,uidValue:string)=>part('/work/'+id+'.ics','<d:getetag>"1"</d:getetag><c:calendar-data><![CDATA['+ics(uidValue)+']]></c:calendar-data>');
         return multi(resource('similar',uid+'-old')+resource('exact',uid));
       }
@@ -142,7 +144,7 @@ describe('work-calendar UID resolution',()=>{
       return new Response(ics(uid),{headers:{etag:'"current"'}});
     });
     const calendar=new AppleWorkCalendar('fixture','fixture',dav);
-    expect(await calendar.resolveBinding({calendar_id:collection,event_uid:uid})).toMatchObject({id:collection+'exact.ics',uid,etag:'"current"'});
-    await expect(calendar.resolveBinding({calendar_id:collection,event_uid:uid,recurrence_id:'instance'})).rejects.toThrow('单一场次');
+    expect(await calendar.resolveBinding({calendar_id:collection,event_uid:uid},initialStart)).toMatchObject({id:collection+'exact.ics',uid,etag:'"current"'});
+    await expect(calendar.resolveBinding({calendar_id:collection,event_uid:uid,recurrence_id:'instance'},initialStart)).rejects.toThrow('单一场次');
   });
 });

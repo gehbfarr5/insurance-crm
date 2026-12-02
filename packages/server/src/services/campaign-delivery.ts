@@ -102,11 +102,12 @@ export class CampaignDeliveryWorker {
     try {
       if (!this.calendar?.resolveBinding) throw new ValidationError('未连接可按原活动编号定位的工作日历');
       const current=await this.bindingFor(row.work);
-      let event=await this.calendar.resolveBinding(current);
+      let plan=row.work.plan;
+      let event=plan ? await this.calendar.get(plan.targetId) :
+        await this.calendar.resolveBinding(current,typeof row.before.event_date==='string' ? row.before.event_date : '');
       if (!event.editable || event.all_day || event.recurrence_id || !event.etag ||
         event.uid!==current.event_uid || event.calendar_id!==current.calendar_id) throw new ValidationError('原日程须属于同一工作日历且可单独更新');
       seed.observed={id:event.id,uid:event.uid,etag:event.etag,...values(event)};
-      let plan=row.work.plan;
       if (!plan) {
         if (current.etag!==event.etag) throw new ConflictError('原日程版本已变化，请核对手机与 CRM 上的原场次');
         if (readOnly) throw new ValidationError('已核对原日程，本次修改尚未派发，可重新排队');
