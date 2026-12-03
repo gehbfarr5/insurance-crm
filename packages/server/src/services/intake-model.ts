@@ -12,6 +12,20 @@ const verified = new Set<ProviderId>();
 const lastFailure = new Map<ProviderId,string>();
 class ProviderResponseError extends Error {}
 const providerNames = {deepseek:'DeepSeek', antigravity:'Antigravity CLI', custom:'自定义兼容 API'};
+const workerQueryEnvelope = z.object({items:z.tuple([]), question:z.string().min(1).max(60000)}).strict();
+
+async function queryViaAntigravity(instructions: string, text: string) {
+  // The installed CLI worker validates every response against the intake envelope.
+  const example = JSON.stringify({items:[], question:JSON.stringify({kind:'clarify', question:'请补充要查询的日期范围。'})});
+  const wrapped = [
+    '根据下方规则生成查询 JSON 对象，再把它序列化为外层 question 字符串。',
+    '外层只输出 items 和 question，items 固定为空数组。格式示例：' + example,
+    '以下规则约束 question 字符串内的 JSON 对象：',
+    instructions,
+  ].join('\n');
+  const raw = await requestWorkerDraft('antigravity', wrapped, text);
+  return workerQueryEnvelope.parse(JSON.parse(raw)).question;
+}
 
 export function intakeInstructions() {
     const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
@@ -62,7 +76,7 @@ function apiPrompt(endpoint: string, model: string, key: string): JsonPrompt {
   return (instructions, text) => client.complete(instructions, text);
 }
 
-function provider(id: ProviderId): JsonPrompt | undefined {
+function provider(id: ProviderId, forQuery = false): JsonPrompt | undefined {
   if (id === 'deepseek' && process.env.CRM_DEEPSEEK_API_KEY) {
     return apiPrompt('https://api.deepseek.com/chat/completions',
       process.env.CRM_DEEPSEEK_MODEL || 'deepseek-flash', process.env.CRM_DEEPSEEK_API_KEY);
@@ -71,6 +85,7 @@ function provider(id: ProviderId): JsonPrompt | undefined {
     return apiPrompt(process.env.CRM_MODEL_ENDPOINT, process.env.CRM_MODEL_NAME, process.env.CRM_MODEL_KEY);
   }
   if (workerAvailable(id)) {
+    if (forQuery && id === 'antigravity') return queryViaAntigravity;
     return (instructions, text) => requestWorkerDraft(id, instructions, text);
   }
   return undefined;
@@ -94,7 +109,7 @@ function firstConfiguredProvider() {
 
 export function configuredJsonPrompt(): JsonPrompt | undefined {
   const id = firstConfiguredProvider();
-  return id && provider(id);
+  return id && provider(id, true);
 }
 
 export function configuredIntakeModel(preferred?: ProviderId): IntakeModel | undefined {

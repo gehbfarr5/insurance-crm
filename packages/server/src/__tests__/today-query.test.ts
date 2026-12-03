@@ -60,6 +60,43 @@ describe('Today read-only query', () => {
     expect(result).toMatchObject({ kind: 'calendar', calendar });
   });
 
+  it('reads through the installed Antigravity worker intake schema without creating a draft', async () => {
+    vi.stubEnv('CRM_INTAKE_WORKER_TOKEN', 'today-synthetic-worker');
+    vi.stubEnv('CRM_DEEPSEEK_API_KEY', '');
+    const fixture = await buildApp({ storage: 'memory', authMode: 'dev', vault: vault() });
+    const worker = { authorization: 'Bearer today-synthetic-worker' };
+    const claim = () => fixture.app.inject({
+      method: 'POST', url: '/intake-worker/v1/claim', headers: worker, payload: { providers: ['antigravity'] },
+    });
+    try {
+      expect((await claim()).json().job).toBeNull();
+      const text = '筛选住在云岑合成演练路的客户';
+      const response = fixture.app.inject({ method: 'POST', url: '/api/v1/today/query', payload: { text } }).then(result => result);
+      const job = await vi.waitFor(async () => {
+        const pending = (await claim()).json().job;
+        expect(pending).not.toBeNull();
+        return pending;
+      });
+      const report = await fixture.app.inject({
+        method: 'POST', url: '/intake-worker/v1/result', headers: worker,
+        payload: { id: job.id, raw: JSON.stringify({ items: [], question: JSON.stringify({
+          kind: 'screening', filters: { address_query: '云岑合成演练路' },
+        }) }) },
+      });
+      const answer = await response;
+      expect(job.text).toBe(text);
+      expect(job.instructions).toContain('items 固定为空数组');
+      expect(job.instructions).toContain('北京时间');
+      expect(report.statusCode).toBe(200);
+      expect(answer.statusCode).toBe(200);
+      expect(answer.json()).toMatchObject({ kind: 'screening', total: 0, items: [] });
+      expect(await fixture.store.listMemos()).toHaveLength(0);
+    } finally {
+      await fixture.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('validates model output before accessing records and distinguishes missing configuration', async () => {
     const store = new InMemoryDemoStore(vault());
     const planner = { readCalendar: vi.fn() };
