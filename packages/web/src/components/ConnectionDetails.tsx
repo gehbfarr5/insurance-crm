@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { req } from '../api.js';
 import { googleReading, probeIntervalMs, stateLabel, type GoogleStatus } from '../lib/connection-status.js';
 import { ProviderChoice, chosenProvider } from './ProviderChoice.js';
+import './settings.css';
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
@@ -54,24 +55,28 @@ export function ConnectionDetails({ active }: { active: boolean }) {
   const google = snapshot.data;
   const reading = googleReading(google, snapshot.lastSuccess, snapshot.failed);
   return (
-    <div className="crm-today crm-connection">
-      <section className="crm-section">
-        <h2>自然语言整理</h2>
-        <ProviderChoice value={provider} onChange={setProvider} />
+    <>
+      <section className="crm-settings-group" aria-labelledby="settings-provider">
+        <h2 id="settings-provider">自然语言整理</h2>
+        <div className="crm-settings-row">
+          <ProviderChoice value={provider} onChange={setProvider} />
+        </div>
       </section>
-      <section className="crm-section">
-        <h2>Google 备用连接</h2>
-        <p role="status">{stateLabel[reading.state]} · {reading.detail}</p>
-        {reading.lastSuccess && <p>最近成功读取 {timeFormat.format(reading.lastSuccess)}</p>}
-        {google && <ul>
-          {Object.entries(google.write_gates).map(([key, v]) => (
-            <li key={key}>
-              {{ contacts: '联系人', calendar: '日历', tasks: '待办' }[key]} ·{' '}
-              {v ? '写入开关开启，仍按批准的单项范围执行' : '写入关闭'}
-            </li>
+      <section className="crm-settings-group" aria-labelledby="settings-google">
+        <h2 id="settings-google">Google 备用连接</h2>
+        <div className="crm-settings-row">
+          <p role="status">{stateLabel[reading.state]} · {reading.detail}</p>
+          {reading.lastSuccess && <p className="crm-settings-meta">最近成功读取 {timeFormat.format(reading.lastSuccess)}</p>}
+        </div>
+        {google && <dl>
+          {Object.entries(google.write_gates).map(([key, enabled]) => (
+            <div key={key} className="crm-settings-row crm-settings-status">
+              <dt>{{ contacts: '联系人', calendar: '日历', tasks: '待办' }[key]}</dt>
+              <dd>{enabled ? '写入开关开启，按已批准范围执行' : '写入关闭'}</dd>
+            </div>
           ))}
-        </ul>}
+        </dl>}
       </section>
-    </div>
+    </>
   );
 }

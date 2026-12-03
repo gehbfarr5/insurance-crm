@@ -30,12 +30,12 @@ const JOB_TYPE_LABEL: Record<string, string> = {
 
 function Section({ title, aside, children }: { title: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="rounded-xl border border-[var(--card-border)] bg-[var(--card)]">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--card-border)] px-5 py-3">
-        <h2 className="text-[16px] font-semibold">{title}</h2>
+    <section className="crm-settings-group">
+      <header className="crm-settings-group-head">
+        <h2>{title}</h2>
         {aside}
       </header>
-      <div className="p-5">{children}</div>
+      <div className="crm-settings-row">{children}</div>
     </section>
   );
 }
@@ -427,10 +427,10 @@ export function SyncPage({
   onChanged: () => void;
 }) {
   return (
-    <div className="mx-auto max-w-5xl space-y-5 px-3.5 py-4 md:px-6 md:py-6">
+    <>
       <JobsSection onToast={onToast} onChanged={onChanged} />
       <ContactsSection sync={sync} onToast={onToast} />
       <RemindersSection sync={sync} onToast={onToast} />
-    </div>
+    </>
   );
 }

@@ -431,13 +431,12 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           </div>
         )}
         {syncMounted && (
-          <div hidden={page !== 'sync'}>
-            <div className="crm-desk-header">
+          <div className="crm-settings" hidden={page !== 'sync'}>
+            <div className="crm-desk-header crm-settings-head">
               <div>
                 <button className={btn} onClick={() => back(todayHome)}>
                   <ChevronLeft size={16} aria-hidden="true" /> {!cachedOnly && previous ? backLabel : '返回 Today'}
                 </button>
-                <p className="crm-eyebrow">设置</p>
                 <h1>连接与同步</h1>
               </div>
               <div className="crm-actions flex-wrap">
@@ -447,15 +446,15 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                 </button>}
               </div>
             </div>
-            {!cachedOnly && <>
+            {!cachedOnly && <div className="crm-settings-groups">
               {stats && (
-                <p className="crm-subnav">
+                <p className="crm-settings-meta">
                   {stats.pending_kjgx_jobs} 项待回写 · {stats.open_conflicts} 项待核对
                 </p>
               )}
               <ConnectionDetails active={page === 'sync'} />
               <SyncPage sync={syncStatus} onToast={toast} onChanged={() => { void refreshMeta(); void refreshSync(); }} />
-            </>}
+            </div>}
           </div>
         )}
       </main>
