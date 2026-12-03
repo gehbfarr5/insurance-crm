@@ -62,6 +62,7 @@ function PropertyRow({ label, children }: { label: string; children: React.React
 export function CustomerDrawer({
   customer,
   open,
+  pointer,
   backLabel,
   onClose,
   onQuick,
@@ -76,6 +77,7 @@ export function CustomerDrawer({
 }: {
   customer: DeskCustomer | null;
   open: boolean;
+  pointer: boolean;
   backLabel: string;
   onClose: () => void;
   onQuick: (c: DeskCustomer, o?: QuickOutcome) => void;
@@ -94,7 +96,7 @@ export function CustomerDrawer({
 }) {
   const [docked,setDocked]=useState(()=>window.matchMedia('(min-width: 1000px)').matches);
   useEffect(()=>{const query=window.matchMedia('(min-width: 1000px)');const change=()=>setDocked(query.matches);query.addEventListener('change',change);return ()=>query.removeEventListener('change',change);},[]);
-  const { ref, close } = useDialogControl(open, onClose,docked);
+  const { ref, close } = useDialogControl(open, onClose, docked, !pointer);
   const titleId = useId();
   const [detail, setDetail] = useState<Customer360Response | null>(null);
   const [annotation,setAnnotation]=useState<{interactionId:string;requestId:string;text:string;pending:boolean}|null>(null);
@@ -275,7 +277,7 @@ export function CustomerDrawer({
 
   return (
     <>
-      <dialog ref={ref} className="drawer crm-customer-drawer" aria-labelledby={titleId}>
+      <dialog ref={ref} className="drawer crm-customer-drawer" data-pointer={pointer || undefined} aria-labelledby={titleId}>
         {customer && (
           <div className="flex min-h-full flex-col pb-[env(safe-area-inset-bottom)]">
             <header className="sticky top-0 z-10 space-y-3 border-b border-[var(--card-border)] bg-[var(--surface-elevated)] px-4 py-3.5 md:px-6 md:py-4">
@@ -339,7 +341,7 @@ export function CustomerDrawer({
                   type="button"
                   onClick={copyCard}
                   disabled={!detail}
-                  className={`${btnPrimary} w-full whitespace-nowrap md:w-auto`}
+                  className={`${btn} w-full whitespace-nowrap md:w-auto`}
                 >
                   {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                   复制完整信息卡

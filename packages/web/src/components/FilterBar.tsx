@@ -1,10 +1,11 @@
 import type { CallFilter, DeskSortField, FollowupView } from '@insurance-crm/shared';
-import { ArrowDown, ArrowUp, ChevronDown, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
-import { type ReactNode, useEffect, useId, useState } from 'react';
+import { ArrowDown, ArrowUp, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { ADDRESS_PRESETS, AGE_PRESETS, type DeskFilters, PREMIUM_PRESETS } from '../lib/desk-filters.js';
 import { useDialogControl } from '../lib/dialog.js';
-import { btn, btnPrimary, chipCls, inputCls, selectCls } from '../lib/ui.js';
-import { Collapsible, Segmented } from './Motion.js';
+import { btn, btnGhost, btnPrimary, chipCls, inputCls, selectCls } from '../lib/ui.js';
+import { Segmented } from './Motion.js';
+import './desk.css';
 
 const GENDER_OPTIONS = [
   { value: '', label: '全部' },
@@ -35,15 +36,6 @@ const CALL_LABELS: Record<CallFilter, string> = {
   invited: '已邀约',
 };
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex items-center gap-2">
-      <span className="w-[3.2em] shrink-0 text-[13px] text-[color:var(--muted-foreground)]">{label}</span>
-      <div className="flex flex-wrap items-center gap-1.5">{children}</div>
-    </div>
-  );
-}
-
 export function FilterBar({
   active,
   filters,
@@ -59,13 +51,45 @@ export function FilterBar({
   onChange: (patch: Partial<DeskFilters>) => void;
   onReset: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const { ref, close } = useDialogControl(active && sheetOpen, () => setSheetOpen(false));
-  useEffect(() => {
-    if (!active) setSheetOpen(false);
-  }, [active]);
+  const [panel, setPanel] = useState<{ desktop: boolean; pointer: boolean } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { ref, close } = useDialogControl(active && panel !== null, () => setPanel(null), panel?.desktop, true);
   const sheetTitleId = useId();
+  const panelId = useId();
+
+  useEffect(() => {
+    if (!active) setPanel(null);
+    if (!active || !panel) return;
+    const layout = window.matchMedia('(min-width: 48rem)');
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !ref.current?.contains(event.target) && !triggerRef.current?.contains(event.target)) close();
+    };
+    layout.addEventListener('change', close);
+    if (panel.desktop) document.addEventListener('pointerdown', dismissOutside, true);
+    return () => {
+      layout.removeEventListener('change', close);
+      document.removeEventListener('pointerdown', dismissOutside, true);
+    };
+  }, [active, panel, close, ref]);
+
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    const toolbar = dialog?.parentElement;
+    if (!panel?.desktop || !dialog || !toolbar) return;
+    const fitViewport = () => {
+      const room = window.innerHeight - toolbar.getBoundingClientRect().bottom - 14;
+      dialog.style.setProperty('--filter-panel-space', Math.max(0, room) + 'px');
+    };
+    const observer = new ResizeObserver(fitViewport);
+    observer.observe(toolbar);
+    window.addEventListener('resize', fitViewport);
+    fitViewport();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', fitViewport);
+      dialog.style.removeProperty('--filter-panel-space');
+    };
+  }, [panel, ref]);
 
   const viewOptions: ReadonlyArray<{ value: FollowupView; label: string; count?: number }> = [
     { value: 'all', label: '全部', count: viewCounts?.all },
@@ -102,296 +126,44 @@ export function FilterBar({
   }
 
   return (
-    <>
-      {/* Desktop compact view-bar + collapsible filter drawer */}
-      <div className="hidden border-b border-[var(--card-border)] bg-[var(--card)] md:block">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5">
-          <Segmented
-            label="跟进视图"
-            value={filters.view}
-            options={viewOptions}
-            onChange={(v) => onChange({ view: v })}
-          />
-
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="relative block">
-              <span className="sr-only">搜索姓名、手机或地址</span>
-              <Search
-                aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[color:var(--muted-foreground)]"
-              />
-              <input
-                type="search"
-                value={filters.query}
-                onChange={(e) => onChange({ query: e.target.value })}
-                placeholder="搜索姓名 / 手机 / 地址"
-                className={`${inputCls} w-56 pl-8`}
-              />
-            </label>
-
-            <div className="flex items-center gap-1">
-              <select
-                aria-label="排序字段"
-                value={filters.sortBy}
-                onChange={(e) => onChange({ sortBy: e.target.value as DeskSortField })}
-                className={`${selectCls} pr-6`}
-              >
-                {SORT_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => onChange({ sortDir: filters.sortDir === 'desc' ? 'asc' : 'desc' })}
-                aria-label={filters.sortDir === 'desc' ? '当前降序，点击改为升序' : '当前升序，点击改为降序'}
-                className={`${btn} w-8 px-0`}
-              >
-                {filters.sortDir === 'desc' ? <ArrowDown className="size-3.5" /> : <ArrowUp className="size-3.5" />}
-              </button>
-            </div>
-
-            <button
-              type="button"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((v) => !v)}
-              className={`${btn} ${expanded || activeChips.length > 0 ? 'border-[var(--primary-soft-border)] bg-[var(--primary-soft-bg)] text-[color:var(--primary-soft-fg)]' : ''}`}
-            >
-              <SlidersHorizontal className="size-3.5" />
-              <span>筛选</span>
-              {activeChips.length > 0 && (
-                <span className="tnum inline-flex h-4 min-w-4 items-center justify-center rounded bg-[var(--primary)] px-1 text-[13px] leading-none font-medium text-[color:var(--primary-foreground)]">
-                  {activeChips.length}
-                </span>
-              )}
-              <ChevronDown
-                className={`size-3.5 opacity-70 transition-transform duration-180 ease-[cubic-bezier(0.2,0,0,1)] ${
-                  expanded ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {(activeChips.length > 0 || filters.query || filters.view !== 'all') && (
-              <button type="button" onClick={onReset} className={btn}>
-                <RotateCcw className="size-3.5" />
-                重置
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Active filter summary chips when advanced drawer is collapsed */}
-        {!expanded && activeChips.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--card-border)] bg-[var(--surface-subtle)] px-6 py-1.5">
-            <span className="text-[13px] text-[color:var(--muted-foreground)]">已选：</span>
-            {activeChips.map((ch) => (
-              <button
-                key={ch.key}
-                type="button"
-                onClick={ch.clear}
-                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--primary-soft-border)] bg-[var(--primary-soft-bg)] px-2 text-[13px] text-[color:var(--primary-soft-fg)] transition-colors duration-120 hover:bg-[var(--primary-soft-hover)]"
-              >
-                <span>{ch.label}</span>
-                <X className="size-3 opacity-70" />
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Collapsible advanced filter drawer */}
-        <Collapsible open={expanded}>
-          <div className="space-y-2.5 border-t border-[var(--card-border)] bg-[var(--surface-subtle)] px-6 py-3">
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5">
-              <Field label="性别">
-                <Segmented
-                  label="性别"
-                  value={filters.gender}
-                  options={GENDER_OPTIONS}
-                  onChange={(v) => onChange({ gender: v })}
-                />
-              </Field>
-              <Field label="年龄">
-                <input
-                  aria-label="最小年龄"
-                  inputMode="numeric"
-                  value={filters.minAge}
-                  onChange={(e) => onChange({ minAge: e.target.value.replace(/\D/g, '') })}
-                  placeholder="最小"
-                  className={`${inputCls} tnum w-14 text-center`}
-                />
-                <span className="text-[color:var(--muted-foreground)]">–</span>
-                <input
-                  aria-label="最大年龄"
-                  inputMode="numeric"
-                  value={filters.maxAge}
-                  onChange={(e) => onChange({ maxAge: e.target.value.replace(/\D/g, '') })}
-                  placeholder="最大"
-                  className={`${inputCls} tnum w-14 text-center`}
-                />
-                <select
-                  aria-label="年龄预设"
-                  value={AGE_PRESETS.find((p) => p.min === filters.minAge && p.max === filters.maxAge)?.label ?? ''}
-                  onChange={(e) => {
-                    const found = AGE_PRESETS.find((p) => p.label === e.target.value);
-                    onChange(found ? { minAge: found.min, maxAge: found.max } : { minAge: '', maxAge: '' });
-                  }}
-                  className={`${selectCls} pr-6`}
-                >
-                  <option value="">快捷年龄</option>
-                  {AGE_PRESETS.map((p) => (
-                    <option key={p.label} value={p.label}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="总保费">
-                <input
-                  aria-label="最低保费（万）"
-                  inputMode="decimal"
-                  value={filters.minWan}
-                  onChange={(e) => onChange({ minWan: e.target.value.replace(/[^\d.]/g, '') })}
-                  placeholder="最低"
-                  className={`${inputCls} tnum w-16 text-center`}
-                />
-                <span className="text-[color:var(--muted-foreground)]">–</span>
-                <input
-                  aria-label="最高保费（万）"
-                  inputMode="decimal"
-                  value={filters.maxWan}
-                  onChange={(e) => onChange({ maxWan: e.target.value.replace(/[^\d.]/g, '') })}
-                  placeholder="最高"
-                  className={`${inputCls} tnum w-16 text-center`}
-                />
-                <span className="text-[13px] text-[color:var(--muted-foreground)]">万</span>
-                <select
-                  aria-label="保费预设"
-                  value={PREMIUM_PRESETS.find((p) => p.min === filters.minWan && p.max === filters.maxWan)?.label ?? ''}
-                  onChange={(e) => {
-                    const found = PREMIUM_PRESETS.find((p) => p.label === e.target.value);
-                    onChange(found ? { minWan: found.min, maxWan: found.max } : { minWan: '', maxWan: '' });
-                  }}
-                  className={`${selectCls} pr-6`}
-                >
-                  <option value="">快捷保费</option>
-                  {PREMIUM_PRESETS.map((p) => (
-                    <option key={p.label} value={p.label}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5">
-              <Field label="地址">
-                <input
-                  aria-label="居住地址关键词"
-                  value={filters.address}
-                  onChange={(e) => onChange({ address: e.target.value })}
-                  placeholder="关键词"
-                  className={`${inputCls} w-32`}
-                />
-                <select
-                  aria-label="常用区域"
-                  value={ADDRESS_PRESETS.includes(filters.address as (typeof ADDRESS_PRESETS)[number]) ? filters.address : ''}
-                  onChange={(e) => onChange({ address: e.target.value })}
-                  className={`${selectCls} pr-6`}
-                >
-                  <option value="">常用区域</option>
-                  {ADDRESS_PRESETS.map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="外呼">
-                <Segmented
-                  label="外呼状态过滤"
-                  value={filters.callFilter}
-                  options={CALL_OPTIONS}
-                  onChange={(v) => onChange({ callFilter: v })}
-                />
-              </Field>
-            </div>
-          </div>
-        </Collapsible>
-      </div>
-
-      {/* Mobile compact view switcher + search + filter bottom-sheet trigger */}
-      <div className="space-y-2 border-b border-[var(--card-border)] bg-[var(--card)] px-3.5 py-2.5 md:hidden">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {viewOptions.map((v) => (
-            <button
-              key={v.value}
-              type="button"
-              onClick={() => onChange({ view: v.value })}
-              className={chipCls(filters.view === v.value)}
-            >
-              <span>{v.label}</span>
-              {v.count !== undefined && <span className="tnum ml-1 opacity-75">{v.count}</span>}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2">
+    <div className="crm-desk-filters">
+      <div className="crm-desk-filter-toolbar">
+        <Segmented label="跟进视图" value={filters.view} options={viewOptions} onChange={view => onChange({ view })} />
+        <div className="crm-desk-filter-tools">
           <label className="relative min-w-0 flex-1">
             <span className="sr-only">搜索姓名、手机或地址</span>
-            <Search
-              aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[color:var(--muted-foreground)]"
-            />
-            <input
-              type="search"
-              value={filters.query}
-              onChange={(e) => onChange({ query: e.target.value })}
-              placeholder="搜姓名 / 手机 / 地址"
-              className={`${inputCls} h-9 w-full pl-8 text-[14px]`}
-            />
+            <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[color:var(--muted-foreground)]" />
+            <input type="search" value={filters.query} onChange={event => onChange({ query: event.target.value })}
+              placeholder="搜索姓名 / 手机 / 地址" className={`${inputCls} w-full pl-8`} />
           </label>
-          <button
-            type="button"
-            onClick={() => setSheetOpen(true)}
-            className={`${btn} h-9 shrink-0 px-3`}
-          >
-            <SlidersHorizontal className="size-3.5" />
+          <button type="button" ref={triggerRef} aria-haspopup="dialog" aria-controls={panelId}
+            aria-expanded={panel !== null} data-selected={panel !== null || activeChips.length > 0 || undefined}
+            onClick={event => {
+              if (panel) close();
+              else setPanel({ desktop: window.matchMedia('(min-width: 48rem)').matches, pointer: event.detail > 0 });
+            }} className={btn}>
+            <SlidersHorizontal size={16} aria-hidden="true" />
             <span>筛选</span>
-            {activeChips.length > 0 && (
-              <span className="tnum inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-[var(--primary)] px-1 text-[13px] font-medium text-[color:var(--primary-foreground)]">
-                {activeChips.length}
-              </span>
-            )}
+            {activeChips.length > 0 && <span className="tnum">{activeChips.length}</span>}
           </button>
+          {activeChips.length === 0 && (filters.query || filters.view !== 'all') && (
+            <button type="button" className={`${btnGhost} crm-control--icon`} onClick={onReset}
+              aria-label="重置筛选" title="重置筛选"><RotateCcw size={16} aria-hidden="true" /></button>
+          )}
         </div>
-
-        {activeChips.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {activeChips.map((ch) => (
-              <button
-                key={ch.key}
-                type="button"
-                onClick={ch.clear}
-                className="touch-action inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--primary-soft-border)] bg-[var(--primary-soft-bg)] px-2.5 text-[13px] text-[color:var(--primary-soft-fg)] transition-colors duration-120 hover:bg-[var(--primary-soft-hover)]"
-              >
-                <span>{ch.label}</span>
-                <X className="size-3.5 opacity-70" />
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={onReset}
-              className="touch-action shrink-0 cursor-pointer px-2 text-[13px] text-[color:var(--muted-foreground)]"
-            >
-              清空
-            </button>
-          </div>
-        )}
       </div>
+      {activeChips.length > 0 && (
+        <div className="crm-desk-filter-chips" aria-label="已选筛选条件">
+          {activeChips.map(chip => <button key={chip.key} type="button" onClick={chip.clear}
+            className={chipCls(true)} aria-label={`移除筛选条件 ${chip.label}`}>
+            {chip.label}<X size={13} aria-hidden="true" />
+          </button>)}
+          <button type="button" className={btnGhost} onClick={onReset}>清空</button>
+        </div>
+      )}
 
-      {/* Mobile Filter Bottom Sheet */}
-      <dialog ref={ref} className="bottom-sheet" aria-labelledby={sheetTitleId}>
+      <dialog ref={ref} id={panelId} className={panel?.desktop ? 'crm-filter-popover' : 'bottom-sheet crm-filter-sheet'}
+        data-pointer={panel?.pointer || undefined} aria-labelledby={sheetTitleId}>
         <div className="flex flex-col">
           <header className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--card-border)] bg-[var(--surface-elevated)] px-4 py-3">
             <h2 id={sheetTitleId} className="text-[16px] font-semibold">
@@ -406,14 +178,15 @@ export function FilterBar({
                 type="button"
                 onClick={close}
                 aria-label="关闭筛选"
-                className="touch-icon-hit grid size-8 cursor-pointer place-items-center rounded-md text-[color:var(--muted-foreground)] hover:bg-[var(--hover)]"
+                className={`${btnGhost} crm-control--icon`}
+                title="关闭筛选"
               >
                 <X className="size-4" />
               </button>
             </div>
           </header>
 
-          <div className="space-y-4 px-4 py-4">
+          <div className="crm-filter-fields">
             <div className="space-y-1.5">
               <div className="text-[13px] font-medium text-[color:var(--muted-foreground)]">性别</div>
               <Segmented
@@ -453,7 +226,8 @@ export function FilterBar({
                       key={p.label}
                       type="button"
                       onClick={() => (active ? onChange({ minAge: '', maxAge: '' }) : onChange({ minAge: p.min, maxAge: p.max }))}
-                      className={chipCls(active)}
+                      aria-pressed={active}
+                    className={chipCls(active)}
                     >
                       {p.label}
                     </button>
@@ -491,7 +265,8 @@ export function FilterBar({
                       key={p.label}
                       type="button"
                       onClick={() => (active ? onChange({ minWan: '', maxWan: '' }) : onChange({ minWan: p.min, maxWan: p.max }))}
-                      className={chipCls(active)}
+                      aria-pressed={active}
+                    className={chipCls(active)}
                     >
                       {p.label}
                     </button>
@@ -515,6 +290,7 @@ export function FilterBar({
                     key={a}
                     type="button"
                     onClick={() => onChange({ address: filters.address === a ? '' : a })}
+                    aria-pressed={filters.address === a}
                     className={chipCls(filters.address === a)}
                   >
                     {a}
@@ -531,6 +307,7 @@ export function FilterBar({
                     key={o.value}
                     type="button"
                     onClick={() => onChange({ callFilter: o.value })}
+                    aria-pressed={filters.callFilter === o.value}
                     className={chipCls(filters.callFilter === o.value)}
                   >
                     {o.label}
@@ -543,6 +320,7 @@ export function FilterBar({
               <div className="text-[13px] font-medium text-[color:var(--muted-foreground)]">排序方式</div>
               <div className="flex items-center gap-2">
                 <select
+                  aria-label="排序字段"
                   value={filters.sortBy}
                   onChange={(e) => onChange({ sortBy: e.target.value as DeskSortField })}
                   className={`${selectCls} h-9 flex-1 text-[14px]`}
@@ -572,6 +350,6 @@ export function FilterBar({
           </footer>
         </div>
       </dialog>
-    </>
+    </div>
   );
 }

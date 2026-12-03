@@ -12,7 +12,7 @@ export function DeskCardList({
 }: {
   items: DeskCustomer[];
   loading: boolean;
-  onOpen: (c: DeskCustomer) => void;
+  onOpen: (c: DeskCustomer, pointer: boolean) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
 }) {
@@ -26,13 +26,14 @@ export function DeskCardList({
         return (
           <article
             key={c.id}
-            onClick={() => onOpen(c)}
+            onClick={event => onOpen(c, event.detail > 0)}
             className="cursor-pointer space-y-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3.5 transition-colors duration-120 active:bg-[var(--hover)]"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-[16px] font-semibold text-[color:var(--foreground)]">{c.name}</span>
+                  <button type="button" className="truncate text-start text-[16px] font-semibold"
+                    onClick={event => { event.stopPropagation(); onOpen(c, event.detail > 0); }}>{c.name}</button>
                   {c.visit_priority === 'high' && (
                     <Star
                       aria-label="重点跟进"

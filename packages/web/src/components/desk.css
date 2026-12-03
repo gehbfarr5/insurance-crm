@@ -1,0 +1,39 @@
+.crm-desk-filters {
+  position: relative;
+  z-index: 6;
+  border-block-end: 1px solid var(--card-border);
+  background: var(--card);
+}
+.crm-desk-filter-toolbar,
+.crm-desk-filter-tools,
+.crm-desk-filter-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.crm-desk-filter-toolbar { justify-content: space-between; padding: 9px 24px; }
+.crm-desk-filter-tools { flex: 0 1 21rem; }
+.crm-desk-filter-chips { padding: 0 24px 8px; }
+dialog.crm-filter-popover {
+  position: absolute;
+  inset: calc(100% + 4px) 24px auto auto;
+  z-index: 1;
+  inline-size: min(26rem, calc(100% - 48px));
+  max-block-size: min(var(--filter-panel-space), 37rem);
+  margin: 0;
+}
+dialog:is(.crm-filter-popover, .crm-filter-sheet, .crm-customer-drawer):not([data-pointer]),
+dialog:is(.crm-filter-sheet, .crm-customer-drawer):not([data-pointer])::backdrop { transition: none; }
+.crm-filter-fields { display: grid; gap: 14px; padding: 14px 16px; }
+.desk-customer-name { word-break: keep-all; overflow-wrap: anywhere; }
+.desk-table :is(th, td):first-child { min-inline-size: 8rem; }
+.desk-table :is(th, td):nth-child(2) { min-inline-size: 8.5rem; }
+.desk-table :is(th, td):last-child { min-inline-size: 15rem; }
+
+@media (max-width: 767px) {
+  .crm-desk-filter-toolbar { padding: 8px 14px; }
+  .crm-desk-filter-toolbar > .crm-segmented { flex: 1 0 100%; }
+  .crm-desk-filter-tools { flex: 1 0 100%; }
+  .crm-desk-filter-chips { padding-inline: 14px; }
+}

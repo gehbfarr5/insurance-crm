@@ -12,7 +12,7 @@ import {
   RAPPORT_TONE,
   relTime,
 } from '../lib/format.js';
-import { badgeCls } from '../lib/ui.js';
+import { badgeCls, btn, btnSoft, selectCls } from '../lib/ui.js';
 import { RollingNumber } from './Motion.js';
 
 export type QuickOutcome = 'no_answer' | 'rejected' | 'invited';
@@ -26,12 +26,9 @@ function QuickButton({
   tone: 'ghost' | 'danger' | 'primary';
   onClick: () => void;
 }) {
-  const cls =
-    tone === 'primary'
-      ? 'border-[var(--primary-soft-border)] bg-[var(--primary-soft-bg)] text-[color:var(--primary-soft-fg)] hover:bg-[var(--primary-soft-hover)]'
-      : tone === 'danger'
-        ? 'border-[var(--btn-border)] bg-[var(--btn-bg)] text-[color:var(--btn-fg)] hover:border-[var(--error-border)] hover:bg-[var(--error-bg)] hover:text-[color:var(--error)]'
-        : 'border-[var(--btn-border)] bg-[var(--btn-bg)] text-[color:var(--btn-fg)] hover:bg-[var(--btn-hover)] hover:text-[color:var(--foreground)]';
+  const cls = tone === 'primary' ? btnSoft : tone === 'danger'
+    ? `${btn} hover:border-[var(--error-border)] hover:bg-[var(--error-bg)] hover:text-[color:var(--error)]`
+    : btn;
   return (
     <button
       type="button"
@@ -39,7 +36,7 @@ function QuickButton({
         e.stopPropagation();
         onClick();
       }}
-      className={`touch-action h-7 shrink-0 cursor-pointer select-none whitespace-nowrap rounded-md border px-2 text-[13px] font-medium transition-[background-color,border-color,color,opacity] duration-120 ease-[cubic-bezier(0.2,0,0,1)] ${cls}`}
+      className={`${cls} h-7 shrink-0 px-2`}
     >
       {label}
     </button>
@@ -153,7 +150,7 @@ export function DeskTable({
   items: DeskCustomer[];
   loading: boolean;
   scrollRef: Ref<HTMLDivElement>;
-  onOpen: (c: DeskCustomer) => void;
+  onOpen: (c: DeskCustomer, pointer: boolean) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
   onChangeStage: (c: DeskCustomer, tag: Customer['rapport_tag']) => void;
@@ -184,16 +181,16 @@ export function DeskTable({
         </thead>
         <tbody className={loading ? 'opacity-60 transition-opacity duration-120' : 'transition-opacity duration-120'}>
           {items.map((c) => (
-            <tr key={c.id} onClick={() => onOpen(c)} className="cursor-pointer">
+            <tr key={c.id} onClick={event => onOpen(c, event.detail > 0)} className="cursor-pointer">
               <td>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onOpen(c);
+                      onOpen(c, e.detail > 0);
                     }}
-                    className="cursor-pointer text-left font-medium hover:text-[color:var(--primary-soft-fg)] hover:underline"
+                    className="desk-customer-name cursor-pointer text-left font-medium hover:underline"
                   >
                     {c.name}
                   </button>
@@ -238,7 +235,7 @@ export function DeskTable({
                       e.stopPropagation();
                       onChangeStage(c, e.target.value as Customer['rapport_tag']);
                     }}
-                    className="h-7 w-[4.5rem] cursor-pointer rounded-md border border-[var(--btn-border)] bg-[var(--btn-bg)] px-1.5 text-[13px] text-[color:var(--btn-fg)] outline-none transition-colors duration-120 hover:bg-[var(--btn-hover)] focus-visible:border-[var(--primary)]"
+                    className={`${selectCls} h-7 w-[4.5rem] px-1.5`}
                   >
                     {RAPPORT_TAGS.map((tag) => (
                       <option key={tag} value={tag}>

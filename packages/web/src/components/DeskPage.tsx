@@ -52,6 +52,7 @@ export function DeskPage({
   const [reloadKey, setReloadKey] = useState(0);
   const [drawerTick, setDrawerTick] = useState(0);
   const [selected, setSelected] = useState<DeskCustomer | null>(null);
+  const [pointerEntry, setPointerEntry] = useState<string | null>(null);
 
   const reqRef = useRef(0);
 
@@ -165,13 +166,17 @@ export function DeskPage({
 
   const from = !listReady || total===0 ? 0 : offset+1;
   const to = listReady ? Math.min(offset+PAGE_SIZE,total) : 0;
-  const openDrawer = (c: DeskCustomer) => {setSelected(c);onCustomer(c.id);};
+  const openDrawer = (c: DeskCustomer, pointer: boolean) => {
+    setSelected(c);
+    setPointerEntry(pointer ? c.id : null);
+    onCustomer(c.id);
+  };
   const patchFilters = (patch: Partial<DeskFilters>) => onListChange({
     ...location, filters: {...filters,...patch}, offset: 0, fromTodayQuery: fromTodayQuery && {},
   });
 
   return (
-    <div data-detail={drawerCustomer && active ? 'open' : undefined} className="crm-desk flex min-h-[calc(100dvh-3rem)] flex-col bg-[var(--background)] md:h-[calc(100dvh-3rem)] md:bg-[var(--card)]">
+    <div data-detail={drawerCustomer && active ? 'open' : undefined} className="crm-desk flex min-h-[calc(100dvh-var(--crm-bar-height))] flex-col bg-[var(--background)] md:h-[calc(100dvh-var(--crm-bar-height))] md:bg-[var(--card)]">
       <div className="crm-desk-header"><div>
         {canReturn && !drawerCustomer && <button className={btn} onClick={onReturn}>
           <ChevronLeft size={16} aria-hidden="true" /> {backLabel}
@@ -243,6 +248,7 @@ export function DeskPage({
       <CustomerDrawer
         customer={drawerCustomer}
         open={!!drawerCustomer && active}
+        pointer={customerId !== null && pointerEntry === customerId}
         backLabel={backLabel}
         onClose={onCloseCustomer}
         onQuick={onCall}
