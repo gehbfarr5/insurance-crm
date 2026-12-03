@@ -1,4 +1,4 @@
-import { TODAY_QUERY_EXAMPLES, type TodayQueryRequest, type TodayQueryResult } from '@insurance-crm/shared';
+import type { TodayQueryRequest, TodayQueryResult } from '@insurance-crm/shared';
 import { useEffect, useRef, useState } from 'react';
 import { req } from '../api.js';
 
@@ -19,14 +19,11 @@ export function useTodayQuery() {
   }, []);
 
   async function run(request: TodayQueryRequest) {
-    const key = JSON.stringify(request);
+    const key = request.text.trim();
     if (pending.current?.key === key) return;
     pending.current?.controller.abort();
     const controller = new AbortController();
     pending.current = { controller, key };
-    if ('preset' in request) {
-      setText(TODAY_QUERY_EXAMPLES.find(example => example.id === request.preset)!.label);
-    }
     setState({ status: 'loading', request });
     try {
       const result = await req<TodayQueryResult>('api/v1/today/query', {

@@ -43,7 +43,7 @@ function queryInstructions(day: string) {
 
 async function interpret(text: string, day: string, prompt: () => JsonPrompt | undefined): Promise<TodayQueryIntent> {
   const model = prompt();
-  if (!model) throw new TodayQueryModelError(503, '文字查询暂未接通模型。可以点下方示例查询真实记录。');
+  if (!model) throw new TodayQueryModelError(503, '文字查询暂未接通模型，请稍后重试。');
   try {
     return todayQueryIntent.parse(JSON.parse(await model(queryInstructions(day), text)));
   } catch {
@@ -58,15 +58,7 @@ export async function runTodayQuery(
   prompt: () => JsonPrompt | undefined,
   now = new Date(),
 ): Promise<TodayQueryResult> {
-  const day = beijingDate.format(now);
-  let intent: TodayQueryIntent;
-  if ('text' in request) {
-    intent = await interpret(request.text, day, prompt);
-  } else if (request.preset === 'agenda_next_two_weeks') {
-    intent = { kind: 'calendar', from: day, through: addDays(day, 13) };
-  } else {
-    intent = { kind: 'screening', filters: { address_query: '白云' } };
-  }
+  const intent = await interpret(request.text, beijingDate.format(now), prompt);
 
   if (intent.kind === 'calendar') {
     const calendar = await planner.readCalendar(midnight(intent.from), midnight(addDays(intent.through, 1)));

@@ -37,7 +37,7 @@ export function TodayDetail({ title, children, onClose, trigger, pointer }: {
     const animation = dialog.animate([
       { opacity: style.opacity, transform: style.transform },
       { opacity: 0, transform: style.getPropertyValue('--today-displacement').trim() },
-    ], { duration: 130, easing: style.getPropertyValue('--today-ease').trim(), fill: 'forwards' });
+    ], { duration: 130, easing: style.getPropertyValue('--ui-ease').trim(), fill: 'forwards' });
     exit.current = animation;
     void animation.finished.then(close, () => { /* Cancelled when keyboard navigation removes the detail. */ });
   }
@@ -46,7 +46,7 @@ export function TodayDetail({ title, children, onClose, trigger, pointer }: {
     <div className="today-detail-shell">
       <header>
         <h2 id={titleId}>{title}</h2>
-        <button className="today-icon-button" aria-label="关闭详情" onClick={pressClose}>
+        <button className="crm-control crm-control--ghost crm-control--icon" aria-label="关闭详情" onClick={pressClose}>
           <X size={19} absoluteStrokeWidth aria-hidden="true" />
         </button>
       </header>

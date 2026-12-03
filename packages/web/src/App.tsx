@@ -37,6 +37,7 @@ import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
 import { btn, btnPrimary, inputCls } from './lib/ui.js';
 import { loadFilters, todayScreeningToDeskFilters } from './lib/desk-filters.js';
+import { dayKey, dayLabel } from './lib/today-date.js';
 import { useTodayQuery } from './lib/useTodayQuery.js';
 import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation, type TodayLocation } from './lib/workspace-navigation.js';
 
@@ -311,6 +312,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     { id: 'desk' as const, label: '客户', icon: UsersRound },
   ];
   const primary = currentPage === 'campaigns' ? 'today' : currentPage;
+  const displayedToday = route.page === 'today' ? route.location : cachedOnly ? todayHome.location : lastToday.current;
+  const homeDay = todayActive && displayedToday.view === 'home' ? dayKey(new Date()) : undefined;
+  const workspace = todayActive ? 'today' : undefined;
   function navigate(p: 'today' | 'desk') {
     if (p === 'today' && (route.page !== 'today' || route.location.view !== 'home')) open(todayHome);
     if (p === 'desk' && (route.page !== 'desk' || route.customerId)) {
@@ -320,19 +324,22 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   }
   return (
     <MotionConfig reducedMotion="user">
-      <header className="crm-bar">
+      <header className="crm-bar" data-today-home={homeDay ? true : undefined}>
         <span className="crm-brand">CRM</span>
         <nav aria-label="主导航" className="crm-main-nav">
           {NAV.map((n) => (
-            <button key={n.id} onClick={() => navigate(n.id)} disabled={cachedOnly && n.id !== 'today'} aria-current={primary === n.id ? 'page' : undefined}>
-              {primary === n.id && <span aria-hidden="true" className="crm-nav-selection" />}
+            <button key={n.id} className="crm-control crm-control--ghost" onClick={() => navigate(n.id)} disabled={cachedOnly && n.id !== 'today'} aria-current={primary === n.id ? 'page' : undefined}>
               <n.icon size={18} absoluteStrokeWidth aria-hidden="true" />
               {n.label}
             </button>
           ))}
         </nav>
         <div className="crm-bar-tools">
+          {homeDay && <time className="crm-bar-date" dateTime={homeDay}>
+            {dayLabel(homeDay, { month: 'long', day: 'numeric', weekday: 'long' })}
+          </time>}
           <button
+            className="crm-control crm-control--ghost"
             aria-label="设置 · 连接与同步"
             aria-current={currentPage === 'sync' ? 'page' : undefined}
             onClick={() => {
@@ -350,10 +357,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         {authFailure ? 'CRM 暂未连通，正在查看设备上次保存的安排。' : '正在核对连接，先显示上次保存的安排。'}
         {authFailure && <button className="crm-link" onClick={() => void refreshMeta()}>重新连接</button>}
       </div>}
-      <main className="crm-content">
+      <main className="crm-content" data-workspace={workspace}>
         {(todayActive || todayVisited) && <div hidden={!todayActive}>
           <TodayPage
-            location={route.page === 'today' ? route.location : cachedOnly ? todayHome.location : lastToday.current}
+            location={displayedToday}
             onView={location => open({ page: 'today', location })}
             onViewChange={location => {
               if (route.page === 'today') replace({ page: 'today', location });

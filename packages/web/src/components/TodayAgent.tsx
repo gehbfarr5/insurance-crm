@@ -1,8 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import { ArrowUp, ArrowUpRight, CalendarDays, ChevronRight, Sparkles, UsersRound, X } from 'lucide-react';
-import {
-  TODAY_QUERY_EXAMPLES, type CalendarEntry, type TodayQueryResult, type TodayScreeningFilters,
-} from '@insurance-crm/shared';
+import { ArrowUp, ChevronRight, Sparkles, X } from 'lucide-react';
+import type { CalendarEntry, TodayQueryResult, TodayScreeningFilters } from '@insurance-crm/shared';
 import { clock, dayKey, dayLabel, eventDay, eventKey, eventTime } from '../lib/today-date.js';
 import type { TodayQuery } from '../lib/useTodayQuery.js';
 
@@ -53,11 +51,11 @@ function QueryContent({ result, onRetry, ...actions }: Pick<Props, 'onCalendar' 
             </button>
           </li>)}</ul>}
       <div className="today-query-actions">
-        {calendar.status !== 'ready' && <button className="today-button" disabled={actions.disabled} onClick={onRetry}>重试查询</button>}
-        {calendar.items.length > 5 && <button className="today-button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        {calendar.status !== 'ready' && <button className="crm-control" disabled={actions.disabled} onClick={onRetry}>重试查询</button>}
+        {calendar.items.length > 5 && <button className="crm-control" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
           {expanded ? '收起多余日程' : '查看其余 ' + (calendar.items.length - 5) + ' 项'}
         </button>}
-        <button className="today-button" onClick={() => actions.onCalendar(result.from)}>打开工作日历</button>
+        <button className="crm-control" onClick={() => actions.onCalendar(result.from)}>打开工作日历</button>
       </div>
     </>;
   }
@@ -75,7 +73,7 @@ function QueryContent({ result, onRetry, ...actions }: Pick<Props, 'onCalendar' 
         </button>
       </li>)}</ul>}
     <div className="today-query-actions">
-      <button className="today-button" disabled={actions.disabled} onClick={() => actions.onScreening(result.filters, result.selection_key)}>
+      <button className="crm-control" disabled={actions.disabled} onClick={() => actions.onScreening(result.filters, result.selection_key)}>
         在客户中查看{result.total > result.items.length ? '全部 ' + result.total + ' 位' : '筛选结果'}
       </button>
     </div>
@@ -115,26 +113,17 @@ export function TodayAgent({ query, disabled, ...actions }: Props) {
         }} />
       <div className="today-composer-bar">
         <span><Sparkles size={16} absoluteStrokeWidth aria-hidden="true" />询问 CRM</span>
-        <button type="submit" className="today-button today-primary" disabled={disabled || !text.trim()}>
-          发送<ArrowUp size={17} absoluteStrokeWidth aria-hidden="true" />
+        <button type="submit" className="crm-control crm-control--primary crm-control--icon today-send" aria-label="发送" title="发送" disabled={disabled || !text.trim()}>
+          <ArrowUp size={17} absoluteStrokeWidth aria-hidden="true" />
         </button>
       </div>
     </form>
-    <div className="today-query-examples" aria-label="示例查询">
-      {TODAY_QUERY_EXAMPLES.map((example, index) => {
-        const Icon = index === 0 ? CalendarDays : UsersRound;
-        return <button className="today-button" key={example.id} disabled={disabled} onClick={() => void run({ preset: example.id })}>
-          <Icon size={16} absoluteStrokeWidth aria-hidden="true" />{example.label}
-          <ArrowUpRight size={13} absoluteStrokeWidth aria-hidden="true" />
-        </button>;
-      })}
-    </div>
     {disabled && <p className="today-meta today-query-offline">联网后可查询最新日程和客户。</p>}
     <p className="sr-only" role="status">{state.status === 'idle' ? '' : title}</p>
     {state.status !== 'idle' && <section className="today-query-result" aria-labelledby={resultTitle} aria-busy={state.status === 'loading'}>
       <header>
         <h2 id={resultTitle}>{title}</h2>
-        <button className="today-icon-button" aria-label="收起查询结果" onClick={() => {
+        <button className="crm-control crm-control--ghost crm-control--icon" aria-label="收起查询结果" onClick={() => {
           dismiss();
           field.current?.focus({ preventScroll: true });
         }}><X size={18} absoluteStrokeWidth aria-hidden="true" /></button>
@@ -142,7 +131,7 @@ export function TodayAgent({ query, disabled, ...actions }: Props) {
       {state.status === 'loading' && <p className="today-query-message">正在读取符合条件的记录…</p>}
       {state.status === 'error' && <div className="today-query-error">
         <p className="today-query-message" role="alert">{state.message}</p>
-        <button className="today-button" disabled={disabled} onClick={() => void run(state.request)}>重试查询</button>
+        <button className="crm-control" disabled={disabled} onClick={() => void run(state.request)}>重试查询</button>
       </div>}
       {state.status === 'success' && <QueryContent result={state.result} onRetry={() => void run(state.request)}
         disabled={disabled} {...actions} />}

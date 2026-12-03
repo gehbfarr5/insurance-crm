@@ -1,8 +1,11 @@
 import { useState, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CalendarDays, ChevronRight, ListChecks } from 'lucide-react';
-import { TODAY_QUERY_EXAMPLES, type CalendarEntry, type TodayQueryResult } from '@insurance-crm/shared';
+import type { CalendarEntry, TodayQueryResult } from '@insurance-crm/shared';
 import { TodayAgent } from '../src/components/TodayAgent.js';
+import { FilterBar } from '../src/components/FilterBar.js';
+import { DEFAULT_FILTERS } from '../src/lib/desk-filters.js';
+import { btn, btnGhost, btnPrimary } from '../src/lib/ui.js';
 import { TodayDetail } from '../src/components/TodayDetail.js';
 import { TaskCheck } from '../src/components/TaskCheck.js';
 import type { TodayQuery } from '../src/lib/useTodayQuery.js';
@@ -19,10 +22,12 @@ const states = [
   ['idle', '默认'], ['loading', '查询中'], ['ready', '有结果'], ['empty', '无结果'], ['error', '读取失败'],
 ] as const;
 type State = typeof states[number][0];
-const sampleRequest = { preset: 'agenda_next_two_weeks' } as const;
+const sampleRequest = { text: '看看接下来的工作安排' };
 
 function ComponentPreview() {
   const [text, setText] = useState('');
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [feedback, setFeedback] = useState('');
   const [state, setState] = useState<State>('idle');
   const [theme, setTheme] = useState('light dark');
   const [paused, setPaused] = useState(false);
@@ -48,8 +53,8 @@ function ComponentPreview() {
   const query: TodayQuery = {
     text, setText, dismiss: () => setState('idle'),
     run: async request => {
-      setText('text' in request ? request.text : TODAY_QUERY_EXAMPLES.find(item => item.id === request.preset)!.label);
-      setScreening('preset' in request ? request.preset === 'customers_baiyun' : /筛客|筛选/.test(request.text));
+      setText(request.text);
+      setScreening(/筛客|筛选/.test(request.text));
       setState('ready');
     },
     state: state === 'idle' ? { status: 'idle' }
@@ -57,28 +62,40 @@ function ComponentPreview() {
         : state === 'error' ? { status: 'error', message: '工作日历暂未读到，请稍后重试。', request: sampleRequest }
           : { status: 'success', request: sampleRequest, result },
   };
-  return <div style={{ colorScheme: theme, background: 'var(--background)', color: 'var(--foreground)', minHeight: '100dvh' }}>
+  return <div style={{ colorScheme: theme, background: 'var(--background)', minHeight: '100dvh' }}>
     <main className="today-workspace">
       <header className="today-page-head">
         <div className="today-page-title"><h1>Today 组件对照</h1><span className="today-tag">合成样例</span></div>
         <div className="today-head-actions">
-          <select className="today-field" aria-label="主题预览" value={theme} onChange={event => setTheme(event.target.value)}>
+          <select className="crm-field" aria-label="主题预览" value={theme} onChange={event => setTheme(event.target.value)}>
             <option value="light dark">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
           </select>
-          <select className="today-field" aria-label="查询反馈" value={state} onChange={event => {
+          <select className="crm-field" aria-label="查询反馈" value={state} onChange={event => {
             const selected = states.find(([id]) => id === event.target.value);
             if (selected) setState(selected[0]);
           }}>
             {states.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select>
-          <label className="today-button"><input type="checkbox" checked={paused} onChange={event => setPaused(event.target.checked)} />离线</label>
+          <label className="crm-control"><input type="checkbox" checked={paused} onChange={event => setPaused(event.target.checked)} />离线</label>
         </div>
       </header>
+      <section className="today-card" aria-label="共用控件">
+        <header className="today-card-head"><h2>共用控件状态</h2></header>
+        <div className="today-head-actions">
+          <button type="button" className={btnPrimary} onClick={() => setFeedback('主操作已触发')}>主操作</button>
+          <button type="button" className={btn} onClick={() => setFeedback('次操作已触发')}>次操作</button>
+          <button type="button" className={btnGhost} onClick={() => setFeedback('轻量操作已触发')}>轻量操作</button>
+          <button type="button" className={btn} disabled>不可用</button>
+          <p role="status" className="today-meta">{feedback}</p>
+        </div>
+        <FilterBar active filters={filters} total={0} onChange={patch => setFilters(previous => ({ ...previous, ...patch }))}
+          onReset={() => setFilters(DEFAULT_FILTERS)} />
+      </section>
       <TodayAgent query={query} disabled={paused} onEvent={open}
         onCalendar={() => setDay(5)} onScreening={() => openCustomerSample('筛客名单样例')} onCustomer={() => openCustomerSample('合成客户 A')} />
       <div className="today-overview">
         <section className="today-card" aria-label="日期、列表和详情">
-          <header className="today-card-head"><h2><span className="today-card-icon" data-tone="blue">
+          <header className="today-card-head"><h2><span className="today-card-icon">
             <CalendarDays size={18} absoluteStrokeWidth aria-hidden="true" /></span>工作日程</h2></header>
           <div className="today-date-grid" role="group" aria-label="选择样例日期">
             {['四', '五', '六', '日', '一', '二', '三'].map((week, index) => <button type="button" key={week}
@@ -92,9 +109,9 @@ function ComponentPreview() {
           </button></li></ul>
         </section>
         <section className="today-card" aria-label="完成、禁用与标签">
-          <header className="today-card-head"><h2><span className="today-card-icon" data-tone="green">
+          <header className="today-card-head"><h2><span className="today-card-icon">
             <ListChecks size={18} absoluteStrokeWidth aria-hidden="true" /></span>待跟进</h2>
-            <button className="today-text-button" onClick={() => setDone(false)} disabled={!done}>重置样例</button>
+            <button className="crm-control crm-control--ghost" onClick={() => setDone(false)} disabled={!done}>重置样例</button>
           </header>
           <ul className="today-rows"><li className="today-task-row">
             <TaskCheck done={done} disabled={paused} label="完成样例待办" onComplete={() => setDone(true)} />

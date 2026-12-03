@@ -3,11 +3,6 @@ import { CALL_FILTERS, type DeskCustomer } from './desk.js';
 import type { CalendarEntry, TodaySource } from './intake.js';
 import { isValidIsoDate } from './v14-sync-rules.js';
 
-export const TODAY_QUERY_EXAMPLES = [
-  { id: 'agenda_next_two_weeks', label: '查未来两周日程' },
-  { id: 'customers_baiyun', label: '筛选白云区客户' },
-] as const;
-
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, '请使用真实日期');
 const years = z.number().int().min(0).max(120);
 const premium = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -50,10 +45,7 @@ export const todayQueryIntent = z.discriminatedUnion('kind', [
   }
 });
 
-export const todayQueryRequest = z.union([
-  z.object({ text: z.string().trim().min(1).max(600) }).strict(),
-  z.object({ preset: z.enum([TODAY_QUERY_EXAMPLES[0].id, TODAY_QUERY_EXAMPLES[1].id]) }).strict(),
-]);
+export const todayQueryRequest = z.object({ text: z.string().trim().min(1).max(600) }).strict();
 
 export type TodayQueryRequest = z.infer<typeof todayQueryRequest>;
 export type TodayQueryIntent = z.infer<typeof todayQueryIntent>;

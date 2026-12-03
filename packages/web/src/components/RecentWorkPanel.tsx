@@ -29,7 +29,7 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
   const w=report?.week;
   const works = report?.days.reduce((count, day) => count + day.count, 0);
   return <section className="today-card today-work-report" aria-labelledby="crm-work-title">
-    <header className="today-card-head"><h2 id="crm-work-title"><span className="today-card-icon" data-tone="violet">
+    <header className="today-card-head"><h2 id="crm-work-title"><span className="today-card-icon">
       <ChartNoAxesColumn size={18} absoluteStrokeWidth aria-hidden="true" /></span>近期工作</h2>
       <AppleLogButton disabled={offline} label="写入日志"/>
     </header>
@@ -44,7 +44,7 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
         {report.attention.needs_review>0 && <AppleLogButton disabled={offline} initialStatus="needs_review" label={report.attention.needs_review+' 项待核对'}/>}
         {report.attention.blocked>0 && <AppleLogButton disabled={offline} initialStatus="blocked" label={report.attention.blocked+' 项已阻止'}/>}
       </div>}
-      <button className="today-text-button today-report-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      <button className="crm-control crm-control--ghost today-report-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         {expanded ? '收起每日明细' : '查看每日明细'}
       </button>
       {expanded && w && <div className="today-work-expanded">
@@ -70,7 +70,7 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
             {entry.log_group_id && <AppleLogButton disabled={offline} groupId={entry.log_group_id} label="写入明细"/>}
           </div></div></li>)}</ul> : <p className="crm-empty">当天没有已记录的工作。</p>
         : error && !offline ? <div className="today-error" role="alert">{error}
-          <button className="today-text-button" onClick={() => {setDetail(null);setRetry(value => value + 1);}}>重试</button></div>
+          <button className="crm-control crm-control--ghost" onClick={() => {setDetail(null);setRetry(value => value + 1);}}>重试</button></div>
           : <p className="today-meta" role="status">{offline?'联网后可查看这一天的明细。':'正在读取当天记录…'}</p>}
       </div>}
     </>}

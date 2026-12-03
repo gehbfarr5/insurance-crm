@@ -1,5 +1,6 @@
+:root { --crm-bar-height: 62px; }
 .crm-bar {
-  height: 62px;
+  height: var(--crm-bar-height);
   background: var(--card);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -9,6 +10,10 @@
   position: sticky;
   top: 0;
   z-index: 40;
+}
+.crm-bar[data-today-home] {
+  position: relative;
+  top: auto;
 }
 .crm-brand {
   font-size: 19px;
@@ -34,7 +39,7 @@
 }
 .crm-main-nav button,
 .crm-bar-tools button {
-  min-height: 44px;
+  min-height: 38px;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -52,6 +57,13 @@
 .crm-bar-tools {
   margin-inline-start: auto;
   gap: 0;
+}
+.crm-bar-date {
+  margin-inline-end: 8px;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .crm-bar-tools button {
   min-inline-size: 44px;
@@ -254,10 +266,10 @@
   border-radius: 16px;
   background: var(--card);
   color: var(--foreground);
-  box-shadow: 0 14px 60px #121a2e33;
+  box-shadow: var(--panel-shadow);
 }
 .crm-modal::backdrop {
-  background: #10182855;
+  background: var(--panel-backdrop);
 }
 .crm-modal-inner,
 .crm-fields,
@@ -348,8 +360,8 @@
   font-size: 12px;
 }
 @media (max-width: 760px) {
+  :root { --crm-bar-height: 52px; }
   .crm-bar {
-    height: 52px;
     padding: 0 12px;
   }
   .crm-main-nav {
@@ -422,7 +434,7 @@
 }
 @media(min-width:1000px){
   .crm-desk[data-detail="open"]{margin-inline-end:clamp(350px,35vw,550px)}
-  dialog.crm-customer-drawer{position:fixed;inset-block:62px 0;inline-size:clamp(350px,35vw,550px);block-size:calc(100dvh - 62px);z-index:25;background:var(--card);overflow:auto;}
+  dialog.crm-customer-drawer{position:fixed;inset-block:var(--crm-bar-height) 0;inline-size:clamp(350px,35vw,550px);block-size:calc(100dvh - var(--crm-bar-height));z-index:25;background:var(--card);overflow:auto;}
   .crm-desk[data-detail="open"] .desk-table{min-width:700px}
 }
 @media (max-width: 760px) {

@@ -11,6 +11,7 @@ import {
 import type { TodayQuery } from '../lib/useTodayQuery.js';
 import { todayTaskFilters, type TodayDetail as Detail, type TodayLocation } from '../lib/workspace-navigation.js';
 import { pushToast } from '../lib/toast-bus.js';
+import { Segmented } from './Motion.js';
 import { TaskCheck } from './TaskCheck.js';
 import { RecentWorkPanel } from './RecentWorkPanel.js';
 import { TodayAgent } from './TodayAgent.js';
@@ -62,17 +63,16 @@ function sourceStatus({ state, updatedAt, partial, updating }: PartFreshness, na
   return <p className="today-meta today-source-status" data-attention={!inProgress || undefined} role="status">{text}</p>;
 }
 
-function CardHead({ id, title, icon, tone, action, source }: {
+function CardHead({ id, title, icon, action, source }: {
   id: string;
   title: string;
   icon: ReactNode;
-  tone: 'blue' | 'green' | 'amber';
   action?: ReactNode;
   source?: string;
 }) {
   return <header className="today-card-head">
     <div className="today-card-title">
-      <h2 id={id}><span className="today-card-icon" data-tone={tone}>{icon}</span>{title}</h2>
+      <h2 id={id}><span className="today-card-icon">{icon}</span>{title}</h2>
       {source && <span className="today-card-source">{source}</span>}
     </div>
     {action}
@@ -314,8 +314,8 @@ export function TodayPage({
         {event.status === 'cancelled' && <span className="today-tag">已取消</span>}
         {event.description && <><h3>日历备注</h3><p className="today-detail-text">{event.description}</p></>}
         <div className="today-detail-actions">
-          {binding && <button className="today-button" disabled={readOnly} onClick={() => onCampaign(binding.id)}>打开原活动与成员</button>}
-          {event.editable ? <button className="today-button" disabled={readOnly} onClick={() => startIntake({
+          {binding && <button className="crm-control" disabled={readOnly} onClick={() => onCampaign(binding.id)}>打开原活动与成员</button>}
+          {event.editable ? <button className="crm-control" disabled={readOnly} onClick={() => startIntake({
             text: '更新 iCloud 原日程「' + event.title + '」',
             item: {
               destination: 'icloud_calendar', operation: 'update', target_id: event.id, etag: event.etag ?? undefined,
@@ -337,11 +337,11 @@ export function TodayPage({
           {linked && <p className="today-meta">原 iCloud 提醒尚未读到，完成或改期需先核对原项。</p>}
           {saveFailure}
           <div className="today-detail-actions">
-            {task.person && <button className="today-button" disabled={readOnly} onClick={() => onCustomer(task.person!)}>原客户</button>}
+            {task.person && <button className="crm-control" disabled={readOnly} onClick={() => onCustomer(task.person!)}>原客户</button>}
             {!task.done && !linked && <>
-              <input className="today-field" type="date" aria-label="新到期日期" disabled={readOnly} value={date}
+              <input className="crm-field" type="date" aria-label="新到期日期" disabled={readOnly} value={date}
                 onChange={event => setNextDue({ id: task.id, date: event.target.value })} />
-              <button className="today-button" disabled={readOnly || !date || busy}
+              <button className="crm-control" disabled={readOnly || !date || busy}
                 onClick={() => task.native ? nativeTask(task, 'open', date) : void changeCrm(task, 'open', date)}>改期</button>
             </>}
           </div>
@@ -354,41 +354,35 @@ export function TodayPage({
         <p className="today-detail-text">{item.body}</p>
         <div className="today-detail-actions">
           {item.source === 'apple' ? <>
-            <button className="today-button" disabled={readOnly || freshness.appleNotes.state !== 'live'}
+            <button className="crm-control" disabled={readOnly || freshness.appleNotes.state !== 'live'}
               onClick={() => openNote(item.note, 'update')}>编辑</button>
-            <button className="today-button" disabled={readOnly || freshness.appleNotes.state !== 'live'}
+            <button className="crm-control" disabled={readOnly || freshness.appleNotes.state !== 'live'}
               onClick={() => openNote(item.note, 'delete')}>移至最近删除</button>
           </> : item.note.customer_id && (
-            <button className="today-button" disabled={readOnly} onClick={() => onCustomer(item.note.customer_id!)}>原客户</button>
+            <button className="crm-control" disabled={readOnly} onClick={() => onCustomer(item.note.customer_id!)}>原客户</button>
           )}
         </div>
       </> };
     }
     return { title: '原记录暂未读到', body: <div className="today-detail-actions">
-      <button className="today-button" disabled={readOnly || refreshing} onClick={refresh}>刷新数据</button>
+      <button className="crm-control" disabled={readOnly || refreshing} onClick={refresh}>刷新数据</button>
     </div> };
   }
 
   const visibleDetail = active && detail ? detailContent(detail) : null;
   const origin = detailOrigin.current?.detail === detail ? detailOrigin.current : null;
+  const refreshControl = <button className="crm-control crm-control--ghost crm-control--icon" aria-label="刷新数据" title="刷新 Today 数据"
+    aria-busy={refreshing} disabled={readOnly || refreshing} onClick={refresh}>
+    <RefreshCw size={17} absoluteStrokeWidth aria-hidden="true" />
+  </button>;
   return <div className="today-workspace" data-view={view}>
-    <header className="today-page-head">
-      {view === 'home' ? <time className="today-date" dateTime={today}>
-        <CalendarDays size={16} absoluteStrokeWidth aria-hidden="true" />{dayLabel(today, fullDate)}
-      </time> : <div className="today-page-title">
-        <button className="today-button" onClick={onBack}><ChevronLeft size={16} absoluteStrokeWidth aria-hidden="true" />{backLabel}</button>
+    {view !== 'home' && <header className="today-page-head">
+      <div className="today-page-title">
+        <button className="crm-control" onClick={onBack}><ChevronLeft size={16} absoluteStrokeWidth aria-hidden="true" />{backLabel}</button>
         <h1>{view === 'calendar' ? '工作日历' : '全部待办'}</h1>
-      </div>}
-      <div className="today-head-actions">
-        {view === 'home' && <button className="today-button" disabled={readOnly} onClick={() => onIntake({})}>
-          <NotebookPen size={16} absoluteStrokeWidth aria-hidden="true" />记一笔
-        </button>}
-        <button className="today-icon-button" aria-label="刷新数据" title="刷新数据" aria-busy={refreshing}
-          disabled={readOnly || refreshing} onClick={refresh}>
-          <RefreshCw size={17} absoluteStrokeWidth aria-hidden="true" />
-        </button>
       </div>
-    </header>
+      {refreshControl}
+    </header>}
     {view === 'home' && <TodayAgent query={query} disabled={readOnly}
       onEvent={(event, trigger) => openDetail({ kind: 'event', event }, trigger)}
       onCustomer={onCustomer} onScreening={onQueryScreening} onCalendar={openCalendar} />}
@@ -396,17 +390,20 @@ export function TodayPage({
     {detail?.kind !== 'task' && saveFailure}
     {view === 'home' && <div className="today-overview">
       <section className="today-card" aria-labelledby="today-agenda-title">
-        <CardHead id="today-agenda-title" title="工作日程" tone="blue" source={calendarSource}
+        <CardHead id="today-agenda-title" title="工作日程" source={calendarSource}
           icon={<CalendarDays size={18} absoluteStrokeWidth aria-hidden="true" />}
-          action={<button className="today-text-button" onClick={() => openCalendar(key)}>完整日历<ChevronRight size={15} aria-hidden="true" /></button>} />
+          action={<div className="today-head-actions">
+            {refreshControl}
+            <button className="crm-control crm-control--ghost" onClick={() => openCalendar(key)}>完整日历<ChevronRight size={15} aria-hidden="true" /></button>
+          </div>} />
         <div className="today-date-grid" role="group" aria-label="未来七天">
           {days.slice(0, 7).map(day => dateButton(day, date => onViewChange({ view: 'home', date })))}
         </div>
         {agenda}
       </section>
       <section className="today-card" aria-labelledby="today-followup-title">
-        <CardHead id="today-followup-title" title="待跟进" tone="green" icon={<ListChecks size={18} absoluteStrokeWidth aria-hidden="true" />}
-          action={<button className="today-text-button" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={15} aria-hidden="true" /></button>} />
+        <CardHead id="today-followup-title" title="待跟进" icon={<ListChecks size={18} absoluteStrokeWidth aria-hidden="true" />}
+          action={<button className="crm-control crm-control--ghost" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={15} aria-hidden="true" /></button>} />
         {taskSources}
         {due.length > 0 && <p className="today-meta">{groups.今天.length} 项今天到期{groups.逾期.length > 0 && ' · ' + groups.逾期.length + ' 项逾期'}</p>}
         {!due.length && homeTasks.length > 0 && <p className="today-meta">下次跟进</p>}
@@ -415,8 +412,8 @@ export function TodayPage({
         {tasksReady && pending.length > 0 && !homeTasks.length && <p className="today-empty">暂无已定日期的跟进，可在全部待办查看。</p>}
       </section>
       <section className="today-card" aria-labelledby="today-notes-title">
-        <CardHead id="today-notes-title" title="工作备忘" tone="amber" icon={<NotebookPen size={18} absoluteStrokeWidth aria-hidden="true" />}
-          action={notes.length > 2 && <button className="today-text-button" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
+        <CardHead id="today-notes-title" title="工作备忘" icon={<NotebookPen size={18} absoluteStrokeWidth aria-hidden="true" />}
+          action={notes.length > 2 && <button className="crm-control crm-control--ghost" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
             {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={15} aria-hidden="true" /></button>} />
         {sourceStatus(freshness.appleNotes, 'iCloud 备忘录')}
         {sourceStatus(freshness.memos, 'CRM 备忘')}
@@ -433,10 +430,8 @@ export function TodayPage({
         active={active} offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
     </div>}
     {view === 'tasks' && <section className="today-card today-full-view" aria-label="待办列表">
-      <div className="today-segments" role="group" aria-label="筛选待办">
-        {todayTaskFilters.map(value => <button type="button" key={value} aria-pressed={value === filter}
-          onClick={() => onViewChange({ view: 'tasks', filter: value })}>{value}</button>)}
-      </div>
+      <Segmented label="筛选待办" value={filter} options={todayTaskFilters.map(value => ({ value, label: value }))}
+        onChange={value => onViewChange({ view: 'tasks', filter: value })} />
       {taskSources}
       {filtered.length > 0 && <ul className="today-rows">{filtered.map(taskRow)}</ul>}
       {tasksReady && filtered.length === 0 && <p className="today-empty">暂无此类待办。</p>}
@@ -444,20 +439,18 @@ export function TodayPage({
     {view === 'calendar' && <section className="today-card today-full-view" aria-label="工作日历">
       <div className="today-calendar-toolbar">
         <div className="today-head-actions">
-          <button className="today-icon-button" aria-label="上个日期范围"
+          <button className="crm-control crm-control--ghost crm-control--icon" aria-label="上个日期范围"
             onClick={() => setAnchor(mode === '月' ? monthStart(anchor, -1) : offset(anchor, mode === '周' ? -7 : -1))}>
             <ChevronLeft size={18} aria-hidden="true" /></button>
-          <input className="today-field" type="date" aria-label="查看日期" value={anchor}
+          <input className="crm-field" type="date" aria-label="查看日期" value={anchor}
             onChange={event => { if (event.target.value) setAnchor(event.target.value); }} />
-          <button className="today-icon-button" aria-label="下个日期范围"
+          <button className="crm-control crm-control--ghost crm-control--icon" aria-label="下个日期范围"
             onClick={() => setAnchor(mode === '月' ? monthStart(anchor, 1) : offset(anchor, mode === '周' ? 7 : 1))}>
             <ChevronRight size={18} aria-hidden="true" /></button>
         </div>
-        <div className="today-segments" role="group" aria-label="日历视图">
-          {(['日', '周', '月'] as const).map(value => <button type="button" key={value} aria-pressed={value === mode}
-            onClick={() => onViewChange({ view: 'calendar', date: anchor, mode: value })}>{value}</button>)}
-        </div>
-        <button className="today-text-button" disabled={readOnly} onClick={() => onCampaign()}>活动记录</button>
+        <Segmented label="日历视图" value={mode} options={(['日', '周', '月'] as const).map(value => ({ value, label: value }))}
+          onChange={value => onViewChange({ view: 'calendar', date: anchor, mode: value })} />
+        <button className="crm-control crm-control--ghost" disabled={readOnly} onClick={() => onCampaign()}>活动记录</button>
       </div>
       {mode !== '日' && <>
         <p className="today-meta">{dayLabel(begin, shortDate)} 至 {dayLabel(offset(end, -1), shortDate)} · 北京时间</p>

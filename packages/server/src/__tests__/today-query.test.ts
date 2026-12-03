@@ -14,15 +14,17 @@ const human = { actorType: 'human', actorId: 'human_fixture' } as const;
 const vault = () => new IdVault('ab'.repeat(32), 'cd'.repeat(32));
 
 describe('Today read-only query', () => {
-  it('reads 14 Beijing dates inclusively, including across midnight, without a model or reminders', async () => {
+  it('reads 14 Beijing dates inclusively from a text query across a date boundary', async () => {
     const readCalendar = vi.fn(async () => ({ status: 'ready' as const, items: [event], last_success_at: event.start }));
-    const model = vi.fn();
+    const model = vi.fn(async (_instructions: string, _text: string) => JSON.stringify({
+      kind: 'calendar', from: '2026-12-03', through: '2026-12-16',
+    }));
     const store = new InMemoryDemoStore(vault());
-    const result = await runTodayQuery({ preset: 'agenda_next_two_weeks' }, store, { readCalendar }, model,
+    const result = await runTodayQuery({ text: '看看未来两周的安排' }, store, { readCalendar }, () => model,
       new Date('2026-12-02T16:01:00Z'));
     expect(result).toMatchObject({ kind: 'calendar', from: '2026-12-03', through: '2026-12-16', calendar: { items: [event] } });
     expect(readCalendar.mock.calls).toEqual([['2026-12-02T16:00:00.000Z', '2026-12-16T16:00:00.000Z']]);
-    expect(model).not.toHaveBeenCalled();
+    expect(model.mock.calls).toEqual([[expect.stringContaining('从今天开始，到 2026-12-16'), '看看未来两周的安排']]);
   });
 
   it('returns actual desk matches and the selection key while limiting the result fields', async () => {
@@ -127,6 +129,11 @@ describe('Today read-only query', () => {
       expect((await fixture.app.inject({
         ...request, payload: { text: ' ' }, headers: { authorization: 'Bearer demo-advisor' },
       })).statusCode).toBe(400);
+      for (const preset of ['agenda_next_two_weeks', 'customers_baiyun']) {
+        expect((await fixture.app.inject({
+          ...request, payload: { preset }, headers: { authorization: 'Bearer demo-advisor' },
+        })).statusCode).toBe(400);
+      }
       expect(prompt).not.toHaveBeenCalled();
     } finally {
       await fixture.close();
