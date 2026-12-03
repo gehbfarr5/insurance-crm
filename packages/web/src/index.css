@@ -1,38 +1,42 @@
 @import "tailwindcss";
 
-/* Twenty / Linear inspired neutral canvas: hairline 1px borders, quiet surfaces,
-   soft-tinted semantic tokens. Native controls and semantic tokens follow the system scheme. */
 :root {
   color-scheme: light dark;
-  --background: light-dark(#f8f9fb, #111215);
-  --card: light-dark(#ffffff, #17181c);
-  --surface-elevated: light-dark(#ffffff, #1c1e23);
-  --surface-subtle: light-dark(#f4f6f9, #1f2128);
-  --row-stripe: light-dark(#f5f7fa, rgb(255 255 255 / 0.032));
-  --hover: light-dark(#ebf0f7, rgb(91 142 244 / 0.08));
-  --card-border: light-dark(#e6e8ec, rgb(255 255 255 / 0.08));
-  --border: light-dark(#dfe3ea, rgb(255 255 255 / 0.12));
-  --ring: light-dark(rgb(59 111 216 / 0.24), rgb(91 142 244 / 0.34));
-  --foreground: light-dark(#111827, #f3f4f6);
-  --muted-foreground: light-dark(#6b7280, #9ca3af);
-  --secondary: light-dark(#f1f3f6, #22242b);
-  --secondary-foreground: light-dark(#374151, #e5e7eb);
+  --background: light-dark(#fafafa, #121214);
+  --card: light-dark(#fff, #1a1a1e);
+  --surface-elevated: light-dark(#fff, #202024);
+  --surface-subtle: light-dark(#f6f6f7, #242428);
+  --row-stripe: light-dark(#fcfcfd, #1d1d21);
+  --hover: light-dark(#f4f4f5, #29292e);
+  --card-border: light-dark(#e8e8eb, #323238);
+  --border: light-dark(#e4e4e7, #3a3a40);
+  --field-edge: light-dark(#8d8d93, #787881);
+  --focus-outline: light-dark(#52525b, #a1a1aa);
+  --ring: light-dark(rgb(24 24 27 / 0.16), rgb(244 244 245 / 0.23));
+  --foreground: light-dark(#18181b, #f4f4f5);
+  --muted-foreground: light-dark(#626269, #a8a8b0);
+  --secondary: var(--surface-subtle);
+  --secondary-foreground: var(--foreground);
 
-  /* Sky / Slate Blue (晴空海蓝) primary theme tokens */
-  --primary: light-dark(#3b6fd8, #5b8ef4);
-  --primary-hover: light-dark(#3162c6, #6e9cf7);
-  --primary-foreground: light-dark(#ffffff, #0b1220);
-  --primary-soft-bg: light-dark(rgb(59 111 216 / 0.09), rgb(91 142 244 / 0.14));
-  --primary-soft-hover: light-dark(rgb(59 111 216 / 0.16), rgb(91 142 244 / 0.22));
-  --primary-soft-border: light-dark(rgb(59 111 216 / 0.24), rgb(91 142 244 / 0.30));
-  --primary-soft-fg: light-dark(#2b57b5, #93b8fa);
-  --link: light-dark(#2b57b5, #93b8fa);
+  --primary: light-dark(#18181b, #f4f4f5);
+  --primary-hover: light-dark(#3f3f46, #dcdce0);
+  --primary-foreground: light-dark(#fff, #18181b);
+  --primary-soft-bg: light-dark(#ededf0, #303035);
+  --primary-soft-hover: light-dark(#e6e6e9, #39393f);
+  --primary-soft-border: light-dark(#dedee2, #48484f);
+  --primary-soft-fg: var(--foreground);
+  --link: light-dark(#414147, #d4d4d8);
 
-  /* Lighter secondary button surface tokens */
-  --btn-bg: light-dark(#fafbfc, rgb(255 255 255 / 0.04));
-  --btn-hover: light-dark(#eff3f8, rgb(255 255 255 / 0.09));
-  --btn-border: light-dark(#e1e5ec, rgb(255 255 255 / 0.11));
-  --btn-fg: light-dark(#374151, #d1d5db);
+  --btn-bg: var(--card);
+  --btn-hover: var(--hover);
+  --btn-border: var(--border);
+  --btn-fg: var(--link);
+  --control-radius: 7px;
+  --panel-radius: 12px;
+  --ui-duration: 160ms;
+  --ui-ease: cubic-bezier(.2, 0, 0, 1);
+  --panel-shadow: light-dark(0 12px 32px rgb(24 24 27 / .10), 0 12px 32px rgb(0 0 0 / .38));
+  --panel-backdrop: light-dark(rgb(24 24 27 / .30), rgb(0 0 0 / .62));
 
   --success: light-dark(#15803d, #4ade80);
   --success-bg: light-dark(rgb(22 163 74 / 0.09), rgb(74 222 128 / 0.12));
@@ -83,7 +87,7 @@
   button:focus-visible,
   a:focus-visible,
   summary:focus-visible {
-    outline: 2px solid var(--ring);
+    outline: 2px solid var(--focus-outline);
     outline-offset: 2px;
   }
   ::selection {
@@ -110,6 +114,97 @@
   }
 }
 
+@layer components {
+  .crm-control, .crm-choice {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    block-size: 32px;
+    padding-inline: 10px;
+    border: 1px solid var(--btn-border);
+    border-radius: var(--control-radius);
+    background: var(--control-bg, var(--btn-bg));
+    color: var(--control-fg, var(--btn-fg));
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .crm-control--primary {
+    --control-bg: var(--primary);
+    --control-fg: var(--primary-foreground);
+    --control-hover: var(--primary-hover);
+    border-color: transparent;
+  }
+  .crm-control--ghost {
+    --control-bg: transparent;
+    border-color: transparent;
+  }
+  .crm-control--icon { inline-size: 32px; padding-inline: 0; }
+  :is(.crm-control, .crm-choice):disabled { opacity: .45; cursor: default; }
+  .crm-control[data-selected], .crm-control--soft, .crm-choice[aria-checked="true"] {
+    --control-bg: var(--primary-soft-bg);
+    --control-fg: var(--foreground);
+    --control-hover: var(--primary-soft-hover);
+    border-color: var(--primary-soft-border);
+    font-weight: 600;
+  }
+  .crm-field {
+    block-size: 32px;
+    padding-inline: 10px;
+    border: 1px solid var(--field-edge);
+    border-radius: var(--control-radius);
+    background: var(--card);
+    color: var(--foreground);
+    font-size: 13px;
+  }
+  .crm-field::placeholder { color: var(--muted-foreground); }
+  .crm-field:focus-visible {
+    outline: 2px solid var(--focus-outline);
+    outline-offset: 1px;
+  }
+  select.crm-field { cursor: pointer; }
+  .crm-segmented {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--card-border);
+    border-radius: calc(var(--control-radius) + 3px);
+    background: var(--surface-subtle);
+  }
+  .crm-choice {
+    --control-bg: transparent;
+    border-color: transparent;
+    font-weight: 400;
+    block-size: 29px;
+  }
+  .crm-choice > .tnum { color: var(--muted-foreground); }
+  :is(.crm-control, .crm-choice):active:not(:disabled, :focus-visible) {
+    background: var(--control-hover, var(--primary-soft-hover));
+    box-shadow: inset 0 0 0 1px var(--primary-soft-border);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    :is(.crm-control, .crm-choice):hover:not(:disabled, :focus-visible) {
+      background: var(--control-hover, var(--hover));
+    }
+  }
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    :is(.crm-control, .crm-choice):not(:focus-visible) {
+      transition: background-color var(--ui-duration) var(--ui-ease),
+        box-shadow var(--ui-duration) var(--ui-ease);
+    }
+  }
+  @media (max-width: 760px), (pointer: coarse) {
+    :is(.crm-control, .crm-choice, .crm-field) { min-block-size: 44px; }
+    .crm-control--icon { min-inline-size: 44px; }
+  }
+}
+
 @media (pointer: coarse) {
   :where(button.touch-action, select, input:not([type="checkbox"], [type="radio"]), a[href^="tel:"]) {
     min-block-size: 44px;
@@ -133,7 +228,7 @@ dialog {
   margin: auto;
   padding: 0;
   border: 1px solid var(--card-border);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
   background: var(--surface-elevated);
   color: var(--foreground);
   inline-size: min(92vw, 30rem);
@@ -141,7 +236,7 @@ dialog {
   max-block-size: min(90dvh, 48rem);
   overflow: auto;
   overscroll-behavior: contain;
-  box-shadow: light-dark(0 16px 40px -16px rgb(0 0 0 / 0.14), 0 20px 48px -16px rgb(0 0 0 / 0.55));
+  box-shadow: var(--panel-shadow);
 
   opacity: 0;
   transform: translateY(4px) scale(0.99);
@@ -170,7 +265,7 @@ dialog::backdrop {
   transition-behavior: allow-discrete;
 }
 dialog[open]:where(:not([data-closing]))::backdrop {
-  background-color: light-dark(rgb(17 24 39 / 0.24), rgb(0 0 0 / 0.52));
+  background-color: var(--panel-backdrop);
 }
 @starting-style {
   dialog[open]:where(:not([data-closing]))::backdrop {
@@ -288,14 +383,14 @@ dialog.bottom-sheet[open]:where(:not([data-closing])) {
   border-bottom: 1px solid var(--card-border);
   vertical-align: middle;
 }
-.desk-table tbody tr {
-  transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1);
-}
 .desk-table tbody tr:nth-child(even) {
   background: var(--row-stripe);
 }
-.desk-table tbody tr:hover {
-  background: var(--hover);
+@media (hover: hover) and (pointer: fine) {
+  .desk-table tbody tr:hover { background: var(--hover); }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .desk-table tbody tr { transition: background-color var(--ui-duration) var(--ui-ease); }
 }
 .zebra-rows > :nth-child(even) {
   background: var(--row-stripe);

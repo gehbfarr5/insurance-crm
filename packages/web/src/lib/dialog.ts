@@ -23,6 +23,10 @@ function supportsTopLayerExit(): boolean {
 /** Closes a modal dialog after its exit transition (with a data-closing fallback for Firefox/Safari). */
 export async function closeTopLayer(el: HTMLDialogElement): Promise<void> {
   if (!el.open) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    el.close();
+    return;
+  }
   if (!supportsTopLayerExit()) {
     el.setAttribute('data-closing', '');
     const animations = el.getAnimations({ subtree: true });
@@ -71,7 +75,7 @@ export function useDialogControl(open: boolean, onClose: () => void, docked = fa
     const onCancel = (e: Event) => {
       if (e.cancelable) {
         e.preventDefault();
-        dismiss(d);
+        d.close();
       }
     };
     const onNativeClose = () => {
@@ -82,7 +86,7 @@ export function useDialogControl(open: boolean, onClose: () => void, docked = fa
     const onClick = (e: MouseEvent) => {
       if (e.target === d) dismiss(d);
     };
-    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape' && d.open && !d.matches(':modal')){e.preventDefault();dismiss(d);}};
+    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape' && d.open && !d.matches(':modal')){e.preventDefault();d.close();}};
     d.addEventListener('keydown',onKey);
     d.addEventListener('cancel', onCancel);
     d.addEventListener('close', onNativeClose);
