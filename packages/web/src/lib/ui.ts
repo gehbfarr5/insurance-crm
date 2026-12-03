@@ -17,5 +17,5 @@ const BADGE_TONES: Record<BadgeTone, string> = {
 };
 
 export function badgeCls(tone: BadgeTone = 'neutral'): string {
-  return `inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[13px] font-medium leading-tight whitespace-nowrap ${BADGE_TONES[tone]}`;
+  return `inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[12px] font-normal leading-tight whitespace-nowrap ${BADGE_TONES[tone]}`;
 }

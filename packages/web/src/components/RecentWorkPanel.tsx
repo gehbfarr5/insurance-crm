@@ -29,8 +29,12 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
   const w=report?.week;
   const works = report?.days.reduce((count, day) => count + day.count, 0);
   return <section className="today-card today-work-report" aria-labelledby="crm-work-title">
-    <header className="today-card-head"><h2 id="crm-work-title"><span className="today-card-icon">
-      <ChartNoAxesColumn size={18} absoluteStrokeWidth aria-hidden="true" /></span>近期工作</h2>
+    <header className="today-card-head">
+      <div className="today-card-title">
+        <h2 id="crm-work-title"><span className="today-card-icon">
+          <ChartNoAxesColumn size={16} absoluteStrokeWidth aria-hidden="true" /></span>近期工作</h2>
+        <span className="today-card-source">CRM</span>
+      </div>
       <AppleLogButton disabled={offline} label="写入日志"/>
     </header>
     {status}

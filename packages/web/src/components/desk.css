@@ -1,8 +1,8 @@
 .crm-desk-filters {
   position: relative;
   z-index: 6;
-  border-block-end: 1px solid var(--card-border);
-  background: var(--card);
+  border-block-end: 0.5px solid var(--card-border);
+  background: var(--background);
 }
 .crm-desk-filter-toolbar,
 .crm-desk-filter-tools,
@@ -12,28 +12,142 @@
   flex-wrap: wrap;
   gap: 8px;
 }
-.crm-desk-filter-toolbar { justify-content: space-between; padding: 9px 24px; }
-.crm-desk-filter-tools { flex: 0 1 21rem; }
-.crm-desk-filter-chips { padding: 0 24px 8px; }
-dialog.crm-filter-popover {
-  position: absolute;
-  inset: calc(100% + 4px) 24px auto auto;
-  z-index: 1;
-  inline-size: min(26rem, calc(100% - 48px));
-  max-block-size: min(var(--filter-panel-space), 37rem);
-  margin: 0;
+.crm-desk-filter-toolbar {
+  justify-content: space-between;
+  padding: 8px 14px;
 }
-dialog:is(.crm-filter-popover, .crm-filter-sheet, .crm-customer-drawer):not([data-pointer]),
-dialog:is(.crm-filter-sheet, .crm-customer-drawer):not([data-pointer])::backdrop { transition: none; }
-.crm-filter-fields { display: grid; gap: 14px; padding: 14px 16px; }
-.desk-customer-name { word-break: keep-all; overflow-wrap: anywhere; }
-.desk-table :is(th, td):first-child { min-inline-size: 8rem; }
-.desk-table :is(th, td):nth-child(2) { min-inline-size: 8.5rem; }
-.desk-table :is(th, td):last-child { min-inline-size: 15rem; }
+.crm-desk-filter-tools { flex: 0 1 21rem; }
+.crm-desk-filter-chips {
+  padding: 6px 14px;
+  border-block-start: 0.5px solid var(--card-border);
+  background: var(--sidebar-bg);
+}
+
+/* Accordee 400px Right Filter Drawer on Desktop */
+dialog.crm-filter-popover {
+  position: fixed;
+  inset: 8px 8px 8px auto;
+  z-index: 50;
+  inline-size: min(400px, calc(100vw - 16px));
+  max-inline-size: none;
+  block-size: calc(100dvh - 16px);
+  max-block-size: none;
+  margin: 0;
+  border-radius: var(--panel-radius);
+  border: 0.5px solid var(--card-border);
+  background: var(--background);
+  box-shadow: var(--drawer-shadow);
+  transform: translateX(24px);
+  opacity: 0;
+  transition-duration: var(--motion-panel);
+}
+dialog.crm-filter-popover[open]:where(:not([data-closing])) {
+  transform: none;
+  opacity: 1;
+}
+@starting-style {
+  dialog.crm-filter-popover[open]:where(:not([data-closing])) {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+
+.crm-filter-fields { display: grid; gap: 16px; padding: 16px; }
+.desk-customer-name { word-break: keep-all; overflow-wrap: anywhere; font-weight: 440; }
+.desk-table :is(th, td):first-child { min-inline-size: 9rem; }
+.desk-table :is(th, td):nth-child(2) { min-inline-size: 9rem; }
+.desk-table :is(th, td):last-child { min-inline-size: 14rem; }
+
+/* Accordee Full-Page Split-View Customer Detail */
+.ac-split-detail {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-block-size: 0;
+  background: var(--background);
+  animation: ac-fade-in var(--motion-enter) var(--ui-ease) both;
+}
+.ac-split-topbar {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 0.5px solid var(--card-border);
+  background: var(--background);
+}
+.ac-split-body {
+  display: flex;
+  flex: 1;
+  min-block-size: 0;
+  overflow: hidden;
+}
+.ac-split-aside {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  border-inline-end: 0.5px solid var(--card-border);
+  background: var(--background);
+}
+.ac-split-resizer {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -4px;
+  width: 8px;
+  z-index: 10;
+  cursor: ew-resize;
+  transition: background-color 150ms ease;
+}
+.ac-split-resizer:hover {
+  background: var(--border);
+}
+.ac-split-main {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ac-split-tabs {
+  height: 48px;
+  min-height: 48px;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  border-bottom: 0.5px solid var(--card-border);
+  background: var(--background);
+}
+.ac-split-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px 36px;
+}
+
+@media (max-width: 960px) {
+  .ac-split-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .ac-split-aside {
+    width: 100% !important;
+    border-inline-end: 0;
+    border-block-end: 0.5px solid var(--card-border);
+    overflow-y: visible;
+  }
+  .ac-split-resizer { display: none; }
+  .ac-split-main { overflow: visible; }
+  .ac-split-scroll { overflow: visible; padding: 16px; }
+  .ac-split-tabs { padding: 0 16px; }
+}
 
 @media (max-width: 767px) {
-  .crm-desk-filter-toolbar { padding: 8px 14px; }
+  .crm-desk-filter-toolbar { padding: 8px 12px; }
   .crm-desk-filter-toolbar > .crm-segmented { flex: 1 0 100%; }
   .crm-desk-filter-tools { flex: 1 0 100%; }
-  .crm-desk-filter-chips { padding-inline: 14px; }
+  .crm-desk-filter-chips { padding-inline: 12px; }
 }

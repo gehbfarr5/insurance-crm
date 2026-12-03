@@ -324,35 +324,37 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   }
   return (
     <MotionConfig reducedMotion="user">
-      <header className="crm-bar" data-today-home={homeDay ? true : undefined}>
-        <span className="crm-brand">CRM</span>
-        <nav aria-label="主导航" className="crm-main-nav">
-          {NAV.map((n) => (
-            <button key={n.id} className="crm-control crm-control--ghost" onClick={() => navigate(n.id)} disabled={cachedOnly && n.id !== 'today'} aria-current={primary === n.id ? 'page' : undefined}>
-              <n.icon size={18} absoluteStrokeWidth aria-hidden="true" />
-              {n.label}
-            </button>
-          ))}
-        </nav>
-        <div className="crm-bar-tools">
-          {homeDay && <time className="crm-bar-date" dateTime={homeDay}>
-            {dayLabel(homeDay, { month: 'long', day: 'numeric', weekday: 'long' })}
-          </time>}
-          <button
-            className="crm-control crm-control--ghost"
-            aria-label="设置 · 连接与同步"
-            aria-current={currentPage === 'sync' ? 'page' : undefined}
-            onClick={() => {
-              if (route.page === 'sync') return;
-              setSyncMounted(true);
-              open({ page: 'sync' });
-            }}
-          >
-            <Settings size={18} absoluteStrokeWidth aria-hidden="true" />
-            <span>设置</span>
-          </button>
-        </div>
-      </header>
+      <div className="ac-app-frame">
+        <div className="ac-app-main">
+          <header className="crm-bar" data-today-home={homeDay ? true : undefined}>
+            <span className="crm-brand">CRM</span>
+            <nav aria-label="主导航" className="crm-main-nav">
+              {NAV.map((n) => (
+                <button key={n.id} className="crm-control crm-control--ghost" onClick={() => navigate(n.id)} disabled={cachedOnly && n.id !== 'today'} aria-current={primary === n.id ? 'page' : undefined}>
+                  <n.icon size={15} absoluteStrokeWidth aria-hidden="true" />
+                  {n.label}
+                </button>
+              ))}
+            </nav>
+            <div className="crm-bar-tools">
+              {homeDay && <time className="crm-bar-date" dateTime={homeDay}>
+                {dayLabel(homeDay, { month: 'long', day: 'numeric', weekday: 'long' })}
+              </time>}
+              <button
+                className="crm-control crm-control--ghost"
+                aria-label="设置 · 连接与同步"
+                aria-current={currentPage === 'sync' ? 'page' : undefined}
+                onClick={() => {
+                  if (route.page === 'sync') return;
+                  setSyncMounted(true);
+                  open({ page: 'sync' });
+                }}
+              >
+                <Settings size={15} absoluteStrokeWidth aria-hidden="true" />
+                <span>设置</span>
+              </button>
+            </div>
+          </header>
       {cachedOnly && <div className="crm-offline-notice" role="status">
         {authFailure ? 'CRM 暂未连通，正在查看设备上次保存的安排。' : '正在核对连接，先显示上次保存的安排。'}
         {authFailure && <button className="crm-link" onClick={() => void refreshMeta()}>重新连接</button>}
@@ -481,6 +483,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       />
 
       <BottomToastHost />
+        </div>
+      </div>
     </MotionConfig>
   );
 }

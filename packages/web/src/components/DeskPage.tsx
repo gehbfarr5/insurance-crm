@@ -53,6 +53,8 @@ export function DeskPage({
   const [drawerTick, setDrawerTick] = useState(0);
   const [selected, setSelected] = useState<DeskCustomer | null>(null);
   const [pointerEntry, setPointerEntry] = useState<string | null>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   const reqRef = useRef(0);
 
@@ -92,6 +94,17 @@ export function DeskPage({
   useLayoutEffect(()=>{
     if (active && listReady) onListReady();
   },[active,listReady,onListReady]);
+
+  const detailOpen = Boolean(customerId && active);
+  useLayoutEffect(() => {
+    if (wasOpenRef.current && !detailOpen && active) {
+      const target = lastTriggerRef.current;
+      requestAnimationFrame(() => {
+        if (target && target.isConnected) target.focus({ preventScroll: true });
+      });
+    }
+    wasOpenRef.current = detailOpen;
+  }, [detailOpen, active]);
 
   const drawerCustomer=items.find(row=>row.id===customerId) ?? (selected?.id===customerId?selected:null);
   useEffect(() => {
@@ -167,6 +180,9 @@ export function DeskPage({
   const from = !listReady || total===0 ? 0 : offset+1;
   const to = listReady ? Math.min(offset+PAGE_SIZE,total) : 0;
   const openDrawer = (c: DeskCustomer, pointer: boolean) => {
+    if (document.activeElement instanceof HTMLElement) {
+      lastTriggerRef.current = document.activeElement;
+    }
     setSelected(c);
     setPointerEntry(pointer ? c.id : null);
     onCustomer(c.id);
@@ -175,79 +191,83 @@ export function DeskPage({
     ...location, filters: {...filters,...patch}, offset: 0, fromTodayQuery: fromTodayQuery && {},
   });
 
+  const showDetail = Boolean(drawerCustomer && active);
+
   return (
-    <div data-detail={drawerCustomer && active ? 'open' : undefined} className="crm-desk flex min-h-[calc(100dvh-var(--crm-bar-height))] flex-col bg-[var(--background)] md:h-[calc(100dvh-var(--crm-bar-height))] md:bg-[var(--card)]">
-      <div className="crm-desk-header"><div>
-        {canReturn && !drawerCustomer && <button className={btn} onClick={onReturn}>
-          <ChevronLeft size={16} aria-hidden="true" /> {backLabel}
-        </button>}
-        <h1>客户</h1></div>
-        <div className="crm-actions"><button className={btn} onClick={()=>onCall(null)}>记通话</button></div></div>
-      {!snapshot && <FilterBar
-        active={active}
-        filters={filters}
-        total={listReady ? total : 0}
-        viewCounts={listReady ? viewCounts : undefined}
-        onChange={patchFilters}
-        onReset={() => patchFilters({ ...DEFAULT_FILTERS })}
-      />}
-      <SavedScreenings current={snapshot} filters={filters} total={listReady ? total : 0}
-        selectionKey={listReady && !loading && !error && !snapshot ? loaded?.key ?? null : null}
-        onOpen={onScreening}
-        onRefresh={()=>setReloadKey(k=>k+1)} onToast={onToast} />
-      {listReady && fromTodayQuery?.selectionKey && loaded?.key !== fromTodayQuery.selectionKey && (
-        <p role="status" className="px-4 py-2 text-[var(--muted-foreground)]">客户名单已更新，正在显示同一条件的当前结果。</p>
-      )}
-      {error && (
-        <div role="alert" className="border-b border-[var(--card-border)] px-4 py-2 text-[color:var(--error)] md:px-6">
-          加载失败：{error}
-        </div>
-      )}
-      {!listReady && !error ? (
-        <div className="grid flex-1 place-items-center py-20 text-[color:var(--muted-foreground)]">加载中…</div>
-      ) : (
-        <>
-          <DeskTable
-            items={listReady ? items : []}
-            scrollRef={listRef}
-            loading={loading}
-            onOpen={openDrawer}
-            onQuick={onCall}
-            onDial={onDial}
-            onChangeStage={handleChangeStage}
-          />
-          <DeskCardList items={listReady ? items : []} loading={loading} onOpen={openDrawer} onQuick={onCall} onDial={onDial} />
-        </>
-      )}
-      <footer className="mt-auto flex items-center justify-between border-t border-[var(--card-border)] bg-[var(--card)] px-4 pb-[calc(0.625rem+env(safe-area-inset-bottom))] pt-2.5 text-[13px] text-[color:var(--muted-foreground)] md:px-6 md:py-2.5">
-        <span className="tnum">
-          {listReady && <>共 {total} 位{total>0 && ` · 第 ${from}–${to} 位`}</>}
-        </span>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            className={`${btn} w-8 px-0`}
-            aria-label="上一页"
-            disabled={!listReady || offset===0}
-            onClick={() => onListChange({...location,offset:Math.max(0,offset-PAGE_SIZE)})}
-          >
-            <ChevronLeft className="size-4" />
-          </button>
-          <button
-            type="button"
-            className={`${btn} w-8 px-0`}
-            aria-label="下一页"
-            disabled={!listReady || offset+PAGE_SIZE>=total}
-            onClick={() => onListChange({...location,offset:offset+PAGE_SIZE})}
-          >
-            <ChevronRight className="size-4" />
-          </button>
-        </div>
-      </footer>
+    <div data-detail={showDetail ? 'open' : undefined} className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)] md:h-[calc(100dvh-var(--crm-bar-height)-16px)]">
+      <div className="flex min-h-0 flex-1 flex-col" hidden={showDetail}>
+        <div className="crm-desk-header"><div>
+          {canReturn && <button className={btn} onClick={onReturn}>
+            <ChevronLeft size={15} aria-hidden="true" /> {backLabel}
+          </button>}
+          <h1>客户</h1></div>
+          <div className="crm-actions"><button className="touch-action crm-control crm-control--primary" onClick={()=>onCall(null)}>记通话</button></div></div>
+        {!snapshot && <FilterBar
+          active={active && !showDetail}
+          filters={filters}
+          total={listReady ? total : 0}
+          viewCounts={listReady ? viewCounts : undefined}
+          onChange={patchFilters}
+          onReset={() => patchFilters({ ...DEFAULT_FILTERS })}
+        />}
+        <SavedScreenings current={snapshot} filters={filters} total={listReady ? total : 0}
+          selectionKey={listReady && !loading && !error && !snapshot ? loaded?.key ?? null : null}
+          onOpen={onScreening}
+          onRefresh={()=>setReloadKey(k=>k+1)} onToast={onToast} />
+        {listReady && fromTodayQuery?.selectionKey && loaded?.key !== fromTodayQuery.selectionKey && (
+          <p role="status" className="px-4 py-2 text-[var(--muted-foreground)]">客户名单已更新，正在显示同一条件的当前结果。</p>
+        )}
+        {error && (
+          <div role="alert" className="border-b border-[var(--card-border)] px-4 py-2 text-[color:var(--error)] md:px-6">
+            加载失败：{error}
+          </div>
+        )}
+        {!listReady && !error ? (
+          <div className="grid flex-1 place-items-center py-20 text-[color:var(--muted-foreground)]">加载中…</div>
+        ) : (
+          <>
+            <DeskTable
+              items={listReady ? items : []}
+              scrollRef={listRef}
+              loading={loading}
+              onOpen={openDrawer}
+              onQuick={onCall}
+              onDial={onDial}
+              onChangeStage={handleChangeStage}
+            />
+            <DeskCardList items={listReady ? items : []} loading={loading} onOpen={openDrawer} onQuick={onCall} onDial={onDial} />
+          </>
+        )}
+        <footer className="mt-auto flex h-[44px] shrink-0 items-center justify-between border-t border-[var(--card-border)] bg-[var(--background)] px-4 text-[12px] text-[color:var(--muted-foreground)] md:px-6">
+          <span className="tnum">
+            {listReady && <>共 {total} 位{total>0 && ` · 第 ${from}–${to} 位`}</>}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className={`${btn} crm-control--icon`}
+              aria-label="上一页"
+              disabled={!listReady || offset===0}
+              onClick={() => onListChange({...location,offset:Math.max(0,offset-PAGE_SIZE)})}
+            >
+              <ChevronLeft className="size-4" />
+            </button>
+            <button
+              type="button"
+              className={`${btn} crm-control--icon`}
+              aria-label="下一页"
+              disabled={!listReady || offset+PAGE_SIZE>=total}
+              onClick={() => onListChange({...location,offset:offset+PAGE_SIZE})}
+            >
+              <ChevronRight className="size-4" />
+            </button>
+          </div>
+        </footer>
+      </div>
 
       <CustomerDrawer
         customer={drawerCustomer}
-        open={!!drawerCustomer && active}
+        open={showDetail}
         pointer={customerId !== null && pointerEntry === customerId}
         backLabel={backLabel}
         onClose={onCloseCustomer}

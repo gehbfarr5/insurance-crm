@@ -402,8 +402,8 @@ export function TodayPage({
         {agenda}
       </section>
       <section className="today-card" aria-labelledby="today-followup-title">
-        <CardHead id="today-followup-title" title="待跟进" icon={<ListChecks size={18} absoluteStrokeWidth aria-hidden="true" />}
-          action={<button className="crm-control crm-control--ghost" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={15} aria-hidden="true" /></button>} />
+        <CardHead id="today-followup-title" title="待跟进" source="iCloud · CRM" icon={<ListChecks size={16} absoluteStrokeWidth aria-hidden="true" />}
+          action={<button className="crm-control crm-control--ghost" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={14} aria-hidden="true" /></button>} />
         {taskSources}
         {due.length > 0 && <p className="today-meta">{groups.今天.length} 项今天到期{groups.逾期.length > 0 && ' · ' + groups.逾期.length + ' 项逾期'}</p>}
         {!due.length && homeTasks.length > 0 && <p className="today-meta">下次跟进</p>}
@@ -412,9 +412,9 @@ export function TodayPage({
         {tasksReady && pending.length > 0 && !homeTasks.length && <p className="today-empty">暂无已定日期的跟进，可在全部待办查看。</p>}
       </section>
       <section className="today-card" aria-labelledby="today-notes-title">
-        <CardHead id="today-notes-title" title="工作备忘" icon={<NotebookPen size={18} absoluteStrokeWidth aria-hidden="true" />}
+        <CardHead id="today-notes-title" title="工作备忘" source="iCloud · CRM" icon={<NotebookPen size={16} absoluteStrokeWidth aria-hidden="true" />}
           action={notes.length > 2 && <button className="crm-control crm-control--ghost" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
-            {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={15} aria-hidden="true" /></button>} />
+            {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={14} aria-hidden="true" /></button>} />
         {sourceStatus(freshness.appleNotes, 'iCloud 备忘录')}
         {sourceStatus(freshness.memos, 'CRM 备忘')}
         {notes.length > 0 && <ul className="today-rows">{(allNotes ? notes : notes.slice(0, 2)).map(note => <li key={note.source + note.id}>

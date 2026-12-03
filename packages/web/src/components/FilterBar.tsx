@@ -53,7 +53,15 @@ export function FilterBar({
 }) {
   const [panel, setPanel] = useState<{ desktop: boolean; pointer: boolean } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const { ref, close } = useDialogControl(active && panel !== null, () => setPanel(null), panel?.desktop, true);
+  const { ref, close } = useDialogControl(
+    active && panel !== null,
+    () => {
+      setPanel(null);
+      requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+    },
+    false,
+    true,
+  );
   const sheetTitleId = useId();
   const panelId = useId();
 
