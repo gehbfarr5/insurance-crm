@@ -16,6 +16,7 @@ export interface PartFreshness {
   state: 'loading' | 'live' | 'cached' | 'unavailable';
   updatedAt: string | null;
   partial?: boolean;
+  updating: boolean;
 }
 type View = {
   scope: string;
@@ -251,6 +252,7 @@ export function useTodayData({
   }, [scope, begin, end, revision, tick, token, readOnly, visible, refresh]);
 
   const current = view.scope === scope ? view : blank(scope);
+  const refreshing = !current.settled && !readOnly && navigator.onLine;
   const freshness = (part: TodayPart): PartFreshness => {
     const entry = current.entries[part];
     const state = current.live[part]
@@ -260,7 +262,10 @@ export function useTodayData({
         : current.settled || current.live[part] === false
           ? 'unavailable'
           : 'loading';
-    return { state, updatedAt: entry?.updatedAt ?? null, partial: entry?.partial };
+    return {
+      state, updatedAt: entry?.updatedAt ?? null, partial: entry?.partial,
+      updating: refreshing && current.live[part] === undefined,
+    };
   };
   const source: TodayResult | null =
     !current.entries.calendar && !current.entries.reminders && !current.liveSource
@@ -287,7 +292,7 @@ export function useTodayData({
     campaigns: current.entries.campaigns?.items ?? [],
     errors: current.errors,
     loading: !current.settled && !Object.keys(current.entries).length,
-    refreshing: !current.settled && !readOnly && navigator.onLine,
+    refreshing,
     freshness: {
       calendar: freshness('calendar'),
       reminders: freshness('reminders'),

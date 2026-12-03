@@ -5,6 +5,7 @@ import { ApiUnauthorizedError, type SyncStatusResponse, api, req } from '../api.
 import { DEFAULT_FILTERS, type DeskFilters, saveFilters, toDeskParams } from '../lib/desk-filters.js';
 import type { DeskLocation } from '../lib/workspace-navigation.js';
 import { RAPPORT_LABEL } from '../lib/format.js';
+import type { KjgxState } from '../lib/kjgx.js';
 import { pushToast } from '../lib/toast-bus.js';
 import type { PersonRef } from './CustomerPicker.js';
 import { btn } from '../lib/ui.js';
@@ -16,7 +17,7 @@ import { FilterBar } from './FilterBar.js';
 
 const PAGE_SIZE = 50;
 export function DeskPage({
-  syncStatus,
+  syncStatus, kjgxState,
   location, listRef, onListReady, customerId, onCustomer, onCloseCustomer, onListChange, onScreening,
   canReturn, onReturn, backLabel,
   onToast,
@@ -37,6 +38,7 @@ export function DeskPage({
   onOpenMemo:(person:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
   onCall:(c:PersonRef | null,outcome?:QuickOutcome)=>void; onDial:(c:PersonRef)=>boolean;
   syncStatus: SyncStatusResponse | null;
+  kjgxState: KjgxState;
   onToast: (msg: string) => void;
   onUnauthorized: () => void;
 }) {
@@ -248,6 +250,7 @@ export function DeskPage({
         onUpdateField={updateCustomerField}
         onDeleteCustomer={deleteCustomer}
         sync={syncStatus}
+        kjgxState={kjgxState}
         onToast={onToast}
         onChanged={() => setReloadKey((k) => k + 1)}
         refreshSignal={drawerTick+revision}

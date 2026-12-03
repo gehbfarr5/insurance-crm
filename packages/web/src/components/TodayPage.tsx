@@ -51,25 +51,30 @@ type TaskRow = {
   native?: WorkReminder;
 };
 
-function sourceStatus(state: PartFreshness, name: string, refreshing: boolean) {
-  if (state.state === 'live') return null;
-  const time = state.updatedAt && dayLabel(dayKey(state.updatedAt), shortDate) + ' ' + clock(state.updatedAt);
-  const text = state.state === 'loading' ? '正在读取' + name
-    : state.state === 'cached' ? name + (state.partial ? ' · 部分缓存' : ' · 上次读取') +
-      (time ? ' ' + time : '') + (refreshing ? ' · 更新中' : '')
-      : name + '暂未读到' + (time ? ' · 上次读取 ' + time : '');
-  return <p className="today-meta today-source-status" role="status">{text}</p>;
+function sourceStatus({ state, updatedAt, partial, updating }: PartFreshness, name: string) {
+  if (state === 'live') return null;
+  const inProgress = state === 'loading' || updating;
+  const time = updatedAt && dayLabel(dayKey(updatedAt), shortDate) + ' ' + clock(updatedAt);
+  const displayed = partial ? '只显示已缓存的日期' : '显示上次读取的记录';
+  const text = state === 'cached'
+    ? name + (inProgress ? '更新中' : '暂未更新') + '，' + displayed + (time ? '（' + time + '）' : '')
+    : name + (inProgress ? '读取中' : '暂未读到');
+  return <p className="today-meta today-source-status" data-attention={!inProgress || undefined} role="status">{text}</p>;
 }
 
-function CardHead({ id, title, icon, tone, action }: {
+function CardHead({ id, title, icon, tone, action, source }: {
   id: string;
   title: string;
   icon: ReactNode;
   tone: 'blue' | 'green' | 'amber';
   action?: ReactNode;
+  source?: string;
 }) {
   return <header className="today-card-head">
-    <h2 id={id}><span className="today-card-icon" data-tone={tone}>{icon}</span>{title}</h2>
+    <div className="today-card-title">
+      <h2 id={id}><span className="today-card-icon" data-tone={tone}>{icon}</span>{title}</h2>
+      {source && <span className="today-card-source">{source}</span>}
+    </div>
     {action}
   </header>;
 }
@@ -278,9 +283,12 @@ export function TodayPage({
     </button>;
   }
 
+  const calendarSource = freshness.calendar.state === 'live' ? 'iCloud' : undefined;
   const agenda = <>
-    {sourceStatus(freshness.calendar, 'iCloud 工作日历', refreshing)}
-    {view !== 'home' && <h3 className="today-section-date">{dayLabel(key, fullDate)}</h3>}
+    {sourceStatus(freshness.calendar, 'iCloud 工作日历')}
+    {view !== 'home' && <h3 className="today-section-date today-card-title">
+      {dayLabel(key, fullDate)}{calendarSource && <span className="today-card-source">{calendarSource}</span>}
+    </h3>}
     {nextEvent && <p className="today-meta today-next">下一项日程</p>}
     {(nextEvent || selectedEvents.length > 0) && <ul className="today-rows">
       {nextEvent ? eventRow(nextEvent, true) : selectedEvents.map(event => eventRow(event))}
@@ -290,8 +298,8 @@ export function TodayPage({
     )}
   </>;
   const taskSources = <>
-    {sourceStatus(freshness.reminders, 'iCloud 工作提醒', refreshing)}
-    {sourceStatus(freshness.tasks, 'CRM 待办', refreshing)}
+    {sourceStatus(freshness.reminders, 'iCloud 工作提醒')}
+    {sourceStatus(freshness.tasks, 'CRM 待办')}
   </>;
   const saveFailure = saveError && <p role="alert" className="today-error">待办保存失败 · {saveError}</p>;
 
@@ -388,7 +396,8 @@ export function TodayPage({
     {detail?.kind !== 'task' && saveFailure}
     {view === 'home' && <div className="today-overview">
       <section className="today-card" aria-labelledby="today-agenda-title">
-        <CardHead id="today-agenda-title" title="工作日程" tone="blue" icon={<CalendarDays size={18} absoluteStrokeWidth aria-hidden="true" />}
+        <CardHead id="today-agenda-title" title="工作日程" tone="blue" source={calendarSource}
+          icon={<CalendarDays size={18} absoluteStrokeWidth aria-hidden="true" />}
           action={<button className="today-text-button" onClick={() => openCalendar(key)}>完整日历<ChevronRight size={15} aria-hidden="true" /></button>} />
         <div className="today-date-grid" role="group" aria-label="未来七天">
           {days.slice(0, 7).map(day => dateButton(day, date => onViewChange({ view: 'home', date })))}
@@ -409,8 +418,8 @@ export function TodayPage({
         <CardHead id="today-notes-title" title="工作备忘" tone="amber" icon={<NotebookPen size={18} absoluteStrokeWidth aria-hidden="true" />}
           action={notes.length > 2 && <button className="today-text-button" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
             {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={15} aria-hidden="true" /></button>} />
-        {sourceStatus(freshness.appleNotes, 'iCloud 备忘录', refreshing)}
-        {sourceStatus(freshness.memos, 'CRM 备忘', refreshing)}
+        {sourceStatus(freshness.appleNotes, 'iCloud 备忘录')}
+        {sourceStatus(freshness.memos, 'CRM 备忘')}
         {notes.length > 0 && <ul className="today-rows">{(allNotes ? notes : notes.slice(0, 2)).map(note => <li key={note.source + note.id}>
           <button className="today-result-row today-note-row" onClick={trigger => openDetail({ kind: 'note', id: note.id, source: note.source }, trigger)}>
             <span><strong>{note.title}</strong><small>{note.body}</small></span>
@@ -420,7 +429,7 @@ export function TodayPage({
         </li>)}</ul>}
         {freshness.appleNotes.state === 'live' && freshness.memos.state === 'live' && !notes.length && <p className="today-empty">暂无工作备忘。</p>}
       </section>
-      <RecentWorkPanel report={recentWork} status={sourceStatus(freshness.recentWork, '近期工作', refreshing)}
+      <RecentWorkPanel report={recentWork} status={sourceStatus(freshness.recentWork, '近期工作')}
         active={active} offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
     </div>}
     {view === 'tasks' && <section className="today-card today-full-view" aria-label="待办列表">

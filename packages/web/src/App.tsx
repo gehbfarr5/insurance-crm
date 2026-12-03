@@ -33,7 +33,6 @@ import { ConnectionDetails } from './components/ConnectionDetails.js';
 import { SyncPage } from './components/SyncPage.js';
 import { useKjgxConnection } from './lib/kjgx.js';
 import { hasTodayCache } from './lib/today-cache.js';
-import { ConnectionStatusBar, useGoogleConnection } from './components/ConnectionStatusBar.js';
 import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
 import { btn, btnPrimary, inputCls } from './lib/ui.js';
@@ -74,7 +73,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     call ? { page: 'desk', list: initialDesk, customerId: null } : todayHome,
   );
   const { page } = route;
-  const todayActive = auth === 'cached' || page === 'today';
+  const cachedOnly = auth === 'cached';
+  const currentPage = cachedOnly && page !== 'sync' ? 'today' : page;
+  const todayActive = currentPage === 'today';
   const [todayVisited, setTodayVisited] = useState(false);
   const lastToday = useRef<TodayLocation>(todayHome.location);
   const todayQuery = useTodayQuery();
@@ -242,8 +243,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     if (needsSyncDetails) void refreshSync();
   }, [needsSyncDetails, refreshSync]);
 
-  const kjgx = useKjgxConnection(auth === 'ok');
-  const google = useGoogleConnection(auth === 'ok');
+  const kjgx = useKjgxConnection(auth === 'ok' &&
+    (page === 'sync' || (route.page === 'desk' && route.customerId !== null)));
 
   if (auth === 'required') {
     return (
@@ -309,8 +310,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     { id: 'today' as const, label: 'Today', icon: CalendarDays },
     { id: 'desk' as const, label: '客户', icon: UsersRound },
   ];
-  const cachedOnly = auth === 'cached';
-  const currentPage = cachedOnly ? 'today' : page;
   const primary = currentPage === 'campaigns' ? 'today' : currentPage;
   function navigate(p: 'today' | 'desk') {
     if (p === 'today' && (route.page !== 'today' || route.location.view !== 'home')) open(todayHome);
@@ -334,29 +333,19 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         </nav>
         <div className="crm-bar-tools">
           <button
-            disabled={cachedOnly}
             aria-label="设置 · 连接与同步"
-            aria-current={page === 'sync' ? 'page' : undefined}
+            aria-current={currentPage === 'sync' ? 'page' : undefined}
             onClick={() => {
               if (route.page === 'sync') return;
               setSyncMounted(true);
               open({ page: 'sync' });
             }}
           >
-            <Settings size={18} />
+            <Settings size={18} absoluteStrokeWidth aria-hidden="true" />
             <span>设置</span>
           </button>
-          {getBearerToken() && (
-            <button
-              aria-label="退出登录"
-              onClick={() => clearBearerToken()}
-            >
-              <LogOut size={17} />
-            </button>
-          )}
         </div>
       </header>
-      <ConnectionStatusBar awayFromToday={currentPage !== 'today'} access={cachedOnly ? (authFailure ? 'unreachable' : 'checking') : 'ready'} kjgx={kjgx} source={cachedOnly ? null : source} google={google} />
       {cachedOnly && <div className="crm-offline-notice" role="status">
         {authFailure ? 'CRM 暂未连通，正在查看设备上次保存的安排。' : '正在核对连接，先显示上次保存的安排。'}
         {authFailure && <button className="crm-link" onClick={() => void refreshMeta()}>重新连接</button>}
@@ -413,6 +402,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onCall={startCall}
             onDial={dial}
             syncStatus={syncStatus}
+            kjgxState={kjgx.state}
             onToast={toast}
             onUnauthorized={onUnauthorized}
           />
@@ -433,25 +423,32 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             />
           </div>
         )}
-        {!cachedOnly && syncMounted && (
+        {syncMounted && (
           <div hidden={page !== 'sync'}>
             <div className="crm-desk-header">
               <div>
                 <button className={btn} onClick={() => back(todayHome)}>
-                  <ChevronLeft size={16} aria-hidden="true" /> {previous ? backLabel : '返回 Today'}
+                  <ChevronLeft size={16} aria-hidden="true" /> {!cachedOnly && previous ? backLabel : '返回 Today'}
                 </button>
                 <p className="crm-eyebrow">设置</p>
                 <h1>连接与同步</h1>
               </div>
-              <KjgxCapsule state={kjgx.state} status={kjgx.status} onClick={() => setKjgxOpen(true)} />
+              <div className="crm-actions flex-wrap">
+                {!cachedOnly && <KjgxCapsule state={kjgx.state} status={kjgx.status} onClick={() => setKjgxOpen(true)} />}
+                {getBearerToken() && <button type="button" className={btn} onClick={() => clearBearerToken()}>
+                  <LogOut size={16} absoluteStrokeWidth aria-hidden="true" />退出登录
+                </button>}
+              </div>
             </div>
-            {stats && (
-              <p className="crm-subnav">
-                {stats.pending_kjgx_jobs} 项待回写 · {stats.open_conflicts} 项待核对
-              </p>
-            )}
-            <ConnectionDetails google={google} />
-            <SyncPage sync={syncStatus} onToast={toast} onChanged={() => { void refreshMeta(); void refreshSync(); }} />
+            {!cachedOnly && <>
+              {stats && (
+                <p className="crm-subnav">
+                  {stats.pending_kjgx_jobs} 项待回写 · {stats.open_conflicts} 项待核对
+                </p>
+              )}
+              <ConnectionDetails active={page === 'sync'} />
+              <SyncPage sync={syncStatus} onToast={toast} onChanged={() => { void refreshMeta(); void refreshSync(); }} />
+            </>}
           </div>
         )}
       </main>

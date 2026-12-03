@@ -25,6 +25,8 @@ import {
   RAPPORT_TONE,
 } from '../lib/format.js';
 import { pushToast } from '../lib/toast-bus.js';
+import { stateLabel } from '../lib/connection-status.js';
+import type { KjgxState } from '../lib/kjgx.js';
 import { badgeCls, btn, btnPrimary, inputCls, selectCls } from '../lib/ui.js';
 import { CallSummary, QuickActions, type QuickOutcome } from './DeskTable.js';
 import type { PersonRef } from './CustomerPicker.js';
@@ -67,6 +69,7 @@ export function CustomerDrawer({
   onUpdateField,
   onDeleteCustomer,
   sync,
+  kjgxState,
   onToast,
   onChanged,
   refreshSignal = 0, onOpenMemo, onCalendar, onCampaign,
@@ -84,6 +87,7 @@ export function CustomerDrawer({
   ) => void;
   onDeleteCustomer?: (c: DeskCustomer) => void;
   sync: SyncStatusResponse | null;
+  kjgxState: KjgxState;
   onToast: (msg: string) => void;
   onChanged: () => void;
   refreshSignal?: number; onOpenMemo:(c:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
@@ -515,7 +519,13 @@ export function CustomerDrawer({
                   <PropertyRow label="出生日期">{customer.birthday ?? '—'}</PropertyRow>
                   <PropertyRow label="居住地址">{customer.address ?? '—'}</PropertyRow>
                   <PropertyRow label="单位 / 职业">{customer.company_or_occupation ?? '—'}</PropertyRow>
-                  <PropertyRow label="科技个险">{customer.kjgx_customer_no ?? customer.kjgx_db_customer_id ?? '—'}</PropertyRow>
+                  <PropertyRow label="科技个险">
+                    {customer.kjgx_customer_no ?? customer.kjgx_db_customer_id ?? '—'}
+                    {(customer.kjgx_customer_no || customer.kjgx_db_customer_id) &&
+                      kjgxState !== 'connected' && kjgxState !== 'checking' && (
+                      <small role="status" className="block font-normal text-[color:var(--warning)]">{stateLabel[kjgxState]}</small>
+                    )}
+                  </PropertyRow>
                   {customer.manual_summary && (
                     <PropertyRow label="客户备注">
                       {customer.manual_summary.replace(/\[#CRM-BEGIN\][\s\S]*?\[#CRM-END\]/g, '').trim() || '—'}

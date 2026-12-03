@@ -173,6 +173,8 @@
   font-weight: 650;
   line-height: 1.5;
 }
+.today-card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
+.today-card-source { color: var(--muted-foreground); font-size: 12px; font-weight: 500; line-height: 1.5; }
 .today-card-icon {
   display: inline-grid;
   place-items: center;
@@ -188,6 +190,12 @@
 .today-card-icon[data-tone='violet'] { color: light-dark(#63499e, #d3baff); background: light-dark(#f1edfa, #312945); }
 .today-meta { font-size: 13px; line-height: 1.5; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .today-source-status { padding-block: 2px; }
+.today-source-status[data-attention='true'] {
+  padding: 5px 8px;
+  color: var(--warning);
+  background: var(--warning-bg);
+  border-radius: var(--today-control-radius);
+}
 .today-next { color: var(--link); font-weight: 600; }
 .today-empty,
 .today-query-message { padding: 5px 0 8px; color: var(--muted-foreground); overflow-wrap: anywhere; }

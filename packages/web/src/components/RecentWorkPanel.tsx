@@ -35,7 +35,7 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
     </header>
     {status}
     {report && <>
-      <p className="today-meta">近 4 周 · {works} 项工作</p>
+      <p className="today-meta">CRM · 近 4 周 · {works} 项工作</p>
       {!expanded && <div className="today-heat-summary" role="img" aria-label={'最近四周共 ' + works + ' 项工作，颜色越深表示当天记录越多'}>
         {report.days.map(({date,count}) => <span key={date} data-level={count===0?0:count<4?1:count<8?2:3} title={date+' · '+count+' 项工作'} />)}
       </div>}

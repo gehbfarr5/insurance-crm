@@ -7,7 +7,6 @@ export type KjgxState = 'checking' | 'connected' | 'expired' | 'unavailable' | '
 export function useKjgxConnection(enabled: boolean) {
   const [status, setStatus] = useState<KjgxWorkerStatusResponse | null>(null);
   const [state, setState] = useState<KjgxState>('checking');
-  const [lastSuccess, setLastSuccess] = useState<number | null>(null);
   const evidence = useRef<{ at: number; session: string | null } | null>(null);
   const sequence = useRef(0);
   const checking = useRef<Promise<boolean> | null>(null);
@@ -38,9 +37,7 @@ export function useKjgxConnection(enabled: boolean) {
           evidence.current = null;
           return false;
         }
-        const at = Date.now();
-        evidence.current = { at, session };
-        setLastSuccess(at);
+        evidence.current = { at: Date.now(), session };
         return true;
       } catch {
         if (current()) {
@@ -60,7 +57,6 @@ export function useKjgxConnection(enabled: boolean) {
       evidence.current = null;
       setStatus(null);
       setState('checking');
-      setLastSuccess(null);
       return;
     }
     const refresh = () => {
@@ -81,5 +77,5 @@ export function useKjgxConnection(enabled: boolean) {
     };
   }, [enabled, check]);
 
-  return { state, status, check, lastSuccess };
+  return { state, status, check };
 }

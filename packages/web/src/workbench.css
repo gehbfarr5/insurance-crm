@@ -54,6 +54,8 @@
   gap: 0;
 }
 .crm-bar-tools button {
+  min-inline-size: 44px;
+  justify-content: center;
   padding: 0 10px;
 }
 .crm-today {
