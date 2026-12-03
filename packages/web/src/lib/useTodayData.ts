@@ -66,11 +66,13 @@ export function useTodayData({
   end,
   revision,
   readOnly = false,
+  active: visible = true,
 }: {
   begin: string;
   end: string;
   revision: number;
   readOnly?: boolean;
+  active?: boolean;
 }) {
   const token = getBearerToken();
   const scope = JSON.stringify([token, begin, end]);
@@ -78,6 +80,7 @@ export function useTodayData({
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((n) => n + 1), []);
   useEffect(() => {
+    if (!visible) return;
     const onStorage = (event: StorageEvent) => {
       if (event.key === todayInvalidated) refresh();
     };
@@ -100,9 +103,10 @@ export function useTodayData({
       window.removeEventListener('storage', onStorage);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [refresh]);
+  }, [visible, refresh]);
 
   useEffect(() => {
+    if (!visible) return;
     let current = true;
     const active = () => current && token === getBearerToken();
     const patch = (fn: (old: View) => View) => {
@@ -244,7 +248,7 @@ export function useTodayData({
       current = false;
       window.clearInterval(timer);
     };
-  }, [scope, begin, end, revision, tick, token, readOnly, refresh]);
+  }, [scope, begin, end, revision, tick, token, readOnly, visible, refresh]);
 
   const current = view.scope === scope ? view : blank(scope);
   const freshness = (part: TodayPart): PartFreshness => {

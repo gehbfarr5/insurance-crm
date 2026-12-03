@@ -41,12 +41,16 @@ export async function closeTopLayer(el: HTMLDialogElement): Promise<void> {
 }
 
 /** Syncs a controlled `open` flag with a native modal <dialog>, routing Esc / backdrop clicks through closeTopLayer. */
-export function useDialogControl(open: boolean, onClose: () => void, docked = false) {
+export function useDialogControl(open: boolean, onClose: () => void, docked = false, instantClose = false) {
   const ref = useRef<HTMLDialogElement>(null);
   const onCloseRef = useRef(onClose);
   const requestedOpen = useRef(open);
   onCloseRef.current = onClose;
   requestedOpen.current = open;
+  const dismiss = useCallback((dialog: HTMLDialogElement) => {
+    if (instantClose) dialog.close();
+    else void closeTopLayer(dialog);
+  }, [instantClose]);
 
   useEffect(() => {
     const d = ref.current;
@@ -57,9 +61,9 @@ export function useDialogControl(open: boolean, onClose: () => void, docked = fa
       if (docked) d.show(); else d.showModal();
       notifyTopLayerChanged();
     } else if (!open && d.open) {
-      void closeTopLayer(d);
+      dismiss(d);
     }
-  }, [open, docked]);
+  }, [open, docked, dismiss]);
 
   useEffect(() => {
     const d = ref.current;
@@ -67,7 +71,7 @@ export function useDialogControl(open: boolean, onClose: () => void, docked = fa
     const onCancel = (e: Event) => {
       if (e.cancelable) {
         e.preventDefault();
-        void closeTopLayer(d);
+        dismiss(d);
       }
     };
     const onNativeClose = () => {
@@ -76,9 +80,9 @@ export function useDialogControl(open: boolean, onClose: () => void, docked = fa
       notifyTopLayerChanged();
     };
     const onClick = (e: MouseEvent) => {
-      if (e.target === d) void closeTopLayer(d);
+      if (e.target === d) dismiss(d);
     };
-    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape' && d.open && !d.matches(':modal')){e.preventDefault();void closeTopLayer(d);}};
+    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape' && d.open && !d.matches(':modal')){e.preventDefault();dismiss(d);}};
     d.addEventListener('keydown',onKey);
     d.addEventListener('cancel', onCancel);
     d.addEventListener('close', onNativeClose);
@@ -89,12 +93,12 @@ export function useDialogControl(open: boolean, onClose: () => void, docked = fa
       d.removeEventListener('close', onNativeClose);
       d.removeEventListener('click', onClick);
     };
-  }, []);
+  }, [dismiss]);
 
   const close = useCallback(() => {
     const d = ref.current;
-    if (d) void closeTopLayer(d);
-  }, []);
+    if (d) dismiss(d);
+  }, [dismiss]);
 
   return { ref, close };
 }

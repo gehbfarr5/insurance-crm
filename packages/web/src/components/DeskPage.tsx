@@ -40,7 +40,7 @@ export function DeskPage({
   onToast: (msg: string) => void;
   onUnauthorized: () => void;
 }) {
-  const {filters,offset,screening:snapshot} = location;
+  const {filters,offset,screening:snapshot,fromTodayQuery} = location;
   const [loaded, setLoaded] = useState<{ location: DeskLocation; key?: string } | null>(null);
   const [items, setItems] = useState<DeskCustomer[]>([]);
   const [total, setTotal] = useState(0);
@@ -54,8 +54,8 @@ export function DeskPage({
   const reqRef = useRef(0);
 
   useEffect(() => {
-    saveFilters(filters);
-  }, [filters]);
+    if (!fromTodayQuery) saveFilters(filters);
+  }, [filters, fromTodayQuery]);
 
   useEffect(() => {
     const reqId = ++reqRef.current;
@@ -164,7 +164,9 @@ export function DeskPage({
   const from = !listReady || total===0 ? 0 : offset+1;
   const to = listReady ? Math.min(offset+PAGE_SIZE,total) : 0;
   const openDrawer = (c: DeskCustomer) => {setSelected(c);onCustomer(c.id);};
-  const patchFilters = (patch: Partial<DeskFilters>) => onListChange({...location,filters:{...filters,...patch},offset:0});
+  const patchFilters = (patch: Partial<DeskFilters>) => onListChange({
+    ...location, filters: {...filters,...patch}, offset: 0, fromTodayQuery: fromTodayQuery && {},
+  });
 
   return (
     <div data-detail={drawerCustomer && active ? 'open' : undefined} className="crm-desk flex min-h-[calc(100dvh-3rem)] flex-col bg-[var(--background)] md:h-[calc(100dvh-3rem)] md:bg-[var(--card)]">
@@ -186,6 +188,9 @@ export function DeskPage({
         selectionKey={listReady && !loading && !error && !snapshot ? loaded?.key ?? null : null}
         onOpen={onScreening}
         onRefresh={()=>setReloadKey(k=>k+1)} onToast={onToast} />
+      {listReady && fromTodayQuery?.selectionKey && loaded?.key !== fromTodayQuery.selectionKey && (
+        <p role="status" className="px-4 py-2 text-[var(--muted-foreground)]">客户名单已更新，正在显示同一条件的当前结果。</p>
+      )}
       {error && (
         <div role="alert" className="border-b border-[var(--card-border)] px-4 py-2 text-[color:var(--error)] md:px-6">
           加载失败：{error}

@@ -1,15 +1,22 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import type { CalendarEntry } from '@insurance-crm/shared';
 import type { DeskFilters } from './desk-filters.js';
 
 export const todayTaskFilters = ['未完成', '逾期', '今天', '以后', '未定日期', '已完成', '全部'] as const;
-export type TodayLocation =
+export type TodayDetail =
+  | { kind: 'event'; event: CalendarEntry }
+  | { kind: 'task'; id: string }
+  | { kind: 'note'; source: 'apple' | 'crm'; id: string };
+export type TodayLocation = (
   | { view: 'home'; date?: string }
   | { view: 'calendar'; date?: string; mode?: '日' | '周' | '月' }
-  | { view: 'tasks'; filter?: (typeof todayTaskFilters)[number] };
+  | { view: 'tasks'; filter?: (typeof todayTaskFilters)[number] }
+) & { detail?: TodayDetail };
 export interface DeskLocation {
   filters: DeskFilters;
   offset: number;
   screening: { id: string; name: string } | null;
+  fromTodayQuery?: { selectionKey?: string };
 }
 export type WorkspaceRoute =
   | { page: 'today'; location: TodayLocation }
@@ -43,6 +50,9 @@ export function workspaceBackLabel(route: WorkspaceRoute | undefined): string {
       return route.list.screening ? '返回筛客名单' : '返回客户列表';
     }
     case 'today': {
+      if (route.location.detail?.kind === 'event') return '返回日程详情';
+      if (route.location.detail?.kind === 'task') return '返回待办详情';
+      if (route.location.detail?.kind === 'note') return '返回工作备忘';
       if (route.location.view === 'calendar') return '返回工作日历';
       return route.location.view === 'tasks' ? '返回全部待办' : '返回 Today';
     }
@@ -128,7 +138,10 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
     if (returning.current) return;
     const prior = current.current;
     rememberPosition();
-    const position = route.page === 'desk' ? listPositions.current.get(route.list) ?? startPosition : startPosition;
+    const keepTodayPosition = route.page === 'today' && route.location.detail &&
+      prior.route.page === 'today' && prior.route.location.view === route.location.view;
+    const position = route.page === 'desk' ? listPositions.current.get(route.list) ?? startPosition
+      : keepTodayPosition ? prior.position : startPosition;
     const next = { id: entryId(), route, parent: prior.id, position };
     window.history.pushState({ ...window.history.state, [historyKey]: next.id }, '');
     entries.current.set(next.id, next);

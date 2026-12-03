@@ -1,4 +1,4 @@
-import { MotionConfig, motion } from 'motion/react';
+import { MotionConfig } from 'motion/react';
 import { CalendarDays, ChevronLeft, LogOut, Settings, UsersRound } from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -37,8 +37,9 @@ import { ConnectionStatusBar, useGoogleConnection } from './components/Connectio
 import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
 import { btn, btnPrimary, inputCls } from './lib/ui.js';
-import { loadFilters } from './lib/desk-filters.js';
-import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation } from './lib/workspace-navigation.js';
+import { loadFilters, todayScreeningToDeskFilters } from './lib/desk-filters.js';
+import { useTodayQuery } from './lib/useTodayQuery.js';
+import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation, type TodayLocation } from './lib/workspace-navigation.js';
 
 const todayHome = { page: 'today', location: { view: 'home' } } as const;
 const workCalendar = { page: 'today', location: { view: 'calendar' } } as const;
@@ -73,13 +74,21 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     call ? { page: 'desk', list: initialDesk, customerId: null } : todayHome,
   );
   const { page } = route;
+  const todayActive = auth === 'cached' || page === 'today';
+  const [todayVisited, setTodayVisited] = useState(false);
+  const lastToday = useRef<TodayLocation>(todayHome.location);
+  const todayQuery = useTodayQuery();
+  useEffect(() => {
+    if (todayActive) setTodayVisited(true);
+  }, [todayActive]);
   const lastDesk = useRef(initialDesk);
   const lastLiveDesk = useRef(initialDesk);
   const listLocation = route.page === 'desk' ? route.list : lastDesk.current;
   useLayoutEffect(() => {
+    if (route.page === 'today') lastToday.current = route.location;
     if (route.page !== 'desk') return;
     lastDesk.current = route.list;
-    if (!route.list.screening) lastLiveDesk.current = route.list;
+    if (!route.list.screening && !route.list.fromTodayQuery) lastLiveDesk.current = route.list;
   }, [route]);
   const backLabel = workspaceBackLabel(previous);
   const [source, setSource] = useState<TodayResult | null>(null);
@@ -306,7 +315,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   function navigate(p: 'today' | 'desk') {
     if (p === 'today' && (route.page !== 'today' || route.location.view !== 'home')) open(todayHome);
     if (p === 'desk' && (route.page !== 'desk' || route.customerId)) {
-      open({ page: 'desk', list: listLocation, customerId: null });
+      const list = route.page !== 'desk' && listLocation.fromTodayQuery ? lastLiveDesk.current : listLocation;
+      open({ page: 'desk', list, customerId: null });
     }
   }
   return (
@@ -316,8 +326,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         <nav aria-label="主导航" className="crm-main-nav">
           {NAV.map((n) => (
             <button key={n.id} onClick={() => navigate(n.id)} disabled={cachedOnly && n.id !== 'today'} aria-current={primary === n.id ? 'page' : undefined}>
-              {primary === n.id && <motion.span aria-hidden="true" className="crm-nav-selection" layoutId="primary-selection" transition={{type:'spring',stiffness:440,damping:38}} />}
-              <n.icon size={18} />
+              {primary === n.id && <span aria-hidden="true" className="crm-nav-selection" />}
+              <n.icon size={18} absoluteStrokeWidth aria-hidden="true" />
               {n.label}
             </button>
           ))}
@@ -352,14 +362,20 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         {authFailure && <button className="crm-link" onClick={() => void refreshMeta()}>重新连接</button>}
       </div>}
       <main className="crm-content">
-        {currentPage === 'today' && (
+        {(todayActive || todayVisited) && <div hidden={!todayActive}>
           <TodayPage
-            location={route.page === 'today' ? route.location : todayHome.location}
+            location={route.page === 'today' ? route.location : cachedOnly ? todayHome.location : lastToday.current}
             onView={location => open({ page: 'today', location })}
             onViewChange={location => {
               if (route.page === 'today') replace({ page: 'today', location });
             }}
             onScreening={(id, name) => screeningList({ id, name })}
+            onQueryScreening={(filters, selectionKey) => open({
+              page: 'desk', customerId: null,
+              list: { filters: todayScreeningToDeskFilters(filters), offset: 0, screening: null, fromTodayQuery: { selectionKey } },
+            })}
+            query={todayQuery}
+            active={todayActive}
             readOnly={cachedOnly}
             onIntake={v => { if (!cachedOnly) setIntake(v); }}
             onCampaign={id => { if (!cachedOnly) activity(id); }}
@@ -369,7 +385,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             backLabel={previous ? backLabel : '返回 Today'}
             onBack={() => back(todayHome)}
           />
-        )}
+        </div>}
         {!cachedOnly && <div hidden={page !== 'desk'}>
           <DeskPage
             location={listLocation}

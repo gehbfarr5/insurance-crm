@@ -1,4 +1,4 @@
-import type { CallFilter, DeskSortField, FollowupView } from '@insurance-crm/shared';
+import type { CallFilter, DeskSortField, FollowupView, TodayScreeningFilters } from '@insurance-crm/shared';
 import type { DeskQueryParams } from '../api.js';
 
 export interface DeskFilters {
@@ -28,6 +28,19 @@ export const DEFAULT_FILTERS: DeskFilters = {
   sortBy: 'premium',
   sortDir: 'desc',
 };
+
+export function todayScreeningToDeskFilters(filters: TodayScreeningFilters): DeskFilters {
+  return {
+    ...DEFAULT_FILTERS,
+    address: filters.address_query ?? '',
+    gender: filters.gender ?? '',
+    minAge: filters.min_age?.toString() ?? '',
+    maxAge: filters.max_age?.toString() ?? '',
+    minWan: filters.min_premium === undefined ? '' : (filters.min_premium / 10_000).toString(),
+    maxWan: filters.max_premium === undefined ? '' : (filters.max_premium / 10_000).toString(),
+    callFilter: filters.call_filter ?? 'all',
+  };
+}
 
 const STORAGE_KEY = 'crm_desk_filters_v1';
 
