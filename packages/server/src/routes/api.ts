@@ -25,6 +25,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { queryDesk } from '../services/desk.js';
 import {registerPlannerRoutes} from './planner.js';
+import type { JsonPrompt } from '../services/intake-model.js';
+import { runTodayQuery } from '../services/today-query.js';
 import type {PlannerIntake} from '../services/planner-intake.js';
 import {
   type GoogleSyncService,
@@ -101,6 +103,7 @@ export function registerApiRoutes(
     googleSync: GoogleSyncService;
     kjgxService: KjgxWritebackService;
     planner: PlannerIntake;
+    todayQueryPrompt: () => JsonPrompt | undefined;
     deliveries: AppleDeliveryJournal;
     intakeJournal: IntakeJournal;
     contactWorker: ContactDeliveryWorker;
@@ -137,7 +140,8 @@ export function registerApiRoutes(
     });
 
     const actorOf = (req: FastifyRequest) => (req as FastifyRequest & { crmActor: ActorContext }).crmActor;
-    registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError);
+    registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError,
+      input => runTodayQuery(input, store, deps.planner, deps.todayQueryPrompt));
     registerAppleDeliveryRoutes(v1,deps.deliveries,deps.contactWorker,deps.campaignWorker,icloudSync,remindersSync,actorOf,handleRouteError);
     registerRecentWorkRoutes(v1,store,deps.pool,actorOf,handleRouteError,deps.deliveries,deps.intakeJournal);
 

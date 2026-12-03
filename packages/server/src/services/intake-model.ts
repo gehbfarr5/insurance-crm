@@ -5,6 +5,7 @@ import {z} from 'zod';
 export interface IntakeModel {
   organize(text:string): Promise<{items:IntakeItemInput[]; question?:string}>;
 }
+export type JsonPrompt = (instructions: string, text: string) => Promise<string>;
 
 export type ProviderId = 'deepseek' | 'antigravity' | 'custom';
 const verified = new Set<ProviderId>();
@@ -43,26 +44,34 @@ export class ChatIntakeModel implements IntakeModel {
       throw new Error('模型端点需要 HTTPS 或本机回环地址');
     }
   }
-  async organize(text:string) {
+  async complete(instructions: string, text: string) {
     const res=await this.request(this.endpoint,{method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),
       headers:{authorization:'Bearer '+this.key,'content-type':'application/json'},
-      body:JSON.stringify({model:this.model,messages:[{role:'system',content:intakeInstructions()},{role:'user',content:text}],response_format:{type:'json_object'}})});
+      body:JSON.stringify({model:this.model,messages:[{role:'system',content:instructions},{role:'user',content:text}],response_format:{type:'json_object'}})});
     if(!res.ok) throw new ProviderResponseError('模型服务返回 HTTP '+res.status+'，请核对该提供方的凭据、额度和模型名称');
     const output=z.object({choices:z.array(z.object({message:z.object({content:z.string().max(60000)})})).min(1)}).parse(await res.json());
-    return parseModelOutput(output.choices[0].message.content);
+    return output.choices[0].message.content;
+  }
+  async organize(text: string) {
+    return parseModelOutput(await this.complete(intakeInstructions(), text));
   }
 }
 
-function provider(id: ProviderId): IntakeModel | undefined {
+function apiPrompt(endpoint: string, model: string, key: string): JsonPrompt {
+  const client = new ChatIntakeModel(endpoint, model, key);
+  return (instructions, text) => client.complete(instructions, text);
+}
+
+function provider(id: ProviderId): JsonPrompt | undefined {
   if (id === 'deepseek' && process.env.CRM_DEEPSEEK_API_KEY) {
-    return new ChatIntakeModel('https://api.deepseek.com/chat/completions',
+    return apiPrompt('https://api.deepseek.com/chat/completions',
       process.env.CRM_DEEPSEEK_MODEL || 'deepseek-flash', process.env.CRM_DEEPSEEK_API_KEY);
   }
   if (id === 'custom' && process.env.CRM_MODEL_ENDPOINT && process.env.CRM_MODEL_NAME && process.env.CRM_MODEL_KEY) {
-    return new ChatIntakeModel(process.env.CRM_MODEL_ENDPOINT, process.env.CRM_MODEL_NAME, process.env.CRM_MODEL_KEY);
+    return apiPrompt(process.env.CRM_MODEL_ENDPOINT, process.env.CRM_MODEL_NAME, process.env.CRM_MODEL_KEY);
   }
   if (workerAvailable(id)) {
-    return {organize: async text => parseModelOutput(await requestWorkerDraft(id, intakeInstructions(), text))};
+    return (instructions, text) => requestWorkerDraft(id, instructions, text);
   }
   return undefined;
 }
@@ -79,14 +88,23 @@ export function intakeProviderStatus() {
   });
 }
 
+function firstConfiguredProvider() {
+  return intakeProviderStatus().find(entry => entry.configured)?.id;
+}
+
+export function configuredJsonPrompt(): JsonPrompt | undefined {
+  const id = firstConfiguredProvider();
+  return id && provider(id);
+}
+
 export function configuredIntakeModel(preferred?: ProviderId): IntakeModel | undefined {
-  const id = preferred ?? intakeProviderStatus().find(entry => entry.configured)?.id;
+  const id = preferred ?? firstConfiguredProvider();
   if (!id) return undefined;
   const chosen = provider(id);
   if (!chosen) return undefined;
   return {organize: async text => {
     try {
-      const result = await chosen.organize(text);
+      const result = parseModelOutput(await chosen(intakeInstructions(), text));
       verifyExplicitBody(text, result.items);
       verified.add(id);
       lastFailure.delete(id);

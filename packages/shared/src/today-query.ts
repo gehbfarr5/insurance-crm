@@ -1,0 +1,70 @@
+import { z } from 'zod';
+import { CALL_FILTERS, type DeskCustomer } from './desk.js';
+import type { CalendarEntry, TodaySource } from './intake.js';
+import { isValidIsoDate } from './v14-sync-rules.js';
+
+export const TODAY_QUERY_EXAMPLES = [
+  { id: 'agenda_next_two_weeks', label: '查未来两周日程' },
+  { id: 'customers_baiyun', label: '筛选白云区客户' },
+] as const;
+
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, '请使用真实日期');
+const years = z.number().int().min(0).max(120);
+const premium = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const calendarIntent = z.object({
+  kind: z.literal('calendar'),
+  from: date,
+  through: date,
+}).strict();
+const screeningFilters = z.object({
+  address_query: z.string().trim().min(1).max(80).optional(),
+  gender: z.enum(['男', '女']).optional(),
+  min_age: years.optional(),
+  max_age: years.optional(),
+  min_premium: premium.optional(),
+  max_premium: premium.optional(),
+  call_filter: z.enum(CALL_FILTERS).exclude(['all']).optional(),
+}).strict();
+const screeningIntent = z.object({ kind: z.literal('screening'), filters: screeningFilters }).strict();
+const clarifyIntent = z.object({ kind: z.literal('clarify'), question: z.string().trim().min(1).max(180) }).strict();
+
+export const todayQueryIntent = z.discriminatedUnion('kind', [
+  calendarIntent, screeningIntent, clarifyIntent,
+]).superRefine((intent, context) => {
+  if (intent.kind === 'calendar') {
+    const days = (Date.parse(intent.through) - Date.parse(intent.from)) / 86_400_000;
+    if (days < 0 || days >= 63) {
+      context.addIssue({ code: 'custom', path: ['through'], message: '日期范围须在 1 至 63 天内' });
+    }
+  } else if (intent.kind === 'screening') {
+    const filters = intent.filters;
+    if (!Object.values(filters).some(value => value !== undefined)) {
+      context.addIssue({ code: 'custom', path: ['filters'], message: '至少需要一个明确的筛客条件' });
+    }
+    if ((filters.min_age ?? 0) > (filters.max_age ?? 120)) {
+      context.addIssue({ code: 'custom', path: ['filters', 'max_age'], message: '年龄上限小于下限' });
+    }
+    if ((filters.min_premium ?? 0) > (filters.max_premium ?? Number.MAX_SAFE_INTEGER)) {
+      context.addIssue({ code: 'custom', path: ['filters', 'max_premium'], message: '保费上限小于下限' });
+    }
+  }
+});
+
+export const todayQueryRequest = z.union([
+  z.object({ text: z.string().trim().min(1).max(600) }).strict(),
+  z.object({ preset: z.enum([TODAY_QUERY_EXAMPLES[0].id, TODAY_QUERY_EXAMPLES[1].id]) }).strict(),
+]);
+
+export type TodayQueryRequest = z.infer<typeof todayQueryRequest>;
+export type TodayQueryIntent = z.infer<typeof todayQueryIntent>;
+export type TodayScreeningFilters = z.infer<typeof screeningFilters>;
+export type TodayQueryCustomer = Pick<DeskCustomer, 'id' | 'name' | 'gender' | 'age' | 'last_call_at'>;
+export type TodayQueryResult =
+  | (z.infer<typeof calendarIntent> & { calendar: TodaySource<CalendarEntry> })
+  | (z.infer<typeof screeningIntent> & {
+      items: TodayQueryCustomer[];
+      total: number;
+      selection_key?: string;
+      read_at: string;
+    })
+  | z.infer<typeof clarifyIntent>;

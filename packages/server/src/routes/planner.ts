@@ -1,10 +1,11 @@
-import {intakeConfirmInput,intakeItemInput,intakePreviewInput} from '@insurance-crm/shared';
+import {intakeConfirmInput,intakeItemInput,intakePreviewInput,todayQueryRequest,type TodayQueryRequest,type TodayQueryResult} from '@insurance-crm/shared';
 import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import { AppleNotesUnavailable } from '../services/apple-notes.js';
 import {IntakeModelUnavailable,type PlannerIntake} from '../services/planner-intake.js';
 import {intakeProviderStatus,probeIntakeProvider} from '../services/intake-model.js';
 import type {ActorContext} from '../services/store.js';
+import { TodayQueryModelError } from '../services/today-query.js';
 import {canAccessCrmWorkflow} from './workflow.js';
 
 const notesDeletion = intakeItemInput.extend({destination:z.literal('apple_note'), operation:z.literal('delete')});
@@ -32,7 +33,7 @@ export function runPlannerTool(planner:PlannerIntake,name:string,args:unknown,ac
 }
 
 export function registerPlannerRoutes(v1:FastifyInstance, planner:PlannerIntake, actorOf:(req:FastifyRequest)=>ActorContext,
-  onError:(err:unknown,reply:FastifyReply)=>unknown) {
+  onError:(err:unknown,reply:FastifyReply)=>unknown, todayQuery:(input:TodayQueryRequest)=>Promise<TodayQueryResult>) {
   function handler(action:string,fn:(req:FastifyRequest,actor:ActorContext)=>Promise<unknown>) {
     return async(req:FastifyRequest,reply:FastifyReply)=>{
       const actor=actorOf(req);
@@ -47,6 +48,17 @@ export function registerPlannerRoutes(v1:FastifyInstance, planner:PlannerIntake,
   }
   const params=z.object({id:z.string().uuid()});
   v1.get('/today',handler('crm_today_read',(req,actor)=>runPlannerTool(planner,'crm_today_read',req.query,actor)));
+  v1.post('/today/query', async (req, reply) => {
+    if (actorOf(req).actorType !== 'human') return reply.code(403).send({error:'FORBIDDEN'});
+    try {
+      return await todayQuery(todayQueryRequest.parse(req.body));
+    } catch (error) {
+      if (error instanceof TodayQueryModelError) {
+        return reply.code(error.status).send({error:'TODAY_MODEL_UNAVAILABLE',message:error.message});
+      }
+      return onError(error, reply);
+    }
+  });
   async function readAppleNotes(req:FastifyRequest, reply:FastifyReply, read:()=>Promise<unknown>) {
     if (actorOf(req).actorType !== 'human') return reply.code(403).send({error:'FORBIDDEN'});
     try { return await read(); }

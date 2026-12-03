@@ -68,14 +68,17 @@ export class PlannerIntake {
       .finally(()=>{this.pendingTodayReminders=undefined;});
     return this.pendingTodayReminders;
   }
-  async today(from:string,to:string):Promise<TodayResult> {
+  readCalendar(from: string, to: string): Promise<TodayResult['calendar']> {
     const span=Date.parse(to)-Date.parse(from);
     assertRule(span>0 && span<=63*86400000,'日历范围须大于零且不超过 63 天');
+    return this.source('calendar/'+from+'/'+to, async () => {
+      assertRule(this.o.calendar,'iCloud 工作日历未连接');
+      return (await this.o.calendar.list(from,to)).map(e=>({...e,editable:e.editable && this.o.calendarWrite}));
+    });
+  }
+  async today(from:string,to:string):Promise<TodayResult> {
     const [calendar,reminders]=await Promise.all([
-      this.source('calendar/'+from+'/'+to,async()=>{
-        assertRule(this.o.calendar,'iCloud 工作日历未连接');
-        return (await this.o.calendar.list(from,to)).map(e=>({...e,editable:e.editable && this.o.calendarWrite}));
-      }),
+      this.readCalendar(from,to),
       this.todayReminders(),
     ]);
     return {calendar,reminders};

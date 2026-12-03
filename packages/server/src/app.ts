@@ -31,7 +31,7 @@ import { KjgxWritebackService } from './services/kjgx-worker-api.js';
 import { RemindersSyncService } from './services/reminders-sync.js';
 import {PlannerIntake} from './services/planner-intake.js';
 import {IntakeJournal} from './services/intake-journal.js';
-import {configuredIntakeModel,type IntakeModel} from './services/intake-model.js';
+import {configuredIntakeModel,configuredJsonPrompt,type IntakeModel,type JsonPrompt} from './services/intake-model.js';
 import {AppleWorkCalendar,type WorkCalendar} from './services/work-calendar.js';
 import { type CrmStore, InMemoryDemoStore, PostgresStore } from './services/store.js';
 
@@ -56,6 +56,7 @@ export interface BuildAppOptions {
   campaignBackgroundEnabled?: boolean;
   deliveryIntervalSeconds?: number;
   intakeModel?: IntakeModel;
+  todayQueryPrompt?: JsonPrompt;
   notesWorkerToken?: string;
   notesBridgeUrl?: string;
   notesBridgeToken?: string;
@@ -248,7 +249,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   planner.startQueue(interval);
   contactWorker.start(interval);
   campaignWorker.start(interval);
-  registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
+  registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,
+    todayQueryPrompt:()=>opts.todayQueryPrompt??configuredJsonPrompt(),deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
   const { version: serverVersion } = JSON.parse(
     fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
   ) as { version: string };
