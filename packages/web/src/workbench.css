@@ -12,6 +12,9 @@
   flex-direction: row;
   position: relative;
 }
+.ac-app-frame[hidden] {
+  display: none;
+}
 
 .ac-sidebar {
   width: var(--ac-sidebar-w);
@@ -354,6 +357,9 @@
     padding: 0;
   }
   .ac-sidebar {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
     padding: 8px 4px;
   }
   .ac-app-main {

@@ -421,16 +421,18 @@ export function SyncPage({
   sync,
   onToast,
   onChanged,
+  section = 'all',
 }: {
   sync: SyncStatusResponse | null;
   onToast: (m: string) => void;
   onChanged: () => void;
+  section?: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google';
 }) {
   return (
     <>
-      <JobsSection onToast={onToast} onChanged={onChanged} />
-      <ContactsSection sync={sync} onToast={onToast} />
-      <RemindersSection sync={sync} onToast={onToast} />
+      {(section === 'all' || section === 'kjgx') && <JobsSection onToast={onToast} onChanged={onChanged} />}
+      {(section === 'all' || section === 'contacts') && <ContactsSection sync={sync} onToast={onToast} />}
+      {(section === 'all' || section === 'reminders') && <RemindersSection sync={sync} onToast={onToast} />}
     </>
   );
 }

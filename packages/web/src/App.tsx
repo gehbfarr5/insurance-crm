@@ -1,5 +1,23 @@
 import { MotionConfig } from 'motion/react';
-import { Asterisk, CalendarDays, CalendarRange, ChevronLeft, ListChecks, LogOut, PanelLeft, Settings, UsersRound } from 'lucide-react';
+import {
+  ArrowLeft,
+  Asterisk,
+  BellRing,
+  CalendarDays,
+  CalendarRange,
+  ChevronLeft,
+  ContactRound,
+  Globe,
+  ListChecks,
+  LogOut,
+  PanelLeft,
+  RefreshCw,
+  Search,
+  Settings,
+  SlidersHorizontal,
+  Sparkles,
+  UsersRound,
+} from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -37,7 +55,7 @@ import { hasTodayCache } from './lib/today-cache.js';
 import cpicLogo from './assets/cpic-logo.png';
 import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
-import { btn, btnPrimary, inputCls } from './lib/ui.js';
+import { btnPrimary, inputCls } from './lib/ui.js';
 import { loadFilters, todayScreeningToDeskFilters } from './lib/desk-filters.js';
 import { useTodayQuery } from './lib/useTodayQuery.js';
 import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation, type TodayLocation } from './lib/workspace-navigation.js';
@@ -178,6 +196,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google'>('all');
+  const [settingsSearch, setSettingsSearch] = useState('');
+  const settingsSearchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (page !== 'sync') setKjgxOpen(false);
   }, [page]);
@@ -188,9 +209,14 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         setAiOpen((v) => !v);
         return;
       }
-      if (e.key === '[' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable;
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !typing && settingsSearchRef.current) {
+        e.preventDefault();
+        settingsSearchRef.current.focus();
+        return;
+      }
+      if (e.key === '[' && !e.metaKey && !e.ctrlKey && !e.altKey && !typing) {
         e.preventDefault();
         setSidebarOpen((v) => !v);
       }
@@ -387,9 +413,143 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               : { current: 'Today', icon: CalendarDays };
   const BreadcrumbIcon = breadcrumb.icon;
 
+  const settingsNavGroups: ReadonlyArray<{
+    label: string;
+    items: ReadonlyArray<{
+      id: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google';
+      label: string;
+      keywords: string;
+      icon: typeof Settings;
+    }>;
+  }> = [
+    {
+      label: '常规与连接',
+      items: [
+        { id: 'all', label: '连接与同步', keywords: '全部 概览 常规 general', icon: SlidersHorizontal },
+        { id: 'ai', label: '自然语言整理', keywords: 'ai 模型 llm provider', icon: Sparkles },
+        { id: 'kjgx', label: '科技个险回写', keywords: 'kjgx 回写 队列 指纹', icon: RefreshCw },
+      ],
+    },
+    {
+      label: '同步集成',
+      items: [
+        { id: 'contacts', label: 'iPhone 通讯录', keywords: 'icloud 通讯录 联系人 contacts', icon: ContactRound },
+        { id: 'reminders', label: 'iPhone 提醒事项', keywords: 'icloud 提醒 待办 reminders', icon: BellRing },
+        { id: 'google', label: 'Google 备用连接', keywords: 'google 备用 日历 联系人', icon: Globe },
+      ],
+    },
+  ];
+  const sq = settingsSearch.trim().toLowerCase();
+  const activeSettingsTitle =
+    settingsNavGroups.flatMap((g) => g.items).find((i) => i.id === settingsSection)?.label ?? '连接与同步';
+
   return (
     <MotionConfig reducedMotion="user">
-      <div className="ac-app-frame">
+      {syncMounted && currentPage === 'sync' && (
+        <div className="ac-settings-shell">
+          <aside className="ac-settings-sidebar" aria-label="设置导航">
+            <div className="ac-settings-sidebar-top">
+              <button
+                type="button"
+                className="ac-settings-back"
+                onClick={() => back(todayHome)}
+              >
+                <ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />
+                <span>返回应用</span>
+              </button>
+              <h2 className="ac-settings-sidebar-title">全部设置</h2>
+              <label className="ac-settings-search-wrap">
+                <Search size={13} strokeWidth={2} className="ac-settings-search-icon" aria-hidden="true" />
+                <input
+                  ref={settingsSearchRef}
+                  type="search"
+                  value={settingsSearch}
+                  onChange={(e) => setSettingsSearch(e.target.value)}
+                  placeholder="快速搜索"
+                  aria-label="快速搜索设置"
+                  className="ac-settings-search-input"
+                />
+                {!settingsSearch && <kbd className="ac-settings-search-kbd" aria-hidden="true">/</kbd>}
+              </label>
+            </div>
+
+            <nav className="ac-settings-nav-scroll" aria-label="设置分类">
+              {settingsNavGroups.map((group) => {
+                const visible = sq
+                  ? group.items.filter((it) => `${it.label} ${it.keywords}`.toLowerCase().includes(sq))
+                  : group.items;
+                if (visible.length === 0) return null;
+                return (
+                  <div key={group.label} className="ac-settings-nav-group">
+                    <div className="ac-settings-nav-label">{group.label}</div>
+                    {visible.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="ac-settings-nav-item"
+                          aria-current={settingsSection === item.id ? 'page' : undefined}
+                          onClick={() => setSettingsSection(item.id)}
+                        >
+                          <Icon size={15} strokeWidth={2} aria-hidden="true" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </nav>
+
+            {getBearerToken() && (
+              <div className="ac-settings-sidebar-footer">
+                <button
+                  type="button"
+                  className="ac-settings-nav-item"
+                  onClick={() => clearBearerToken()}
+                >
+                  <LogOut size={15} strokeWidth={2} aria-hidden="true" />
+                  <span>退出登录</span>
+                </button>
+              </div>
+            )}
+          </aside>
+
+          <main className="ac-settings-canvas">
+            <div className="crm-settings">
+              <div className="crm-settings-head">
+                <div>
+                  <h1>{activeSettingsTitle}</h1>
+                  {stats && settingsSection === 'all' && (
+                    <p className="crm-settings-meta mt-1">
+                      {stats.pending_kjgx_jobs} 项待回写 · {stats.open_conflicts} 项待核对
+                    </p>
+                  )}
+                </div>
+                <div className="crm-actions flex-wrap">
+                  {!cachedOnly && (settingsSection === 'all' || settingsSection === 'kjgx') && (
+                    <KjgxCapsule state={kjgx.state} status={kjgx.status} onClick={() => setKjgxOpen(true)} />
+                  )}
+                </div>
+              </div>
+              {!cachedOnly && (
+                <div className="crm-settings-groups">
+                  <ConnectionDetails active={page === 'sync'} section={settingsSection} />
+                  <SyncPage
+                    sync={syncStatus}
+                    section={settingsSection}
+                    onToast={toast}
+                    onChanged={() => { void refreshMeta(); void refreshSync(); }}
+                  />
+                </div>
+              )}
+            </div>
+          </main>
+        </div>
+      )}
+
+      <div className="ac-app-frame" hidden={currentPage === 'sync'}>
         {sidebarOpen && <div className="ac-sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
         <aside className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
           <div className="ac-sidebar-head">
@@ -540,17 +700,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                   <kbd className="ac-kbd-key">K</kbd>
                 </span>
               </button>
-              <span className="ac-bar-divider" aria-hidden="true" />
-              <button
-                type="button"
-                className="ac-bar-icon-btn"
-                aria-label="设置 · 连接与同步"
-                title="设置"
-                aria-current={currentPage === 'sync' ? 'page' : undefined}
-                onClick={() => navigateTo('sync')}
-              >
-                <Settings size={16} strokeWidth={2} aria-hidden="true" />
-              </button>
             </div>
           </header>
       {cachedOnly && <div className="crm-offline-notice" role="status">
@@ -625,30 +774,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             />
           </div>
         )}
-        {syncMounted && (
-          <div className="crm-settings" hidden={page !== 'sync'}>
-            <div className="crm-desk-header crm-settings-head">
-              <div>
-                <h1>连接与同步</h1>
-              </div>
-              <div className="crm-actions flex-wrap">
-                {!cachedOnly && <KjgxCapsule state={kjgx.state} status={kjgx.status} onClick={() => setKjgxOpen(true)} />}
-                {getBearerToken() && <button type="button" className={btn} onClick={() => clearBearerToken()}>
-                  <LogOut size={16} absoluteStrokeWidth aria-hidden="true" />退出登录
-                </button>}
-              </div>
-            </div>
-            {!cachedOnly && <div className="crm-settings-groups">
-              {stats && (
-                <p className="crm-settings-meta">
-                  {stats.pending_kjgx_jobs} 项待回写 · {stats.open_conflicts} 项待核对
-                </p>
-              )}
-              <ConnectionDetails active={page === 'sync'} />
-              <SyncPage sync={syncStatus} onToast={toast} onChanged={() => { void refreshMeta(); void refreshSync(); }} />
-            </div>}
-          </div>
-        )}
       </main>
       {!cachedOnly && showCall && call && <CallRecorder draft={call} onChange={saveCall} onClose={closeCall} onSaved={changed} />}
       {!cachedOnly && intake && (
@@ -663,6 +788,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           }}
         />
       )}
+        </div>
+      </div>
+
       <KjgxPanel
         open={!cachedOnly && page === 'sync' && kjgxOpen}
         onClose={() => setKjgxOpen(false)}
@@ -692,8 +820,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       />
 
       <BottomToastHost />
-        </div>
-      </div>
     </MotionConfig>
   );
 }
