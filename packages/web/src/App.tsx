@@ -1,5 +1,5 @@
 import { MotionConfig } from 'motion/react';
-import { CalendarDays, CalendarRange, ChevronLeft, ListChecks, LogOut, PanelLeft, Settings, Sparkles, UsersRound } from 'lucide-react';
+import { Asterisk, CalendarDays, CalendarRange, ChevronDown, ChevronLeft, ListChecks, LogOut, PanelLeft, Search, Settings, UsersRound } from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -371,25 +371,36 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     currentPage === 'campaigns' ||
     currentPage === 'sync';
 
+  const pageTitle =
+    currentPage === 'sync' ? '设置'
+      : currentPage === 'campaigns' ? '活动记录'
+        : currentPage === 'desk' ? (route.page === 'desk' && route.customerId ? '客户档案' : '客户')
+          : displayedToday.view === 'calendar' ? '工作日历'
+            : displayedToday.view === 'tasks' ? '全部待办'
+              : null;
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="ac-app-frame">
         {sidebarOpen && <div className="ac-sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
         <aside className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
-          <div className="ac-sidebar-top">
-            <div className="ac-sidebar-head">
-              <span className="ac-sidebar-brand">CRM</span>
-              <button
-                type="button"
-                className="crm-control crm-control--ghost crm-control--icon"
-                aria-label="收起侧栏"
-                title="收起侧栏 ([)"
-                onClick={() => setSidebarOpen(false)}
-              >
-                <PanelLeft size={15} absoluteStrokeWidth aria-hidden="true" />
-              </button>
-            </div>
+          <div className="ac-sidebar-head">
+            <button type="button" className="ac-sidebar-workspace" onClick={() => navigateTo('today')}>
+              <span className="ac-sidebar-avatar" aria-hidden="true">C</span>
+              <span className="truncate">CRM</span>
+            </button>
+            <button
+              type="button"
+              className="ac-sidebar-collapse"
+              aria-label="收起侧栏"
+              title="收起侧栏 ([)"
+              onClick={() => setSidebarOpen(false)}
+            >
+              <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
+            </button>
+          </div>
 
+          <div className="ac-sidebar-search-wrap">
             <button
               type="button"
               className="ac-sidebar-search"
@@ -399,67 +410,72 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                 setAiOverlay('command');
               }}
             >
-              <span className="flex items-center gap-1.5">
-                <Sparkles size={13} absoluteStrokeWidth aria-hidden="true" />
-                询问 AI
+              <Search size={16} strokeWidth={2} aria-hidden="true" />
+              <span className="ac-sidebar-search-label">询问 AI</span>
+              <span className="ac-kbd-pair" aria-hidden="true">
+                <kbd className="ac-kbd-key">⌘</kbd>
+                <kbd className="ac-kbd-key">K</kbd>
               </span>
-              <kbd>⌘K</kbd>
             </button>
-
-            <div>
-              <div className="ac-sidebar-group-label">工作台</div>
-              <nav aria-label="主导航" className="ac-sidebar-nav">
-                <button
-                  type="button"
-                  className="ac-sidebar-item"
-                  aria-current={activeNav === 'today' ? 'page' : undefined}
-                  onClick={() => navigateTo('today')}
-                >
-                  <CalendarDays size={15} absoluteStrokeWidth aria-hidden="true" />
-                  Today
-                </button>
-                <button
-                  type="button"
-                  className="ac-sidebar-item"
-                  disabled={cachedOnly}
-                  aria-current={activeNav === 'desk' ? 'page' : undefined}
-                  onClick={() => navigateTo('desk')}
-                >
-                  <UsersRound size={15} absoluteStrokeWidth aria-hidden="true" />
-                  客户
-                </button>
-                <button
-                  type="button"
-                  className="ac-sidebar-item"
-                  aria-current={activeNav === 'calendar' ? 'page' : undefined}
-                  onClick={() => navigateTo('calendar')}
-                >
-                  <CalendarRange size={15} absoluteStrokeWidth aria-hidden="true" />
-                  工作日历
-                </button>
-                <button
-                  type="button"
-                  className="ac-sidebar-item"
-                  aria-current={activeNav === 'tasks' ? 'page' : undefined}
-                  onClick={() => navigateTo('tasks')}
-                >
-                  <ListChecks size={15} absoluteStrokeWidth aria-hidden="true" />
-                  全部待办
-                </button>
-              </nav>
-            </div>
           </div>
 
-          <div className="ac-sidebar-footer">
-            <button
-              type="button"
-              className="ac-sidebar-item"
-              aria-current={activeNav === 'sync' ? 'page' : undefined}
-              onClick={() => navigateTo('sync')}
-            >
-              <Settings size={15} absoluteStrokeWidth aria-hidden="true" />
-              设置
-            </button>
+          <div className="ac-sidebar-body">
+            <div className="ac-sidebar-groups">
+              <div className="ac-sidebar-group">
+                <div className="ac-sidebar-group-label">工作台</div>
+                <nav aria-label="主导航" className="ac-sidebar-nav">
+                  <button
+                    type="button"
+                    className="ac-sidebar-item"
+                    aria-current={activeNav === 'today' ? 'page' : undefined}
+                    onClick={() => navigateTo('today')}
+                  >
+                    <CalendarDays size={16} strokeWidth={2} aria-hidden="true" />
+                    <span className="truncate">Today</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ac-sidebar-item"
+                    disabled={cachedOnly}
+                    aria-current={activeNav === 'desk' ? 'page' : undefined}
+                    onClick={() => navigateTo('desk')}
+                  >
+                    <UsersRound size={16} strokeWidth={2} aria-hidden="true" />
+                    <span className="truncate">客户</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ac-sidebar-item"
+                    aria-current={activeNav === 'calendar' ? 'page' : undefined}
+                    onClick={() => navigateTo('calendar')}
+                  >
+                    <CalendarRange size={16} strokeWidth={2} aria-hidden="true" />
+                    <span className="truncate">工作日历</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ac-sidebar-item"
+                    aria-current={activeNav === 'tasks' ? 'page' : undefined}
+                    onClick={() => navigateTo('tasks')}
+                  >
+                    <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
+                    <span className="truncate">全部待办</span>
+                  </button>
+                </nav>
+              </div>
+            </div>
+
+            <div className="ac-sidebar-footer">
+              <button
+                type="button"
+                className="ac-sidebar-item"
+                aria-current={activeNav === 'sync' ? 'page' : undefined}
+                onClick={() => navigateTo('sync')}
+              >
+                <Settings size={16} strokeWidth={2} aria-hidden="true" />
+                <span className="truncate">设置</span>
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -469,18 +485,20 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               {!sidebarOpen && (
                 <button
                   type="button"
-                  className="crm-control crm-control--ghost crm-control--icon"
+                  className="ac-bar-icon-btn"
                   aria-label="展开侧栏"
                   title="展开侧栏 ([)"
                   onClick={() => setSidebarOpen(true)}
                 >
-                  <PanelLeft size={15} absoluteStrokeWidth aria-hidden="true" />
+                  <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
                 </button>
               )}
               {isSubpage && (
                 <button
                   type="button"
-                  className="crm-control crm-control--ghost h-[28px] px-2"
+                  className="ac-bar-icon-btn"
+                  aria-label={previous ? backLabel : '返回 Today'}
+                  title={previous ? backLabel : '返回 Today'}
                   onClick={() => {
                     if (route.page === 'desk' && route.customerId) {
                       back({ page: 'desk', list: listLocation, customerId: null });
@@ -489,35 +507,57 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     }
                   }}
                 >
-                  <ChevronLeft size={15} absoluteStrokeWidth aria-hidden="true" />
-                  {previous ? backLabel : '返回 Today'}
+                  <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
                 </button>
               )}
-              <time className="crm-bar-date" dateTime={todayDateStr}>
-                {todayDateText}
-              </time>
+              <nav aria-label="当前位置与日期" className="ac-bar-breadcrumb">
+                <CalendarDays size={16} strokeWidth={2} aria-hidden="true" />
+                <time className="crm-bar-date" dateTime={todayDateStr} data-muted={pageTitle ? 'true' : undefined}>
+                  {todayDateText}
+                </time>
+                {pageTitle && (
+                  <>
+                    <span className="ac-bar-sep" aria-hidden="true">/</span>
+                    <span className="ac-bar-current">{pageTitle}</span>
+                  </>
+                )}
+              </nav>
             </div>
 
             <div className="crm-bar-tools">
+              <div className="ac-quick-chat-split">
+                <button
+                  type="button"
+                  className="ac-quick-chat-main"
+                  disabled={cachedOnly}
+                  aria-expanded={aiOverlay === 'float'}
+                  onClick={() => setAiOverlay((prev) => (prev === 'float' ? null : 'float'))}
+                >
+                  <Asterisk size={14} strokeWidth={2} aria-hidden="true" />
+                  <span>询问 AI</span>
+                </button>
+                <button
+                  type="button"
+                  className="ac-quick-chat-caret"
+                  disabled={cachedOnly}
+                  aria-label="打开居中命令面板 (⌘K)"
+                  title="命令面板 (⌘K)"
+                  aria-expanded={aiOverlay === 'command'}
+                  onClick={() => setAiOverlay((prev) => (prev === 'command' ? null : 'command'))}
+                >
+                  <ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+              <span className="ac-bar-divider" aria-hidden="true" />
               <button
                 type="button"
-                className="ac-quick-chat-btn"
-                disabled={cachedOnly}
-                aria-expanded={aiOverlay === 'float'}
-                onClick={() => setAiOverlay((prev) => (prev === 'float' ? null : 'float'))}
-              >
-                <Sparkles size={14} absoluteStrokeWidth aria-hidden="true" />
-                <span>询问 AI</span>
-              </button>
-              <button
-                type="button"
-                className="crm-control crm-control--ghost crm-control--icon"
+                className="ac-bar-icon-btn"
                 aria-label="设置 · 连接与同步"
                 title="设置"
                 aria-current={currentPage === 'sync' ? 'page' : undefined}
                 onClick={() => navigateTo('sync')}
               >
-                <Settings size={15} absoluteStrokeWidth aria-hidden="true" />
+                <Settings size={16} strokeWidth={2} aria-hidden="true" />
               </button>
             </div>
           </header>
