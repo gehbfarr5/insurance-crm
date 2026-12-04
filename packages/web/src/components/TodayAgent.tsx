@@ -97,7 +97,7 @@ export function TodayAgent({ query, disabled, ...actions }: Props) {
   }, [text]);
 
   return <section className="today-agent" aria-labelledby={heading}>
-    <h1 id={heading}>今天做什么？</h1>
+    <h1 id={heading} className="sr-only">询问 CRM</h1>
     <form className="today-composer" onSubmit={event => {
       event.preventDefault();
       if (!disabled && text.trim()) void run({ text });

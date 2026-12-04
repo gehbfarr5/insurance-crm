@@ -1,5 +1,5 @@
 import { MotionConfig } from 'motion/react';
-import { CalendarDays, ChevronLeft, LogOut, Settings, UsersRound } from 'lucide-react';
+import { CalendarDays, CalendarRange, ChevronLeft, ListChecks, LogOut, PanelLeft, Settings, Sparkles, UsersRound } from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -30,6 +30,7 @@ import {
 } from './components/CallRecorder.js';
 import type { PersonRef } from './components/CustomerPicker.js';
 import { ConnectionDetails } from './components/ConnectionDetails.js';
+import { QuickAgentOverlay, type AiOverlayMode } from './components/QuickAgentOverlay.js';
 import { SyncPage } from './components/SyncPage.js';
 import { useKjgxConnection } from './lib/kjgx.js';
 import { hasTodayCache } from './lib/today-cache.js';
@@ -172,12 +173,31 @@ function Workspace({initialMessage}: {initialMessage: string}) {
 
   const [campaignsMounted, setCampaignsMounted] = useState(false);
   const [syncMounted, setSyncMounted] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches);
+  const [aiOverlay, setAiOverlay] = useState<AiOverlayMode>(null);
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
   useEffect(() => {
     if (page !== 'sync') setKjgxOpen(false);
   }, [page]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setAiOverlay((prev) => (prev === 'command' ? null : 'command'));
+        return;
+      }
+      if (e.key === '[' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable) return;
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [loginToken, setLoginToken] = useState('');
   const [loginError, setLoginError] = useState<string | null>(initialMessage || null);
 
@@ -307,51 +327,197 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         )}
       </main>
     );
-  const NAV = [
-    { id: 'today' as const, label: 'Today', icon: CalendarDays },
-    { id: 'desk' as const, label: '客户', icon: UsersRound },
-  ];
-  const primary = currentPage === 'campaigns' ? 'today' : currentPage;
   const displayedToday = route.page === 'today' ? route.location : cachedOnly ? todayHome.location : lastToday.current;
-  const homeDay = todayActive && displayedToday.view === 'home' ? dayKey(new Date()) : undefined;
+  const todayDateStr = dayKey(new Date());
+  const todayDateText = dayLabel(todayDateStr, { month: 'long', day: 'numeric', weekday: 'long' });
   const workspace = todayActive ? 'today' : undefined;
-  function navigate(p: 'today' | 'desk') {
-    if (p === 'today' && (route.page !== 'today' || route.location.view !== 'home')) open(todayHome);
-    if (p === 'desk' && (route.page !== 'desk' || route.customerId)) {
-      const list = route.page !== 'desk' && listLocation.fromTodayQuery ? lastLiveDesk.current : listLocation;
-      open({ page: 'desk', list, customerId: null });
+  const closeMobileSidebar = () => {
+    if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false);
+  };
+  function navigateTo(target: 'today' | 'desk' | 'calendar' | 'tasks' | 'sync') {
+    closeMobileSidebar();
+    if (target === 'today') {
+      if (route.page !== 'today' || route.location.view !== 'home') open(todayHome);
+      return;
+    }
+    if (target === 'calendar') {
+      if (route.page !== 'today' || route.location.view !== 'calendar') open(workCalendar);
+      return;
+    }
+    if (target === 'tasks') {
+      if (route.page !== 'today' || route.location.view !== 'tasks') open({ page: 'today', location: { view: 'tasks' } });
+      return;
+    }
+    if (target === 'sync') {
+      if (route.page === 'sync') return;
+      setSyncMounted(true);
+      open({ page: 'sync' });
+      return;
+    }
+    if (route.page !== 'desk' || route.customerId) {
+      const nextList = route.page !== 'desk' && listLocation.fromTodayQuery ? lastLiveDesk.current : listLocation;
+      open({ page: 'desk', list: nextList, customerId: null });
     }
   }
+  const activeNav =
+    currentPage === 'sync' ? 'sync'
+      : currentPage === 'desk' ? 'desk'
+        : currentPage === 'today' && displayedToday.view === 'calendar' ? 'calendar'
+          : currentPage === 'today' && displayedToday.view === 'tasks' ? 'tasks'
+            : 'today';
+  const isSubpage =
+    (currentPage === 'today' && displayedToday.view !== 'home') ||
+    (currentPage === 'desk' && route.page === 'desk' && Boolean(route.customerId)) ||
+    currentPage === 'campaigns' ||
+    currentPage === 'sync';
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="ac-app-frame">
-        <div className="ac-app-main">
-          <header className="crm-bar" data-today-home={homeDay ? true : undefined}>
-            <span className="crm-brand">CRM</span>
-            <nav aria-label="主导航" className="crm-main-nav">
-              {NAV.map((n) => (
-                <button key={n.id} className="crm-control crm-control--ghost" onClick={() => navigate(n.id)} disabled={cachedOnly && n.id !== 'today'} aria-current={primary === n.id ? 'page' : undefined}>
-                  <n.icon size={15} absoluteStrokeWidth aria-hidden="true" />
-                  {n.label}
-                </button>
-              ))}
-            </nav>
-            <div className="crm-bar-tools">
-              {homeDay && <time className="crm-bar-date" dateTime={homeDay}>
-                {dayLabel(homeDay, { month: 'long', day: 'numeric', weekday: 'long' })}
-              </time>}
+        {sidebarOpen && <div className="ac-sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
+        <aside className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
+          <div className="ac-sidebar-top">
+            <div className="ac-sidebar-head">
+              <span className="ac-sidebar-brand">CRM</span>
               <button
-                className="crm-control crm-control--ghost"
+                type="button"
+                className="crm-control crm-control--ghost crm-control--icon"
+                aria-label="收起侧栏"
+                title="收起侧栏 ([)"
+                onClick={() => setSidebarOpen(false)}
+              >
+                <PanelLeft size={15} absoluteStrokeWidth aria-hidden="true" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="ac-sidebar-search"
+              disabled={cachedOnly}
+              onClick={() => {
+                closeMobileSidebar();
+                setAiOverlay('command');
+              }}
+            >
+              <span className="flex items-center gap-1.5">
+                <Sparkles size={13} absoluteStrokeWidth aria-hidden="true" />
+                询问 AI
+              </span>
+              <kbd>⌘K</kbd>
+            </button>
+
+            <div>
+              <div className="ac-sidebar-group-label">工作台</div>
+              <nav aria-label="主导航" className="ac-sidebar-nav">
+                <button
+                  type="button"
+                  className="ac-sidebar-item"
+                  aria-current={activeNav === 'today' ? 'page' : undefined}
+                  onClick={() => navigateTo('today')}
+                >
+                  <CalendarDays size={15} absoluteStrokeWidth aria-hidden="true" />
+                  Today
+                </button>
+                <button
+                  type="button"
+                  className="ac-sidebar-item"
+                  disabled={cachedOnly}
+                  aria-current={activeNav === 'desk' ? 'page' : undefined}
+                  onClick={() => navigateTo('desk')}
+                >
+                  <UsersRound size={15} absoluteStrokeWidth aria-hidden="true" />
+                  客户
+                </button>
+                <button
+                  type="button"
+                  className="ac-sidebar-item"
+                  aria-current={activeNav === 'calendar' ? 'page' : undefined}
+                  onClick={() => navigateTo('calendar')}
+                >
+                  <CalendarRange size={15} absoluteStrokeWidth aria-hidden="true" />
+                  工作日历
+                </button>
+                <button
+                  type="button"
+                  className="ac-sidebar-item"
+                  aria-current={activeNav === 'tasks' ? 'page' : undefined}
+                  onClick={() => navigateTo('tasks')}
+                >
+                  <ListChecks size={15} absoluteStrokeWidth aria-hidden="true" />
+                  全部待办
+                </button>
+              </nav>
+            </div>
+          </div>
+
+          <div className="ac-sidebar-footer">
+            <button
+              type="button"
+              className="ac-sidebar-item"
+              aria-current={activeNav === 'sync' ? 'page' : undefined}
+              onClick={() => navigateTo('sync')}
+            >
+              <Settings size={15} absoluteStrokeWidth aria-hidden="true" />
+              设置
+            </button>
+          </div>
+        </aside>
+
+        <div className="ac-app-main">
+          <header className="crm-bar">
+            <div className="crm-bar-left">
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  className="crm-control crm-control--ghost crm-control--icon"
+                  aria-label="展开侧栏"
+                  title="展开侧栏 ([)"
+                  onClick={() => setSidebarOpen(true)}
+                >
+                  <PanelLeft size={15} absoluteStrokeWidth aria-hidden="true" />
+                </button>
+              )}
+              {isSubpage && (
+                <button
+                  type="button"
+                  className="crm-control crm-control--ghost h-[28px] px-2"
+                  onClick={() => {
+                    if (route.page === 'desk' && route.customerId) {
+                      back({ page: 'desk', list: listLocation, customerId: null });
+                    } else {
+                      back(todayHome);
+                    }
+                  }}
+                >
+                  <ChevronLeft size={15} absoluteStrokeWidth aria-hidden="true" />
+                  {previous ? backLabel : '返回 Today'}
+                </button>
+              )}
+              <time className="crm-bar-date" dateTime={todayDateStr}>
+                {todayDateText}
+              </time>
+            </div>
+
+            <div className="crm-bar-tools">
+              <button
+                type="button"
+                className="ac-quick-chat-btn"
+                disabled={cachedOnly}
+                aria-expanded={aiOverlay === 'float'}
+                onClick={() => setAiOverlay((prev) => (prev === 'float' ? null : 'float'))}
+              >
+                <Sparkles size={14} absoluteStrokeWidth aria-hidden="true" />
+                <span>询问 AI</span>
+              </button>
+              <button
+                type="button"
+                className="crm-control crm-control--ghost crm-control--icon"
                 aria-label="设置 · 连接与同步"
+                title="设置"
                 aria-current={currentPage === 'sync' ? 'page' : undefined}
-                onClick={() => {
-                  if (route.page === 'sync') return;
-                  setSyncMounted(true);
-                  open({ page: 'sync' });
-                }}
+                onClick={() => navigateTo('sync')}
               >
                 <Settings size={15} absoluteStrokeWidth aria-hidden="true" />
-                <span>设置</span>
               </button>
             </div>
           </header>
@@ -480,6 +646,23 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         status={kjgx.status}
         check={kjgx.check}
         onToast={toast}
+      />
+
+      <QuickAgentOverlay
+        mode={aiOverlay}
+        query={todayQuery}
+        disabled={cachedOnly}
+        onClose={() => setAiOverlay(null)}
+        onEvent={(event) => open({ page: 'today', location: { view: 'home', detail: { kind: 'event', event } } })}
+        onCustomer={(id) => { if (!cachedOnly) customer(id); }}
+        onScreening={(filters, selectionKey) => open({
+          page: 'desk',
+          customerId: null,
+          list: { filters: todayScreeningToDeskFilters(filters), offset: 0, screening: null, fromTodayQuery: { selectionKey } },
+        })}
+        onCalendar={(date) => open({ page: 'today', location: { view: 'calendar', date } })}
+        onNavigate={navigateTo}
+        onQuickCall={() => startCall(null)}
       />
 
       <BottomToastHost />

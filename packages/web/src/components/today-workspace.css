@@ -55,11 +55,11 @@
   animation: ac-spin-once 0.9s linear infinite;
 }
 
-/* Accordee Agents Home Hero */
+/* Accordee Agents Home Hero (Greeting removed, direct Agent entry) */
 .today-agent {
   max-inline-size: 672px;
   margin: 0 auto;
-  padding-block: 24px 36px;
+  padding-block: 10px 24px;
 }
 .today-agent h1 {
   margin-block-end: 20px;
