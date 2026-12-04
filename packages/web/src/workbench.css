@@ -173,18 +173,18 @@
 .ac-sidebar-workspace:hover {
   background: var(--sidebar-active);
 }
-.ac-sidebar-avatar {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  background: var(--foreground);
-  color: var(--background);
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: -0.02em;
+.ac-sidebar-logo {
+  display: block;
+  height: 22px;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left center;
+}
+@media (prefers-color-scheme: dark) {
+  .ac-sidebar-logo {
+    filter: brightness(1.65) saturate(0.92);
+  }
 }
 .ac-sidebar-collapse {
   display: inline-flex;

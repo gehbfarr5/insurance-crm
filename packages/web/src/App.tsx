@@ -34,6 +34,7 @@ import { QuickAgentOverlay } from './components/QuickAgentOverlay.js';
 import { SyncPage } from './components/SyncPage.js';
 import { useKjgxConnection } from './lib/kjgx.js';
 import { hasTodayCache } from './lib/today-cache.js';
+import cpicLogo from './assets/cpic-logo.png';
 import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
 import { btn, btnPrimary, inputCls } from './lib/ui.js';
@@ -392,9 +393,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         {sidebarOpen && <div className="ac-sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
         <aside className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
           <div className="ac-sidebar-head">
-            <button type="button" className="ac-sidebar-workspace" onClick={() => navigateTo('today')}>
-              <span className="ac-sidebar-avatar" aria-hidden="true">C</span>
-              <span className="truncate">CRM</span>
+            <button type="button" className="ac-sidebar-workspace" aria-label="太平洋保险 · 返回 Today" onClick={() => navigateTo('today')}>
+              <img src={cpicLogo} alt="太平洋保险 CPIC" className="ac-sidebar-logo" />
             </button>
             <button
               type="button"
