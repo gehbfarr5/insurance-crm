@@ -73,11 +73,11 @@ function fmtIsoShort(value?: string | null): string {
 }
 
 const JUMP_ITEMS = [
-  { id: 'today' as const, name: 'Today 首页', tag: '工作台', dot: '#71717a', meta: 'Agent 第一入口 · 工作日程 · 待跟进 · 工作备忘' },
-  { id: 'desk' as const, name: '客户工作台', tag: '工作台', dot: '#71717a', meta: '高密度客户列表 · 右侧筛选抽屉 · 左右分栏档案' },
-  { id: 'calendar' as const, name: '工作日历', tag: 'iCloud', dot: '#2563eb', meta: '日 / 周 / 月日程视图与活动记录' },
-  { id: 'tasks' as const, name: '全部待办', tag: 'iCloud · CRM', dot: '#d97706', meta: '逾期 / 今天 / 以后 / 已完成跟进事项' },
-  { id: 'sync' as const, name: '设置 · 连接与同步', tag: '系统', dot: '#71717a', meta: '模型提供方、Apple iCloud、Google 备用与回写队列' },
+  { id: 'today' as const, name: 'Today 首页', tag: '工作台', dot: 'var(--muted-foreground)', meta: 'Agent 第一入口 · 工作日程 · 待跟进 · 工作备忘' },
+  { id: 'desk' as const, name: '客户工作台', tag: '工作台', dot: 'var(--muted-foreground)', meta: '高密度客户列表 · 右侧筛选抽屉 · 左右分栏档案' },
+  { id: 'calendar' as const, name: '工作日历', tag: 'iCloud', dot: 'var(--info)', meta: '日 / 周 / 月日程视图与活动记录' },
+  { id: 'tasks' as const, name: '全部待办', tag: 'iCloud · CRM', dot: 'var(--warning)', meta: '逾期 / 今天 / 以后 / 已完成跟进事项' },
+  { id: 'sync' as const, name: '设置 · 连接与同步', tag: '系统', dot: 'var(--muted-foreground)', meta: '模型提供方、Apple iCloud、Google 备用与回写队列' },
 ];
 
 export function QuickAgentOverlay({

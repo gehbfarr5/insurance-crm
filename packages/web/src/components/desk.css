@@ -20,7 +20,7 @@
 .crm-desk-filter-chips {
   padding: 6px 14px;
   border-block-start: 0.5px solid var(--card-border);
-  background: var(--sidebar-bg);
+  background: var(--background);
 }
 
 /* Accordee 400px Right Filter Drawer on Desktop */

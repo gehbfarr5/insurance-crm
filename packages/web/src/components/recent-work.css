@@ -7,12 +7,12 @@
 .crm-work-stats small {margin-left:.25rem;font-weight:400}
 .crm-heatmap {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;max-width:28rem}
 .crm-heatmap>span {text-align:center}
-.crm-heatmap>button {min-height:32px;border-radius:6px;border:1px solid var(--card-border);background:var(--hover);color:var(--foreground);font-size:.8rem;cursor:pointer}
-.crm-heatmap>button[data-level="1"] {background:color-mix(in srgb,var(--link) 16%,var(--card))}
-.crm-heatmap>button[data-level="2"] {background:color-mix(in srgb,var(--link) 32%,var(--card))}
-.crm-heatmap>button[data-level="3"] {background:color-mix(in srgb,var(--link) 50%,var(--card))}
-.crm-heatmap>button[aria-pressed="true"] {outline:2px solid var(--link);outline-offset:-2px;font-weight:700}
-.crm-work-entries li {display:flex;align-items:baseline;gap:.8rem;padding:.4rem 0;border-top:1px solid var(--card-border);overflow-wrap:anywhere}
+.crm-heatmap>button {min-height:32px;border-radius:6px;border:0.5px solid var(--card-border);background:var(--surface-subtle);color:var(--foreground);font-size:.8rem;cursor:pointer}
+.crm-heatmap>button[data-level="1"] {background:color-mix(in srgb,var(--foreground) 16%,var(--card))}
+.crm-heatmap>button[data-level="2"] {background:color-mix(in srgb,var(--foreground) 34%,var(--card))}
+.crm-heatmap>button[data-level="3"] {background:color-mix(in srgb,var(--foreground) 58%,var(--card))}
+.crm-heatmap>button[aria-pressed="true"] {outline:2px solid var(--focus-outline);outline-offset:-2px;font-weight:500}
+.crm-work-entries li {display:flex;align-items:baseline;gap:.8rem;padding:.4rem 0;border-top:0.5px solid var(--card-border);overflow-wrap:anywhere}
 .crm-work-entries time {font-variant-numeric:tabular-nums}
 .crm-work-links {display:flex;flex-wrap:wrap;gap:.8rem}
 .crm-work-links button,.crm-screenings-list button {color:var(--link);font-size:.82rem;cursor:pointer}

@@ -172,7 +172,7 @@
 }
 @media (prefers-color-scheme: dark) {
   .ac-sidebar-logo {
-    filter: brightness(1.65) saturate(0.92);
+    filter: brightness(0) invert(0.92);
   }
 }
 .ac-sidebar-collapse {
@@ -669,7 +669,7 @@
   flex: none;
   border: 0;
   background: var(--send-idle);
-  color: #ffffff;
+  color: light-dark(#ffffff, #a1a1aa);
   cursor: pointer;
   transition: background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease), opacity var(--motion-fast) var(--ui-ease), transform 120ms var(--ui-ease);
 }
@@ -718,7 +718,7 @@
   flex: none;
   border-radius: 8px;
   border: 0.5px solid var(--border);
-  background: var(--background);
+  background: transparent;
   color: var(--link);
   font-size: 13px;
   font-weight: 400;
@@ -803,7 +803,7 @@
   flex: none;
   border-radius: 6px;
   border: 0.5px solid var(--border);
-  background: var(--background);
+  background: var(--surface-subtle);
   color: var(--muted-foreground);
   font-size: 11px;
   font-weight: 440;
