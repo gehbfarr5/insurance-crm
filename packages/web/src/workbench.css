@@ -660,6 +660,43 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* Shared Accordee Send Button (Today Composer Hero + ⌘K Command Modal Docked) */
+.ac-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border: 0;
+  background: var(--send-idle);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease), opacity var(--motion-fast) var(--ui-ease), transform 120ms var(--ui-ease);
+}
+.ac-send-btn--hero {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.ac-send-btn--docked {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.ac-send-btn[data-ready='true'] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.ac-send-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.ac-send-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+.ac-send-btn:disabled {
+  cursor: default;
+  opacity: 1;
+}
 .ac-cmd-pills {
   display: flex;
   align-items: center;

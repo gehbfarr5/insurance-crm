@@ -28,18 +28,18 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
   const error=detail?.day===selected && detail?.base===report ? detail?.error : undefined;
   const w=report?.week;
   const works = report?.days.reduce((count, day) => count + day.count, 0);
-  return <section className="today-card today-work-report" aria-labelledby="crm-work-title">
+  return <section className="today-card today-col-6 today-work-report" aria-labelledby="crm-work-title">
     <header className="today-card-head">
       <div className="today-card-title">
         <h2 id="crm-work-title"><span className="today-card-icon">
           <ChartNoAxesColumn size={16} absoluteStrokeWidth aria-hidden="true" /></span>近期工作</h2>
-        <span className="today-card-source">CRM</span>
       </div>
       <AppleLogButton disabled={offline} label="写入日志"/>
     </header>
+    <div className="today-card-body today-work-body">
     {status}
     {report && <>
-      <p className="today-meta">CRM · 近 4 周 · {works} 项工作</p>
+      <p className="today-meta">近 4 周 · {works} 项工作</p>
       {!expanded && <div className="today-heat-summary" role="img" aria-label={'最近四周共 ' + works + ' 项工作，颜色越深表示当天记录越多'}>
         {report.days.map(({date,count}) => <span key={date} data-level={count===0?0:count<4?1:count<8?2:3} title={date+' · '+count+' 项工作'} />)}
       </div>}
@@ -78,5 +78,6 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
           : <p className="today-meta" role="status">{offline?'联网后可查看这一天的明细。':'正在读取当天记录…'}</p>}
       </div>}
     </>}
+    </div>
   </section>;
 }

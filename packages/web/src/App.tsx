@@ -726,6 +726,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onCampaign={id => { if (!cachedOnly) activity(id); }}
             onCustomer={id => { if (!cachedOnly) customer(id); }}
             onSource={setSource}
+            onSaved={changed}
             revision={revision}
             backLabel={previous ? backLabel : '返回 Today'}
             onBack={() => back(todayHome)}

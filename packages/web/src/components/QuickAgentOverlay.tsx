@@ -19,6 +19,7 @@ import type {
 import { req } from '../api.js';
 import { dayKey, dayLabel, eventDay, eventKey, eventTime } from '../lib/today-date.js';
 import type { TodayQuery } from '../lib/useTodayQuery.js';
+import { AgentSendButton } from './AgentSendButton.js';
 import { destLabels } from './IntakePanel.js';
 import { chosenProvider } from './ProviderChoice.js';
 
@@ -497,13 +498,14 @@ export function QuickAgentOverlay({
               <RotateCcw size={14} strokeWidth={2} />
             </button>
           )}
-          <button
-            type="submit"
-            disabled={disabled || writeBusy || state.status === 'loading'}
-            className="ac-return-key"
-          >
-            RETURN
-          </button>
+          <AgentSendButton
+            variant="docked"
+            ready={Boolean(text.trim())}
+            busy={writeBusy || state.status === 'loading'}
+            disabled={disabled}
+            title="发送 (Enter)"
+            ariaLabel="发送指令"
+          />
         </form>
 
         {/* Row 2: Accordee In-Modal Module Pills (Zero-Preselect by Default) */}

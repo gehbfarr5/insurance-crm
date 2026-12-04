@@ -63,17 +63,15 @@ function sourceStatus({ state, updatedAt, partial, updating }: PartFreshness, na
   return <p className="today-meta today-source-status" data-attention={!inProgress || undefined} role="status">{text}</p>;
 }
 
-function CardHead({ id, title, icon, action, source }: {
+function CardHead({ id, title, icon, action }: {
   id: string;
   title: string;
   icon: ReactNode;
   action?: ReactNode;
-  source?: string;
 }) {
   return <header className="today-card-head">
     <div className="today-card-title">
       <h2 id={id}><span className="today-card-icon">{icon}</span>{title}</h2>
-      {source && <span className="today-card-source">{source}</span>}
     </div>
     {action}
   </header>;
@@ -81,7 +79,7 @@ function CardHead({ id, title, icon, action, source }: {
 
 export function TodayPage({
   location, onView, onViewChange, onIntake, onCampaign, onScreening, onCustomer, onSource,
-  onQueryScreening, query, revision, readOnly = false, active, onBack,
+  onQueryScreening, query, revision, readOnly = false, active, onBack, onSaved,
 }: {
   location: TodayLocation;
   onView: (location: TodayLocation) => void;
@@ -98,6 +96,7 @@ export function TodayPage({
   active: boolean;
   backLabel: string;
   onBack: () => void;
+  onSaved?: () => void;
 }) {
   const { view, detail } = location;
   const now = new Date();
@@ -384,50 +383,104 @@ export function TodayPage({
     </header>}
     {view === 'home' && <TodayAgent query={query} disabled={readOnly}
       onEvent={(event, trigger) => openDetail({ kind: 'event', event }, trigger)}
-      onCustomer={onCustomer} onScreening={onQueryScreening} onCalendar={openCalendar} />}
+      onCustomer={onCustomer} onScreening={onQueryScreening} onCalendar={openCalendar} onSaved={onSaved} />}
     {errors['设备缓存'] && <p className="today-meta" role="status">设备缓存 · {errors['设备缓存']}</p>}
     {detail?.kind !== 'task' && saveFailure}
-    {view === 'home' && <div className="today-overview">
-      <section className="today-card" aria-labelledby="today-agenda-title">
-        <CardHead id="today-agenda-title" title="工作日程" source={calendarSource}
-          icon={<CalendarDays size={18} absoluteStrokeWidth aria-hidden="true" />}
-          action={<div className="today-head-actions">
-            {refreshControl}
-            <button className="crm-control crm-control--ghost" onClick={() => openCalendar(key)}>完整日历<ChevronRight size={15} aria-hidden="true" /></button>
-          </div>} />
-        <div className="today-date-grid" role="group" aria-label="未来七天">
-          {days.slice(0, 7).map(day => dateButton(day, date => onViewChange({ view: 'home', date })))}
-        </div>
-        {agenda}
-      </section>
-      <section className="today-card" aria-labelledby="today-followup-title">
-        <CardHead id="today-followup-title" title="待跟进" source="iCloud · CRM" icon={<ListChecks size={16} absoluteStrokeWidth aria-hidden="true" />}
-          action={<button className="crm-control crm-control--ghost" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={14} aria-hidden="true" /></button>} />
-        {taskSources}
-        {due.length > 0 && <p className="today-meta">{groups.今天.length} 项今天到期{groups.逾期.length > 0 && ' · ' + groups.逾期.length + ' 项逾期'}</p>}
-        {!due.length && homeTasks.length > 0 && <p className="today-meta">下次跟进</p>}
-        {homeTasks.length > 0 && <ul className="today-rows">{homeTasks.map(taskRow)}</ul>}
-        {tasksReady && !pending.length && <p className="today-empty">暂无待跟进事项。</p>}
-        {tasksReady && pending.length > 0 && !homeTasks.length && <p className="today-empty">暂无已定日期的跟进，可在全部待办查看。</p>}
-      </section>
-      <section className="today-card" aria-labelledby="today-notes-title">
-        <CardHead id="today-notes-title" title="工作备忘" source="iCloud · CRM" icon={<NotebookPen size={16} absoluteStrokeWidth aria-hidden="true" />}
-          action={notes.length > 2 && <button className="crm-control crm-control--ghost" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
-            {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={14} aria-hidden="true" /></button>} />
-        {sourceStatus(freshness.appleNotes, 'iCloud 备忘录')}
-        {sourceStatus(freshness.memos, 'CRM 备忘')}
-        {notes.length > 0 && <ul className="today-rows">{(allNotes ? notes : notes.slice(0, 2)).map(note => <li key={note.source + note.id}>
-          <button className="today-result-row today-note-row" onClick={trigger => openDetail({ kind: 'note', id: note.id, source: note.source }, trigger)}>
-            <span><strong>{note.title}</strong><small>{note.body}</small></span>
-            <span className="today-tag">{note.source === 'apple' ? 'iCloud' : 'CRM'}</span>
-            <ChevronRight size={16} aria-hidden="true" />
-          </button>
-        </li>)}</ul>}
-        {freshness.appleNotes.state === 'live' && freshness.memos.state === 'live' && !notes.length && <p className="today-empty">暂无工作备忘。</p>}
-      </section>
-      <RecentWorkPanel report={recentWork} status={sourceStatus(freshness.recentWork, '近期工作')}
-        active={active} offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
-    </div>}
+    {view === 'home' && (
+      <div className="today-dash-grid">
+        {/* Row 1: 4 Accordee Dashboard KPI Cards */}
+        <button type="button" className="today-kpi-card" onClick={() => openCalendar(key)}>
+          <span className="today-kpi-label">今日日程</span>
+          <div className="today-kpi-row">
+            <strong className="today-kpi-val">{events.filter(e => eventOverlaps(e, today)).length}</strong>
+            <span className="today-kpi-sub">
+              {nextEvent ? `下一场 ${eventTime(nextEvent)}` : selectedEvents[0] ? `首场 ${eventTime(selectedEvents[0])}` : '暂无安排'}
+            </span>
+          </div>
+        </button>
+        <button type="button" className="today-kpi-card" onClick={() => onView({ view: 'tasks' })}>
+          <span className="today-kpi-label">待跟进</span>
+          <div className="today-kpi-row">
+            <strong className="today-kpi-val">{pending.length}</strong>
+            <span className="today-kpi-sub" data-tone={groups.逾期.length > 0 ? 'warn' : undefined}>
+              {groups.逾期.length > 0 ? `${groups.逾期.length} 项已逾期` : groups.今天.length > 0 ? `${groups.今天.length} 项今天到期` : '状态正常'}
+            </span>
+          </div>
+        </button>
+        <button type="button" className="today-kpi-card" onClick={() => setAllNotes(v => !v)}>
+          <span className="today-kpi-label">工作备忘</span>
+          <div className="today-kpi-row">
+            <strong className="today-kpi-val">{notes.length}</strong>
+            <span className="today-kpi-sub">
+              {notes[0] ? `更新于 ${dayLabel(dayKey(notes[0].timestamp), shortDate)}` : '暂无备忘'}
+            </span>
+          </div>
+        </button>
+        <button type="button" className="today-kpi-card" onClick={() => {
+          const el = document.getElementById('crm-work-title');
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }}>
+          <span className="today-kpi-label">近 7 天联络</span>
+          <div className="today-kpi-row">
+            <strong className="today-kpi-val">{recentWork?.week?.contacted ?? 0}</strong>
+            <span className="today-kpi-sub">
+              {recentWork?.week ? `外呼 ${recentWork.week.calls} 通 · 拜访 ${recentWork.week.visits} 次` : '统计中'}
+            </span>
+          </div>
+        </button>
+
+        {/* Row 2: Work Calendar (7 cols) + Followups (5 cols) */}
+        <section className="today-card today-col-7" aria-labelledby="today-agenda-title">
+          <CardHead id="today-agenda-title" title="工作日程"
+            icon={<CalendarDays size={16} absoluteStrokeWidth aria-hidden="true" />}
+            action={<div className="today-head-actions">
+              {refreshControl}
+              <button className="today-card-link" onClick={() => openCalendar(key)}>完整日历<ChevronRight size={14} aria-hidden="true" /></button>
+            </div>} />
+          <div className="today-card-body">
+            <div className="today-date-grid" role="group" aria-label="未来七天">
+              {days.slice(0, 7).map(day => dateButton(day, date => onViewChange({ view: 'home', date })))}
+            </div>
+            {agenda}
+          </div>
+        </section>
+
+        <section className="today-card today-col-5" aria-labelledby="today-followup-title">
+          <CardHead id="today-followup-title" title="待跟进" icon={<ListChecks size={16} absoluteStrokeWidth aria-hidden="true" />}
+            action={<button className="today-card-link" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={14} aria-hidden="true" /></button>} />
+          <div className="today-card-body">
+            {taskSources}
+            {due.length > 0 && <p className="today-meta today-body-pad">{groups.今天.length} 项今天到期{groups.逾期.length > 0 && ' · ' + groups.逾期.length + ' 项逾期'}</p>}
+            {!due.length && homeTasks.length > 0 && <p className="today-meta today-body-pad">下次跟进</p>}
+            {homeTasks.length > 0 && <ul className="today-rows">{homeTasks.map(taskRow)}</ul>}
+            {tasksReady && !pending.length && <p className="today-empty today-body-pad">暂无待跟进事项。</p>}
+            {tasksReady && pending.length > 0 && !homeTasks.length && <p className="today-empty today-body-pad">暂无已定日期的跟进，可在全部待办查看。</p>}
+          </div>
+        </section>
+
+        {/* Row 3: Memos (6 cols) + Recent Work (6 cols) */}
+        <section className="today-card today-col-6" aria-labelledby="today-notes-title">
+          <CardHead id="today-notes-title" title="工作备忘" icon={<NotebookPen size={16} absoluteStrokeWidth aria-hidden="true" />}
+            action={notes.length > 2 && <button className="today-card-link" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
+              {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={14} aria-hidden="true" /></button>} />
+          <div className="today-card-body">
+            {sourceStatus(freshness.appleNotes, 'iCloud 备忘录')}
+            {sourceStatus(freshness.memos, 'CRM 备忘')}
+            {notes.length > 0 && <ul className="today-rows">{(allNotes ? notes : notes.slice(0, 2)).map(note => <li key={note.source + note.id}>
+              <button className="today-result-row today-note-row" onClick={trigger => openDetail({ kind: 'note', id: note.id, source: note.source }, trigger)}>
+                <span><strong>{note.title}</strong><small>{note.body}</small></span>
+                <span className="today-tag">{note.source === 'apple' ? 'iCloud' : 'CRM'}</span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            </li>)}</ul>}
+            {freshness.appleNotes.state === 'live' && freshness.memos.state === 'live' && !notes.length && <p className="today-empty today-body-pad">暂无工作备忘。</p>}
+          </div>
+        </section>
+
+        <RecentWorkPanel report={recentWork} status={sourceStatus(freshness.recentWork, '近期工作')}
+          active={active} offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
+      </div>
+    )}
     {view === 'tasks' && <section className="today-card today-full-view" aria-label="待办列表">
       <Segmented label="筛选待办" value={filter} options={todayTaskFilters.map(value => ({ value, label: value }))}
         onChange={value => onViewChange({ view: 'tasks', filter: value })} />
