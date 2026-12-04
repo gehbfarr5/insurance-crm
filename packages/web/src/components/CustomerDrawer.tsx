@@ -5,7 +5,7 @@ import {
   type Interaction,
   RAPPORT_TAGS,
 } from '@insurance-crm/shared';
-import { Calendar, Check, ChevronLeft, Contact, Copy, MoreHorizontal, Pencil, Phone, Star, Trash2 } from 'lucide-react';
+import { Calendar, Check, Contact, Copy, MoreHorizontal, Pencil, Phone, Star, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { type IcloudPreviewItem, type Customer360Response, type SyncStatusResponse, ApiRequestError, api } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
@@ -62,7 +62,6 @@ function PropertyRow({ label, children }: { label: string; children: React.React
 export function CustomerDrawer({
   customer,
   open,
-  backLabel,
   onClose,
   onQuick,
   onDial,
@@ -312,15 +311,9 @@ export function CustomerDrawer({
   return (
     <>
       <div className="ac-split-detail" role="region" aria-labelledby={titleId}>
-        {/* Accordee 44px Detail Sub-Toolbar */}
+        {/* Compact Action Bar (Back/Breadcrumb lives in global topbar) */}
         <header className="ac-split-topbar">
           <div className="flex min-w-0 items-center gap-2">
-            <button type="button" onClick={close} autoFocus className="crm-control crm-control--ghost h-[28px] shrink-0 px-2">
-              <ChevronLeft size={15} aria-hidden="true" /> {backLabel}
-            </button>
-            <span className="h-3.5 w-[0.5px] bg-[var(--border)]" aria-hidden="true" />
-            <span className="truncate text-[13px] text-[color:var(--muted-foreground)]">客户档案</span>
-            <span className="text-[color:var(--muted-foreground)]">/</span>
             <span className="truncate text-[13px] font-[440] text-[color:var(--foreground)]">{customer.name}</span>
           </div>
 

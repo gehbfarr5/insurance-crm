@@ -407,107 +407,63 @@
   flex: none;
 }
 
-/* Accordee Quick Chat Split Button (28px, 0.5px border, shadow-xs) */
-.ac-quick-chat-split {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  flex: none;
-  border-radius: var(--control-radius);
-  border: 0.5px solid var(--border);
-  background: var(--background);
-  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-  overflow: hidden;
-}
-.ac-quick-chat-main {
+/* Accordee Single AI Trigger Button (28px, 0.5px border, shadow-xs) */
+.ac-ai-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 100%;
-  padding: 4px 10px 4px 8px;
-  border: 0;
-  background: transparent;
+  height: 28px;
+  padding: 4px 8px;
+  border-radius: var(--control-radius);
+  border: 0.5px solid var(--border);
+  background: var(--background);
   color: var(--link);
   font-size: 13px;
   font-weight: 400;
   line-height: 20px;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ui-ease);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  transition: background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease);
 }
-.ac-quick-chat-main:hover:not(:disabled),
-.ac-quick-chat-main[aria-expanded='true'] {
+.ac-ai-trigger:hover:not(:disabled),
+.ac-ai-trigger[aria-expanded='true'] {
   background: var(--hover);
+  color: var(--foreground);
 }
-.ac-quick-chat-caret {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  padding: 0 6px;
-  border: 0;
-  border-left: 0.5px solid var(--border);
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ui-ease);
-}
-.ac-quick-chat-caret:hover:not(:disabled),
-.ac-quick-chat-caret[aria-expanded='true'] {
-  background: var(--hover);
-}
-.ac-quick-chat-main:disabled,
-.ac-quick-chat-caret:disabled {
+.ac-ai-trigger:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-/* 形态 1：Accordee Quick Chat 右下悬浮窗 */
-.ac-quick-chat {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 50;
-  width: min(380px, calc(100vw - 24px));
-  max-height: min(520px, calc(100dvh - 80px));
-  display: flex;
-  flex-direction: column;
-  border-radius: 12px;
-  border: 0.5px solid var(--border);
-  background: var(--surface-elevated);
-  box-shadow: 0 20px 56px -14px rgb(0 0 0 / 0.28), 0 4px 12px rgb(0 0 0 / 0.08);
-  overflow: hidden;
-  animation: ac-quick-chat-in 220ms var(--ui-ease) both;
+/* Mobile-only simplified Back button (hides breadcrumb on <768px subpages) */
+.ac-mobile-back {
+  display: none;
 }
-@keyframes ac-quick-chat-in {
-  0% { opacity: 0; transform: translateY(10px) scale(0.97); }
-  100% { opacity: 1; transform: translateY(0) scale(1); }
-}
-.ac-quick-chat-head {
-  height: 40px;
-  flex: none;
-  padding: 0 8px 0 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 0.5px solid var(--border);
-}
-.ac-quick-chat-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 10px;
-}
-.ac-quick-chat-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  border-top: 0.5px solid var(--border);
-  background: var(--background);
+@media (max-width: 767px) {
+  .ac-mobile-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 8px 0 4px;
+    border-radius: var(--control-radius);
+    border: 0;
+    background: transparent;
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 440;
+    cursor: pointer;
+  }
+  .ac-mobile-back:hover { background: var(--hover); }
+  .crm-bar[data-subpage='true'] .ac-bar-breadcrumb,
+  .crm-bar[data-subpage='true'] .ac-desktop-back {
+    display: none;
+  }
+  .ac-ai-trigger .ac-kbd-pair { display: none; }
 }
 
-/* 形态 2：Accordee Command Palette 居中弹窗 */
+/* 形态 A：Accordee 640px 居中大浮层（结构化结果原地刷新 + 底部持续精修栏） */
 .ac-cmd-backdrop {
   position: fixed;
   inset: 0;
@@ -517,12 +473,12 @@
 }
 .ac-cmd-dialog {
   position: fixed;
-  top: 11vh;
+  top: 10vh;
   left: 50%;
   transform: translateX(-50%);
   z-index: 70;
-  width: min(600px, calc(100vw - 24px));
-  max-height: min(580px, 78dvh);
+  width: min(640px, calc(100vw - 24px));
+  max-height: min(600px, 80dvh);
   display: flex;
   flex-direction: column;
   border-radius: var(--modal-radius);
@@ -536,18 +492,33 @@
   0% { opacity: 0; transform: translate(-50%, 6px) scale(0.98); }
   100% { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
-.ac-cmd-head {
+.ac-cmd-topbar {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 48px;
-  padding: 0 14px;
+  justify-content: space-between;
+  gap: 8px;
+  height: 44px;
+  flex: none;
+  padding: 0 10px 0 14px;
   border-bottom: 0.5px solid var(--border);
 }
 .ac-cmd-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+.ac-cmd-footer {
+  flex: none;
+  padding: 10px 14px 12px;
+  border-top: 0.5px solid var(--border);
+  background: var(--background);
+}
+@keyframes ac-setting-flash {
+  0%, 35% { background-color: color-mix(in srgb, #3b82f6 14%, transparent); }
+  100% { background-color: transparent; }
+}
+.ac-flash-row {
+  animation: ac-setting-flash 1.6s var(--ui-ease) both;
 }
 
 .crm-content {

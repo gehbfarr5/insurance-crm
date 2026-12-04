@@ -81,7 +81,7 @@ function CardHead({ id, title, icon, action, source }: {
 
 export function TodayPage({
   location, onView, onViewChange, onIntake, onCampaign, onScreening, onCustomer, onSource,
-  onQueryScreening, query, revision, readOnly = false, active, backLabel, onBack,
+  onQueryScreening, query, revision, readOnly = false, active, onBack,
 }: {
   location: TodayLocation;
   onView: (location: TodayLocation) => void;
@@ -378,7 +378,6 @@ export function TodayPage({
   return <div className="today-workspace" data-view={view}>
     {view !== 'home' && <header className="today-page-head">
       <div className="today-page-title">
-        <button className="crm-control" onClick={onBack}><ChevronLeft size={16} absoluteStrokeWidth aria-hidden="true" />{backLabel}</button>
         <h1>{view === 'calendar' ? '工作日历' : '全部待办'}</h1>
       </div>
       {refreshControl}

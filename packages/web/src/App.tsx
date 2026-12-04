@@ -1,5 +1,5 @@
 import { MotionConfig } from 'motion/react';
-import { Asterisk, CalendarDays, CalendarRange, ChevronDown, ChevronLeft, ListChecks, LogOut, PanelLeft, Search, Settings, UsersRound } from 'lucide-react';
+import { Asterisk, CalendarDays, CalendarRange, ChevronLeft, ListChecks, LogOut, PanelLeft, Settings, UsersRound } from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
@@ -30,7 +30,7 @@ import {
 } from './components/CallRecorder.js';
 import type { PersonRef } from './components/CustomerPicker.js';
 import { ConnectionDetails } from './components/ConnectionDetails.js';
-import { QuickAgentOverlay, type AiOverlayMode } from './components/QuickAgentOverlay.js';
+import { QuickAgentOverlay } from './components/QuickAgentOverlay.js';
 import { SyncPage } from './components/SyncPage.js';
 import { useKjgxConnection } from './lib/kjgx.js';
 import { hasTodayCache } from './lib/today-cache.js';
@@ -38,7 +38,6 @@ import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
 import { btn, btnPrimary, inputCls } from './lib/ui.js';
 import { loadFilters, todayScreeningToDeskFilters } from './lib/desk-filters.js';
-import { dayKey, dayLabel } from './lib/today-date.js';
 import { useTodayQuery } from './lib/useTodayQuery.js';
 import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation, type TodayLocation } from './lib/workspace-navigation.js';
 
@@ -174,7 +173,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [campaignsMounted, setCampaignsMounted] = useState(false);
   const [syncMounted, setSyncMounted] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches);
-  const [aiOverlay, setAiOverlay] = useState<AiOverlayMode>(null);
+  const [aiOpen, setAiOpen] = useState(false);
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
@@ -185,7 +184,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setAiOverlay((prev) => (prev === 'command' ? null : 'command'));
+        setAiOpen((v) => !v);
         return;
       }
       if (e.key === '[' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -328,8 +327,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       </main>
     );
   const displayedToday = route.page === 'today' ? route.location : cachedOnly ? todayHome.location : lastToday.current;
-  const todayDateStr = dayKey(new Date());
-  const todayDateText = dayLabel(todayDateStr, { month: 'long', day: 'numeric', weekday: 'long' });
   const workspace = todayActive ? 'today' : undefined;
   const closeMobileSidebar = () => {
     if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false);
@@ -366,18 +363,28 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           : currentPage === 'today' && displayedToday.view === 'tasks' ? 'tasks'
             : 'today';
   const isSubpage =
-    (currentPage === 'today' && displayedToday.view !== 'home') ||
     (currentPage === 'desk' && route.page === 'desk' && Boolean(route.customerId)) ||
-    currentPage === 'campaigns' ||
-    currentPage === 'sync';
-
-  const pageTitle =
-    currentPage === 'sync' ? '设置'
-      : currentPage === 'campaigns' ? '活动记录'
-        : currentPage === 'desk' ? (route.page === 'desk' && route.customerId ? '客户档案' : '客户')
-          : displayedToday.view === 'calendar' ? '工作日历'
-            : displayedToday.view === 'tasks' ? '全部待办'
-              : null;
+    currentPage === 'campaigns';
+  const handleTopBack = () => {
+    if (route.page === 'desk' && route.customerId) {
+      back({ page: 'desk', list: listLocation, customerId: null });
+    } else if (route.page === 'campaigns') {
+      back(workCalendar);
+    } else {
+      back(todayHome);
+    }
+  };
+  const breadcrumb: { parent?: string; current: string; icon: typeof CalendarDays } =
+    currentPage === 'sync' ? { current: '设置', icon: Settings }
+      : currentPage === 'campaigns' ? { parent: '工作日历', current: '活动记录', icon: CalendarRange }
+        : currentPage === 'desk'
+          ? (route.page === 'desk' && route.customerId
+            ? { parent: '客户', current: '客户档案', icon: UsersRound }
+            : { current: '客户', icon: UsersRound })
+          : displayedToday.view === 'calendar' ? { current: '工作日历', icon: CalendarRange }
+            : displayedToday.view === 'tasks' ? { current: '全部待办', icon: ListChecks }
+              : { current: 'Today', icon: CalendarDays };
+  const BreadcrumbIcon = breadcrumb.icon;
 
   return (
     <MotionConfig reducedMotion="user">
@@ -397,25 +404,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               onClick={() => setSidebarOpen(false)}
             >
               <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
-            </button>
-          </div>
-
-          <div className="ac-sidebar-search-wrap">
-            <button
-              type="button"
-              className="ac-sidebar-search"
-              disabled={cachedOnly}
-              onClick={() => {
-                closeMobileSidebar();
-                setAiOverlay('command');
-              }}
-            >
-              <Search size={16} strokeWidth={2} aria-hidden="true" />
-              <span className="ac-sidebar-search-label">询问 AI</span>
-              <span className="ac-kbd-pair" aria-hidden="true">
-                <kbd className="ac-kbd-key">⌘</kbd>
-                <kbd className="ac-kbd-key">K</kbd>
-              </span>
             </button>
           </div>
 
@@ -480,9 +468,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         </aside>
 
         <div className="ac-app-main">
-          <header className="crm-bar">
+          <header className="crm-bar" data-subpage={isSubpage ? 'true' : undefined}>
             <div className="crm-bar-left">
-              {!sidebarOpen && (
+              {!sidebarOpen && !isSubpage && (
                 <button
                   type="button"
                   className="ac-bar-icon-btn"
@@ -494,60 +482,59 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                 </button>
               )}
               {isSubpage && (
-                <button
-                  type="button"
-                  className="ac-bar-icon-btn"
-                  aria-label={previous ? backLabel : '返回 Today'}
-                  title={previous ? backLabel : '返回 Today'}
-                  onClick={() => {
-                    if (route.page === 'desk' && route.customerId) {
-                      back({ page: 'desk', list: listLocation, customerId: null });
-                    } else {
-                      back(todayHome);
-                    }
-                  }}
-                >
-                  <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="ac-bar-icon-btn ac-desktop-back"
+                    aria-label={previous ? backLabel : '返回'}
+                    title={previous ? backLabel : '返回'}
+                    onClick={handleTopBack}
+                  >
+                    <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="ac-mobile-back"
+                    onClick={handleTopBack}
+                  >
+                    <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
+                    返回
+                  </button>
+                </>
               )}
-              <nav aria-label="当前位置与日期" className="ac-bar-breadcrumb">
-                <CalendarDays size={16} strokeWidth={2} aria-hidden="true" />
-                <time className="crm-bar-date" dateTime={todayDateStr} data-muted={pageTitle ? 'true' : undefined}>
-                  {todayDateText}
-                </time>
-                {pageTitle && (
+              <nav aria-label="当前位置" className="ac-bar-breadcrumb">
+                <BreadcrumbIcon size={16} strokeWidth={2} aria-hidden="true" />
+                {breadcrumb.parent && (
                   <>
+                    <button
+                      type="button"
+                      className="cursor-pointer text-[13px] text-[color:var(--muted-foreground)] transition-colors hover:text-[color:var(--foreground)]"
+                      onClick={handleTopBack}
+                    >
+                      {breadcrumb.parent}
+                    </button>
                     <span className="ac-bar-sep" aria-hidden="true">/</span>
-                    <span className="ac-bar-current">{pageTitle}</span>
                   </>
                 )}
+                <span className="ac-bar-current">{breadcrumb.current}</span>
               </nav>
             </div>
 
             <div className="crm-bar-tools">
-              <div className="ac-quick-chat-split">
-                <button
-                  type="button"
-                  className="ac-quick-chat-main"
-                  disabled={cachedOnly}
-                  aria-expanded={aiOverlay === 'float'}
-                  onClick={() => setAiOverlay((prev) => (prev === 'float' ? null : 'float'))}
-                >
-                  <Asterisk size={14} strokeWidth={2} aria-hidden="true" />
-                  <span>询问 AI</span>
-                </button>
-                <button
-                  type="button"
-                  className="ac-quick-chat-caret"
-                  disabled={cachedOnly}
-                  aria-label="打开居中命令面板 (⌘K)"
-                  title="命令面板 (⌘K)"
-                  aria-expanded={aiOverlay === 'command'}
-                  onClick={() => setAiOverlay((prev) => (prev === 'command' ? null : 'command'))}
-                >
-                  <ChevronDown size={14} strokeWidth={2} aria-hidden="true" />
-                </button>
-              </div>
+              <button
+                type="button"
+                className="ac-ai-trigger"
+                disabled={cachedOnly}
+                aria-expanded={aiOpen}
+                onClick={() => setAiOpen((v) => !v)}
+              >
+                <Asterisk size={14} strokeWidth={2} aria-hidden="true" />
+                <span>AI 助手</span>
+                <span className="ac-kbd-pair" aria-hidden="true">
+                  <kbd className="ac-kbd-key">⌘</kbd>
+                  <kbd className="ac-kbd-key">K</kbd>
+                </span>
+              </button>
               <span className="ac-bar-divider" aria-hidden="true" />
               <button
                 type="button"
@@ -624,11 +611,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         </div>}
         {!cachedOnly && campaignsMounted && (
           <div hidden={page !== 'campaigns'}>
-            <div className="crm-subnav">
-              <button className={btn} onClick={() => back(workCalendar)}>
-                <ChevronLeft size={16} aria-hidden="true" /> {previous ? backLabel : '返回工作日历'}
-              </button>
-            </div>
             <CampaignsPage
               selectedId={route.page === 'campaigns' ? route.activityId : null}
               onSelect={activityId => replace({ page: 'campaigns', activityId }, entryId)}
@@ -642,9 +624,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           <div className="crm-settings" hidden={page !== 'sync'}>
             <div className="crm-desk-header crm-settings-head">
               <div>
-                <button className={btn} onClick={() => back(todayHome)}>
-                  <ChevronLeft size={16} aria-hidden="true" /> {!cachedOnly && previous ? backLabel : '返回 Today'}
-                </button>
                 <h1>连接与同步</h1>
               </div>
               <div className="crm-actions flex-wrap">
@@ -689,10 +668,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       />
 
       <QuickAgentOverlay
-        mode={aiOverlay}
+        open={aiOpen}
         query={todayQuery}
         disabled={cachedOnly}
-        onClose={() => setAiOverlay(null)}
+        onClose={() => setAiOpen(false)}
         onEvent={(event) => open({ page: 'today', location: { view: 'home', detail: { kind: 'event', event } } })}
         onCustomer={(id) => { if (!cachedOnly) customer(id); }}
         onScreening={(filters, selectionKey) => open({
@@ -703,6 +682,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         onCalendar={(date) => open({ page: 'today', location: { view: 'calendar', date } })}
         onNavigate={navigateTo}
         onQuickCall={() => startCall(null)}
+        onOpenIntake={(initialText) => { if (!cachedOnly) setIntake(initialText ? { text: initialText } : {}); }}
       />
 
       <BottomToastHost />

@@ -1,21 +1,21 @@
 import { useEffect, useRef } from 'react';
 import {
   ArrowUp,
+  Asterisk,
   CalendarDays,
   CalendarRange,
   ChevronRight,
   ListChecks,
+  NotebookPen,
   Phone,
+  RotateCcw,
   Settings,
-  Sparkles,
   UsersRound,
   X,
 } from 'lucide-react';
 import type { CalendarEntry, TodayQueryResult, TodayScreeningFilters } from '@insurance-crm/shared';
 import { dayKey, dayLabel, eventDay, eventKey, eventTime } from '../lib/today-date.js';
 import type { TodayQuery } from '../lib/useTodayQuery.js';
-
-export type AiOverlayMode = 'float' | 'command' | null;
 
 const monthDay = (day: string) => dayLabel(day, { month: 'long', day: 'numeric' });
 const calls = {
@@ -25,17 +25,21 @@ const calls = {
   invited: '曾应邀',
 };
 
-function screeningSummary(f: TodayScreeningFilters) {
+function screeningChips(f: TodayScreeningFilters): string[] {
   const age = f.min_age !== undefined && f.max_age !== undefined ? `${f.min_age}–${f.max_age} 岁`
     : f.min_age !== undefined ? `至少 ${f.min_age} 岁` : f.max_age !== undefined ? `至多 ${f.max_age} 岁` : '';
   const prem = f.min_premium !== undefined && f.max_premium !== undefined ? `${f.min_premium}–${f.max_premium} 元`
     : f.min_premium !== undefined ? `保费至少 ${f.min_premium} 元` : f.max_premium !== undefined ? `保费至多 ${f.max_premium} 元` : '';
-  return [f.address_query && `地址含「${f.address_query}」`, f.gender, age, prem, f.call_filter && calls[f.call_filter]]
-    .filter(Boolean)
-    .join(' · ');
+  return [
+    f.address_query && `地址：${f.address_query}`,
+    f.gender && `性别：${f.gender}`,
+    age,
+    prem,
+    f.call_filter && calls[f.call_filter],
+  ].filter((x): x is string => Boolean(x));
 }
 
-function OverlayResults({
+function PanelStage({
   result,
   disabled,
   onRetry,
@@ -55,26 +59,38 @@ function OverlayResults({
   onClose: () => void;
 }) {
   if (result.kind === 'clarify') {
-    return <p className="px-2 py-2 text-[13px] text-[color:var(--muted-foreground)]">{result.question}</p>;
+    return (
+      <div className="ac-flash-row rounded-[8px] border border-[var(--card-border)] px-3.5 py-3 text-[13px] text-[color:var(--foreground)]" style={{ borderWidth: '0.5px' }}>
+        {result.question}
+      </div>
+    );
   }
+
   if (result.kind === 'calendar') {
     const { calendar } = result;
     const items = calendar.items.slice(0, 6);
     return (
-      <div className="space-y-2">
-        <div className="tnum px-2 text-[11px] text-[color:var(--muted-foreground)]">
-          {monthDay(result.from)} 至 {monthDay(result.through)} · iCloud 工作日历
-          {calendar.status === 'ready' && ` · ${calendar.items.length} 项`}
+      <div className="space-y-2.5">
+        <div className="ac-flash-row flex flex-wrap items-center justify-between gap-2 rounded-md px-1 py-0.5">
+          <div className="tnum text-[12px] text-[color:var(--muted-foreground)]">
+            {monthDay(result.from)} 至 {monthDay(result.through)} · iCloud 工作日历
+          </div>
+          {calendar.status === 'ready' && (
+            <span className="tnum text-[12px] text-[color:var(--muted-foreground)]">共 {calendar.items.length} 项</span>
+          )}
         </div>
+
         {calendar.status !== 'ready' ? (
-          <div className="flex items-center justify-between gap-2 px-2 text-[13px] text-[color:var(--error)]">
+          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--error-border)] bg-[var(--error-bg)] px-3 py-2.5 text-[13px] text-[color:var(--error)]" style={{ borderWidth: '0.5px' }}>
             <span>{calendar.message ?? '工作日历暂未读到。'}</span>
-            <button type="button" className="crm-control" disabled={disabled} onClick={onRetry}>重试</button>
+            <button type="button" className="crm-control h-7" disabled={disabled} onClick={onRetry}>重试</button>
           </div>
         ) : items.length === 0 ? (
-          <p className="px-2 py-2 text-[13px] text-[color:var(--muted-foreground)]">这段时间没有已约日程。</p>
+          <p className="rounded-[8px] border border-[var(--card-border)] px-4 py-6 text-center text-[13px] text-[color:var(--muted-foreground)]" style={{ borderWidth: '0.5px' }}>
+            这段时间没有已约日程。
+          </p>
         ) : (
-          <ul className="divide-y divide-[var(--card-border)] rounded-[8px] border border-[var(--card-border)]" style={{ borderWidth: '0.5px' }}>
+          <ul className="divide-y divide-[var(--card-border)] overflow-hidden rounded-[8px] border border-[var(--card-border)]" style={{ borderWidth: '0.5px' }}>
             {items.map((ev) => (
               <li key={eventKey(ev)}>
                 <button
@@ -83,11 +99,11 @@ function OverlayResults({
                     onEvent(ev);
                     onClose();
                   }}
-                  className="flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--hover)]"
+                  className="flex min-h-[40px] w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-[13px] transition-colors hover:bg-[var(--hover)]"
                 >
                   <div className="min-w-0">
                     <div className="truncate font-[440]">{ev.title}</div>
-                    <div className="tnum text-[11px] text-[color:var(--muted-foreground)]">
+                    <div className="tnum text-[12px] text-[color:var(--muted-foreground)]">
                       {monthDay(eventDay(ev))} · {eventTime(ev)}
                     </div>
                   </div>
@@ -97,10 +113,10 @@ function OverlayResults({
             ))}
           </ul>
         )}
-        <div className="flex justify-end px-1">
+        <div className="flex justify-end">
           <button
             type="button"
-            className="crm-control crm-control--ghost h-7 text-[12px]"
+            className="crm-control h-7 text-[12px]"
             onClick={() => {
               onCalendar(result.from);
               onClose();
@@ -113,15 +129,31 @@ function OverlayResults({
     );
   }
 
+  const chips = screeningChips(result.filters);
   return (
-    <div className="space-y-2">
-      <div className="tnum px-2 text-[11px] text-[color:var(--muted-foreground)]">
-        {screeningSummary(result.filters) || '客户筛选'} · 共 {result.total} 位
+    <div className="space-y-2.5">
+      <div className="ac-flash-row flex flex-wrap items-center gap-1.5 rounded-md px-1 py-0.5">
+        <span className="text-[12px] text-[color:var(--muted-foreground)]">当前条件：</span>
+        {chips.length > 0 ? chips.map((c) => (
+          <span
+            key={c}
+            className="inline-flex h-6 items-center rounded-[4px] border border-[var(--card-border)] bg-[var(--surface-subtle)] px-2 text-[12px] text-[color:var(--foreground)]"
+            style={{ borderWidth: '0.5px' }}
+          >
+            {c}
+          </span>
+        )) : (
+          <span className="text-[12px] text-[color:var(--muted-foreground)]">全部客户</span>
+        )}
+        <span className="tnum ml-auto text-[12px] text-[color:var(--muted-foreground)]">共 {result.total} 位</span>
       </div>
+
       {result.items.length === 0 ? (
-        <p className="px-2 py-2 text-[13px] text-[color:var(--muted-foreground)]">没有符合当前条件的客户。</p>
+        <p className="rounded-[8px] border border-[var(--card-border)] px-4 py-6 text-center text-[13px] text-[color:var(--muted-foreground)]" style={{ borderWidth: '0.5px' }}>
+          没有符合当前条件的客户，可在下方继续调整条件。
+        </p>
       ) : (
-        <ul className="divide-y divide-[var(--card-border)] rounded-[8px] border border-[var(--card-border)]" style={{ borderWidth: '0.5px' }}>
+        <ul className="divide-y divide-[var(--card-border)] overflow-hidden rounded-[8px] border border-[var(--card-border)]" style={{ borderWidth: '0.5px' }}>
           {result.items.slice(0, 6).map((c) => (
             <li key={c.id}>
               <button
@@ -131,11 +163,11 @@ function OverlayResults({
                   onCustomer(c.id);
                   onClose();
                 }}
-                className="flex min-h-[38px] w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-[13px] transition-colors hover:bg-[var(--hover)]"
+                className="flex min-h-[40px] w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-[13px] transition-colors hover:bg-[var(--hover)]"
               >
                 <div className="min-w-0">
                   <div className="truncate font-[440]">{c.name}</div>
-                  <div className="tnum text-[11px] text-[color:var(--muted-foreground)]">
+                  <div className="tnum text-[12px] text-[color:var(--muted-foreground)]">
                     {[c.gender, c.age != null && `${c.age} 岁`, c.last_call_at ? `上次外呼 ${monthDay(dayKey(c.last_call_at))}` : '暂无外呼记录']
                       .filter(Boolean)
                       .join(' · ')}
@@ -147,10 +179,10 @@ function OverlayResults({
           ))}
         </ul>
       )}
-      <div className="flex justify-end px-1">
+      <div className="flex justify-end">
         <button
           type="button"
-          className="crm-control crm-control--ghost h-7 text-[12px]"
+          className="crm-control h-7 text-[12px]"
           disabled={disabled}
           onClick={() => {
             onScreening(result.filters, result.selection_key);
@@ -166,7 +198,7 @@ function OverlayResults({
 }
 
 export function QuickAgentOverlay({
-  mode,
+  open,
   query,
   disabled,
   onClose,
@@ -176,8 +208,9 @@ export function QuickAgentOverlay({
   onCalendar,
   onNavigate,
   onQuickCall,
+  onOpenIntake,
 }: {
-  mode: AiOverlayMode;
+  open: boolean;
   query: TodayQuery;
   disabled: boolean;
   onClose: () => void;
@@ -187,12 +220,13 @@ export function QuickAgentOverlay({
   onCalendar: (date?: string) => void;
   onNavigate: (target: 'today' | 'desk' | 'calendar' | 'tasks' | 'sync') => void;
   onQuickCall: () => void;
+  onOpenIntake: (initialText?: string) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const { state, text, setText, run, dismiss } = query;
 
   useEffect(() => {
-    if (!mode) return;
+    if (!open) return;
     requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -202,148 +236,100 @@ export function QuickAgentOverlay({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mode, onClose]);
+  }, [open, onClose]);
 
-  if (!mode) return null;
+  if (!open) return null;
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!disabled && text.trim()) void run({ text });
   };
 
-  /* 形态 1：Accordee Quick Chat 右下悬浮窗（不遮挡主页面） */
-  if (mode === 'float') {
-    return (
-      <aside className="ac-quick-chat" role="dialog" aria-label="询问 AI 悬浮窗">
-        <header className="ac-quick-chat-head">
-          <div className="flex items-center gap-1.5 text-[13px] font-[440]">
-            <Sparkles size={14} absoluteStrokeWidth aria-hidden="true" />
-            <span>询问 AI</span>
+  const hasResult = state.status !== 'idle';
+
+  /* 形态 A：Accordee 640px 居中大浮层（结构化结果原地刷新 + 底部持续输入栏） */
+  return (
+    <>
+      <div className="ac-cmd-backdrop" onClick={onClose} />
+      <div className="ac-cmd-dialog" role="dialog" aria-modal="true" aria-label="AI 助手面板">
+        {/* Panel Header */}
+        <header className="ac-cmd-topbar">
+          <div className="flex items-center gap-2 text-[13px] font-[440]">
+            <Asterisk size={14} strokeWidth={2} className="text-[color:var(--link)]" aria-hidden="true" />
+            <span>
+              {state.status === 'loading'
+                ? '正在解析需求…'
+                : state.status === 'success'
+                  ? state.result.kind === 'calendar'
+                    ? '日程查询结果'
+                    : state.result.kind === 'screening'
+                      ? '筛查结果 · 可继续调整'
+                      : '需要补充说明'
+                  : 'AI 助手'}
+            </span>
           </div>
-          <div className="flex items-center gap-1">
-            {state.status !== 'idle' && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={disabled}
+              className="crm-control h-7 px-2.5 text-[12px]"
+              onClick={() => {
+                const draftText = text.trim() || undefined;
+                onClose();
+                onOpenIntake(draftText);
+              }}
+            >
+              <NotebookPen size={13} strokeWidth={2} aria-hidden="true" />
+              写入预览（记一笔）
+            </button>
+            {hasResult && (
               <button
                 type="button"
-                className="crm-control crm-control--ghost h-6 px-2 text-[11px]"
-                onClick={dismiss}
+                className="crm-control crm-control--ghost h-7 px-2 text-[12px]"
+                onClick={() => {
+                  dismiss();
+                  setText('');
+                  inputRef.current?.focus({ preventScroll: true });
+                }}
               >
+                <RotateCcw size={13} aria-hidden="true" />
                 清空
               </button>
             )}
             <button
               type="button"
-              aria-label="关闭悬浮窗"
-              className="crm-control crm-control--ghost crm-control--icon"
+              aria-label="关闭面板"
+              className="ac-bar-icon-btn"
               onClick={onClose}
             >
-              <X size={14} />
+              <X size={15} strokeWidth={2} />
             </button>
           </div>
         </header>
 
-        <div className="ac-quick-chat-body">
-          {state.status === 'idle' && (
-            <p className="px-2 py-3 text-[12px] leading-relaxed text-[color:var(--muted-foreground)]">
-              不离开当前页面，直接用自然语言查日程、筛客户或找人。
-            </p>
-          )}
-          {state.status === 'loading' && (
-            <p className="px-2 py-3 text-[13px] text-[color:var(--muted-foreground)]" role="status">
-              正在读取符合条件的记录…
-            </p>
-          )}
-          {state.status === 'error' && (
-            <div className="space-y-2 px-2 py-2">
-              <p className="text-[13px] text-[color:var(--error)]" role="alert">{state.message}</p>
-              <button type="button" className="crm-control h-7" disabled={disabled} onClick={() => void run(state.request)}>
-                重试查询
-              </button>
-            </div>
-          )}
-          {state.status === 'success' && (
-            <OverlayResults
-              result={state.result}
-              disabled={disabled}
-              onRetry={() => void run(state.request)}
-              onEvent={onEvent}
-              onCustomer={onCustomer}
-              onScreening={onScreening}
-              onCalendar={(d) => onCalendar(d)}
-              onClose={onClose}
-            />
-          )}
-        </div>
-
-        <form className="ac-quick-chat-form" onSubmit={submit}>
-          <input
-            ref={inputRef}
-            type="text"
-            value={text}
-            disabled={disabled}
-            onChange={(e) => setText(e.target.value)}
-            placeholder={disabled ? '联网后可查询日程和客户' : '查日程，或按条件筛客户…'}
-            className="crm-field h-8 flex-1 text-[13px]"
-          />
-          <button
-            type="submit"
-            aria-label="发送"
-            disabled={disabled || !text.trim() || state.status === 'loading'}
-            className="crm-control crm-control--primary crm-control--icon h-8 w-8"
-          >
-            <ArrowUp size={15} />
-          </button>
-        </form>
-      </aside>
-    );
-  }
-
-  /* 形态 2：Accordee Command Palette 居中命令弹窗（⌘K / 侧栏顶部触发） */
-  return (
-    <>
-      <div className="ac-cmd-backdrop" onClick={onClose} />
-      <div className="ac-cmd-dialog" role="dialog" aria-modal="true" aria-label="询问 AI 与快捷跳转">
-        <form className="ac-cmd-head" onSubmit={submit}>
-          <Sparkles size={15} absoluteStrokeWidth className="shrink-0 text-[color:var(--muted-foreground)]" aria-hidden="true" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={text}
-            disabled={disabled}
-            onChange={(e) => setText(e.target.value)}
-            placeholder={disabled ? '联网后可查询日程和客户' : '输入自然语言查日程、筛客户，按 Enter 发送…'}
-            className="min-w-0 flex-1 bg-transparent text-[14px] text-[color:var(--foreground)] outline-none placeholder:text-[color:var(--muted-foreground)]"
-          />
-          {text.trim() && (
-            <button
-              type="submit"
-              disabled={disabled || state.status === 'loading'}
-              className="crm-control crm-control--primary h-7 px-2.5 text-[12px]"
-            >
-              发送
-            </button>
-          )}
-          <kbd className="rounded-[4px] bg-[var(--kbd-bg)] px-1.5 py-0.5 text-[11px] text-[color:var(--muted-foreground)]">
-            Esc
-          </kbd>
-        </form>
-
+        {/* Upper Stage: Live Structured Result (Updates IN-PLACE) */}
         <div className="ac-cmd-body">
           {state.status === 'loading' && (
-            <p className="px-3 py-4 text-[13px] text-[color:var(--muted-foreground)]" role="status">
-              正在查询…
-            </p>
-          )}
-          {state.status === 'error' && (
-            <div className="flex items-center justify-between gap-2 px-3 py-3">
-              <p className="text-[13px] text-[color:var(--error)]" role="alert">{state.message}</p>
-              <button type="button" className="crm-control h-7" disabled={disabled} onClick={() => void run(state.request)}>
-                重试
-              </button>
+            <div className="space-y-2 p-4" role="status">
+              <div className="h-9 rounded-md bg-[var(--surface-subtle)]" />
+              <div className="h-9 w-4/5 rounded-md bg-[var(--surface-subtle)]" />
             </div>
           )}
+
+          {state.status === 'error' && (
+            <div className="p-4">
+              <div className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--error-border)] bg-[var(--error-bg)] px-3.5 py-2.5" style={{ borderWidth: '0.5px' }}>
+                <p className="text-[13px] text-[color:var(--error)]" role="alert">{state.message}</p>
+                <button type="button" className="crm-control h-7" disabled={disabled} onClick={() => void run(state.request)}>
+                  重试
+                </button>
+              </div>
+            </div>
+          )}
+
           {state.status === 'success' && (
-            <div className="p-2">
-              <OverlayResults
+            <div className="p-4">
+              <PanelStage
                 result={state.result}
                 disabled={disabled}
                 onRetry={() => void run(state.request)}
@@ -356,46 +342,81 @@ export function QuickAgentOverlay({
             </div>
           )}
 
-          {/* Quick Jump Commands */}
-          <div className="border-t border-[var(--card-border)] p-2" style={{ borderTopWidth: '0.5px' }}>
-            <div className="px-2 pb-1 text-[11px] text-[color:var(--muted-foreground)]">快捷跳转</div>
-            <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
-              {([
-                ['today', 'Today 首页', CalendarDays],
-                ['desk', '客户工作台', UsersRound],
-                ['calendar', '工作日历', CalendarRange],
-                ['tasks', '全部待办', ListChecks],
-                ['sync', '连接与同步', Settings],
-              ] as const).map(([id, label, Icon]) => (
+          {state.status === 'idle' && (
+            <div className="p-3">
+              <div className="px-2 pb-1.5 text-[11px] text-[color:var(--muted-foreground)]">快捷跳转与常用操作</div>
+              <div className="grid grid-cols-2 gap-1 sm:grid-cols-3">
+                {([
+                  ['today', 'Today 首页', CalendarDays],
+                  ['desk', '客户工作台', UsersRound],
+                  ['calendar', '工作日历', CalendarRange],
+                  ['tasks', '全部待办', ListChecks],
+                  ['sync', '设置', Settings],
+                ] as const).map(([id, label, Icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={disabled && id !== 'today' && id !== 'sync'}
+                    onClick={() => {
+                      onNavigate(id);
+                      onClose();
+                    }}
+                    className="flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-[color:var(--link)] transition-colors hover:bg-[var(--hover)] hover:text-[color:var(--foreground)] disabled:opacity-40"
+                  >
+                    <Icon size={15} strokeWidth={2} className="text-[color:var(--muted-foreground)]" />
+                    <span className="truncate">{label}</span>
+                  </button>
+                ))}
                 <button
-                  key={id}
                   type="button"
-                  disabled={disabled && id !== 'today' && id !== 'sync'}
+                  disabled={disabled}
                   onClick={() => {
-                    onNavigate(id);
                     onClose();
+                    onQuickCall();
                   }}
                   className="flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-[color:var(--link)] transition-colors hover:bg-[var(--hover)] hover:text-[color:var(--foreground)] disabled:opacity-40"
                 >
-                  <Icon size={14} absoluteStrokeWidth />
-                  <span className="truncate">{label}</span>
+                  <Phone size={15} strokeWidth={2} className="text-[color:var(--muted-foreground)]" />
+                  <span className="truncate">记通话</span>
                 </button>
-              ))}
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => {
-                  onClose();
-                  onQuickCall();
-                }}
-                className="flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] text-[color:var(--link)] transition-colors hover:bg-[var(--hover)] hover:text-[color:var(--foreground)] disabled:opacity-40"
-              >
-                <Phone size={14} absoluteStrokeWidth />
-                <span className="truncate">记通话</span>
-              </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
+
+        {/* Lower Bar: Continuous Natural-Language Input / Refinement Bar */}
+        <form className="ac-cmd-footer" onSubmit={submit}>
+          {hasResult && (
+            <div className="mb-1.5 text-[11px] text-[color:var(--muted-foreground)]">
+              结果不够准确？可直接改写或补充条件后按 Enter 原地刷新
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <input
+              ref={inputRef}
+              type="text"
+              value={text}
+              disabled={disabled}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={
+                disabled
+                  ? '联网后可查询日程和筛选客户'
+                  : hasResult
+                    ? '输入调整后的日程或筛客条件，按 Enter 更新…'
+                    : '查日程（如「下周安排」）或筛客（如「白云区女性未外呼」）…'
+              }
+              className="crm-field h-8 flex-1 text-[13px]"
+            />
+            <button
+              type="submit"
+              disabled={disabled || !text.trim() || state.status === 'loading'}
+              className="crm-control crm-control--primary h-8 px-3 text-[12px]"
+            >
+              <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
+              {hasResult ? '更新结果' : '查询'}
+            </button>
+          </div>
+        </form>
       </div>
     </>
   );
