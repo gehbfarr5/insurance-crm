@@ -26,44 +26,42 @@
   user-select: none;
 }
 
-/* Desktop Collapsed Icon Rail (52px with hover tooltips) */
+/* Desktop Collapsed Icon Rail (52px, mathematically 0px X/Y icon shift matching Accordee) */
 @media (min-width: 768px) {
   .ac-sidebar[data-collapsed='true'] {
     width: var(--ac-sidebar-rail-w);
   }
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-head {
-    display: none;
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-workspace {
+    opacity: 0;
+    pointer-events: none;
   }
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-body {
-    padding: 8px 0;
-    align-items: center;
-    overflow: visible;
-  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-body,
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-groups {
-    align-items: center;
     overflow: visible;
-    width: 100%;
-  }
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-group {
-    align-items: center;
   }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-group-label {
-    display: none;
+    position: relative;
+    color: transparent;
   }
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-nav,
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-footer {
-    align-items: center;
-    gap: 4px;
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-group-label::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: 50%;
+    width: 16px;
+    height: 0.5px;
+    background: var(--border);
   }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-item {
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    justify-content: center;
+    width: 28px;
+    padding-inline: 6px;
     position: relative;
   }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-item > .ac-sidebar-label {
-    display: none;
+    opacity: 0;
+    width: 0;
+    overflow: hidden;
+    pointer-events: none;
   }
 }
 
@@ -149,10 +147,7 @@
   line-height: 20px;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ui-ease);
-}
-.ac-sidebar-workspace:hover {
-  background: var(--sidebar-active);
+  transition: opacity var(--motion-base) var(--ui-ease);
 }
 .ac-sidebar-logo {
   display: block;
@@ -306,7 +301,10 @@
   cursor: pointer;
   text-align: left;
   white-space: nowrap;
-  transition: background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease);
+  transition: width var(--motion-panel) var(--ui-ease), padding var(--motion-panel) var(--ui-ease), background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease);
+}
+.ac-sidebar-label {
+  transition: opacity var(--motion-base) var(--ui-ease);
 }
 .ac-sidebar-item svg {
   flex: none;
