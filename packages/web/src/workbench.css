@@ -31,15 +31,11 @@
   .ac-sidebar[data-collapsed='true'] {
     width: var(--ac-sidebar-rail-w);
   }
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-workspace {
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-head {
     display: none;
   }
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-head {
-    justify-content: center;
-    padding: 0;
-  }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-body {
-    padding: 12px 0 8px;
+    padding: 8px 0;
     align-items: center;
     overflow: visible;
   }
@@ -52,14 +48,7 @@
     align-items: center;
   }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-group-label {
-    font-size: 0;
-    line-height: 0;
-    height: 1px;
-    width: 18px;
-    padding: 0;
-    margin: 2px auto 6px;
-    background: var(--border);
-    overflow: hidden;
+    display: none;
   }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-nav,
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-footer {
@@ -74,14 +63,6 @@
     position: relative;
   }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-item > .ac-sidebar-label {
-    display: none;
-  }
-  .ac-sidebar[data-collapsed='true'] .ac-sidebar-collapse {
-    width: 32px;
-    height: 32px;
-    position: relative;
-  }
-  .ac-mobile-sidebar-toggle {
     display: none;
   }
 }
