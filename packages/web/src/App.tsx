@@ -396,6 +396,16 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             <button type="button" className="ac-sidebar-workspace" aria-label="太平洋保险 · 返回 Today" onClick={() => navigateTo('today')}>
               <img src={cpicLogo} alt="太平洋保险 CPIC" className="ac-sidebar-logo" />
             </button>
+            <button
+              type="button"
+              className="ac-sidebar-collapse"
+              aria-label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
+              title={sidebarOpen ? '收起侧栏 ([)' : undefined}
+              onClick={() => setSidebarOpen((v) => !v)}
+            >
+              <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
+              <span className="ac-rail-tip" role="tooltip">展开侧栏 <kbd>[</kbd></span>
+            </button>
           </div>
 
           <div className="ac-sidebar-body">
@@ -469,10 +479,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               {!isSubpage && (
                 <button
                   type="button"
-                  className="ac-bar-icon-btn"
-                  aria-label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
-                  title={sidebarOpen ? '收起侧栏 ([)' : '展开侧栏 ([)'}
-                  onClick={() => setSidebarOpen((v) => !v)}
+                  className="ac-bar-icon-btn ac-mobile-sidebar-toggle"
+                  aria-label="展开侧栏"
+                  onClick={() => setSidebarOpen(true)}
                 >
                   <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
                 </button>

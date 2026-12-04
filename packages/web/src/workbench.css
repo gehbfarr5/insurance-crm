@@ -31,9 +31,19 @@
   .ac-sidebar[data-collapsed='true'] {
     width: var(--ac-sidebar-rail-w);
   }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-head {
+    gap: 0;
+  }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-workspace {
+    width: 0;
+    flex: 0 0 0px;
+    padding: 0;
+    overflow: hidden;
     opacity: 0;
     pointer-events: none;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-collapse {
+    position: relative;
   }
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-body,
   .ac-sidebar[data-collapsed='true'] .ac-sidebar-groups {
@@ -486,6 +496,11 @@
 .ac-bar-icon-btn[aria-current='page'] {
   background: var(--sidebar-active);
   color: var(--foreground);
+}
+@media (min-width: 768px) {
+  .ac-bar-icon-btn.ac-mobile-sidebar-toggle {
+    display: none;
+  }
 }
 .ac-bar-divider {
   width: 0.5px;
