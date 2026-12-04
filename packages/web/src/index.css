@@ -200,7 +200,7 @@
   .crm-field:focus,
   .crm-field:focus-visible {
     border-color: var(--muted-foreground);
-    box-shadow: 0 0 0 3px var(--ring);
+    outline: none;
   }
   select.crm-field { cursor: pointer; }
 

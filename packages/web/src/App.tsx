@@ -677,6 +677,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         query={todayQuery}
         disabled={cachedOnly}
         onClose={() => setAiOpen(false)}
+        onSaved={changed}
         onEvent={(event) => open({ page: 'today', location: { view: 'home', detail: { kind: 'event', event } } })}
         onCustomer={(id) => { if (!cachedOnly) customer(id); }}
         onScreening={(filters, selectionKey) => open({
