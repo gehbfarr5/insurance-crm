@@ -1,9 +1,10 @@
 :root {
   --crm-bar-height: 44px;
   --ac-sidebar-w: 204px;
+  --ac-sidebar-rail-w: 52px;
 }
 
-/* Accordee Modern Shell: 204px Collapsible Left Sidebar + Full-Coverage Floating Main Card (No Bottom Bar) */
+/* Accordee Modern Shell: 204px Collapsible Left Sidebar -> 52px Icon Rail on Desktop */
 .ac-app-frame {
   min-block-size: 100dvh;
   background: var(--sidebar-bg);
@@ -19,15 +20,126 @@
   flex-direction: column;
   background: var(--sidebar-bg);
   box-sizing: border-box;
-  transition: width var(--motion-panel) var(--ui-ease), padding var(--motion-panel) var(--ui-ease), opacity var(--motion-base) var(--ui-ease);
-  overflow: hidden;
+  position: relative;
+  z-index: 45;
+  transition: width var(--motion-panel) var(--ui-ease);
   user-select: none;
 }
-.ac-sidebar[data-collapsed='true'] {
-  width: 0;
-  padding-inline: 0;
-  opacity: 0;
-  pointer-events: none;
+
+/* Desktop Collapsed Icon Rail (52px with hover tooltips) */
+@media (min-width: 768px) {
+  .ac-sidebar[data-collapsed='true'] {
+    width: var(--ac-sidebar-rail-w);
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-workspace {
+    display: none;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-head {
+    justify-content: center;
+    padding: 0;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-body {
+    padding: 12px 0 8px;
+    align-items: center;
+    overflow: visible;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-groups {
+    align-items: center;
+    overflow: visible;
+    width: 100%;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-group {
+    align-items: center;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-group-label {
+    font-size: 0;
+    line-height: 0;
+    height: 1px;
+    width: 18px;
+    padding: 0;
+    margin: 2px auto 6px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-nav,
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-footer {
+    align-items: center;
+    gap: 4px;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-item {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+    position: relative;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-item > .ac-sidebar-label {
+    display: none;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-sidebar-collapse {
+    width: 32px;
+    height: 32px;
+    position: relative;
+  }
+  .ac-mobile-sidebar-toggle {
+    display: none;
+  }
+}
+
+/* Accordee Dark Floating Tooltip (only shown in collapsed icon rail) */
+.ac-rail-tip {
+  display: none;
+}
+@media (min-width: 768px) {
+  .ac-sidebar[data-collapsed='true'] .ac-rail-tip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    position: absolute;
+    left: calc(100% + 10px);
+    top: 50%;
+    transform: translateY(-50%) translateX(-4px);
+    padding: 5px 9px;
+    border-radius: 7px;
+    background: var(--foreground);
+    color: var(--background);
+    font-size: 12px;
+    font-weight: 440;
+    line-height: 16px;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    box-shadow: 0 8px 24px -6px rgb(0 0 0 / 0.28);
+    transition: opacity 140ms var(--ui-ease), transform 140ms var(--ui-ease);
+    z-index: 60;
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-rail-tip::before {
+    content: "";
+    position: absolute;
+    right: 100%;
+    top: 50%;
+    transform: translateY(-50%);
+    border: 4px solid transparent;
+    border-right-color: var(--foreground);
+  }
+  .ac-sidebar[data-collapsed='true'] .ac-rail-tip kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--background) 18%, transparent);
+    color: var(--background);
+    font-size: 10px;
+    font-weight: 440;
+    line-height: 1;
+  }
+  .ac-sidebar[data-collapsed='true'] :is(.ac-sidebar-item, .ac-sidebar-collapse):is(:hover, :focus-visible) > .ac-rail-tip {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+  }
 }
 
 /* Accordee Sidebar Header (44px aligned with right topbar) */
@@ -262,9 +374,6 @@
     border-radius: var(--panel-radius);
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
     overflow: clip;
-  }
-  .ac-sidebar[data-collapsed='true'] + .ac-app-main {
-    margin-inline-start: 8px;
   }
 }
 

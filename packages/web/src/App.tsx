@@ -399,11 +399,11 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             <button
               type="button"
               className="ac-sidebar-collapse"
-              aria-label="收起侧栏"
-              title="收起侧栏 ([)"
-              onClick={() => setSidebarOpen(false)}
+              aria-label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
+              onClick={() => setSidebarOpen((v) => !v)}
             >
               <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
+              <span className="ac-rail-tip" role="tooltip">展开侧栏 <kbd>[</kbd></span>
             </button>
           </div>
 
@@ -419,7 +419,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     onClick={() => navigateTo('today')}
                   >
                     <CalendarDays size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="truncate">Today</span>
+                    <span className="ac-sidebar-label truncate">Today</span>
+                    <span className="ac-rail-tip" role="tooltip">Today</span>
                   </button>
                   <button
                     type="button"
@@ -429,7 +430,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     onClick={() => navigateTo('desk')}
                   >
                     <UsersRound size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="truncate">客户</span>
+                    <span className="ac-sidebar-label truncate">客户</span>
+                    <span className="ac-rail-tip" role="tooltip">客户</span>
                   </button>
                   <button
                     type="button"
@@ -438,7 +440,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     onClick={() => navigateTo('calendar')}
                   >
                     <CalendarRange size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="truncate">工作日历</span>
+                    <span className="ac-sidebar-label truncate">工作日历</span>
+                    <span className="ac-rail-tip" role="tooltip">工作日历</span>
                   </button>
                   <button
                     type="button"
@@ -447,7 +450,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     onClick={() => navigateTo('tasks')}
                   >
                     <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="truncate">全部待办</span>
+                    <span className="ac-sidebar-label truncate">全部待办</span>
+                    <span className="ac-rail-tip" role="tooltip">全部待办</span>
                   </button>
                 </nav>
               </div>
@@ -461,7 +465,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                 onClick={() => navigateTo('sync')}
               >
                 <Settings size={16} strokeWidth={2} aria-hidden="true" />
-                <span className="truncate">设置</span>
+                <span className="ac-sidebar-label truncate">设置</span>
+                <span className="ac-rail-tip" role="tooltip">设置</span>
               </button>
             </div>
           </div>
@@ -473,9 +478,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               {!sidebarOpen && !isSubpage && (
                 <button
                   type="button"
-                  className="ac-bar-icon-btn"
+                  className="ac-bar-icon-btn ac-mobile-sidebar-toggle"
                   aria-label="展开侧栏"
-                  title="展开侧栏 ([)"
                   onClick={() => setSidebarOpen(true)}
                 >
                   <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
