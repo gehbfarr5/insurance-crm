@@ -11,6 +11,7 @@ import {
 import type { TodayQuery } from '../lib/useTodayQuery.js';
 import { todayTaskFilters, type TodayDetail as Detail, type TodayLocation } from '../lib/workspace-navigation.js';
 import { pushToast } from '../lib/toast-bus.js';
+import { DatePickerPopover, MiniMonthCalendar } from './DatePicker.js';
 import { Segmented } from './Motion.js';
 import { TaskCheck } from './TaskCheck.js';
 import { RecentWorkPanel } from './RecentWorkPanel.js';
@@ -108,7 +109,10 @@ export function TodayPage({
   const homeDay = view === 'home' && location.date && location.date >= today && location.date < offset(today, 7)
     ? location.date : undefined;
   const key = view === 'calendar' ? anchor : homeDay ?? today;
-  const begin = view !== 'calendar' ? today : mode === '月' ? weekStart(monthStart(key, 0)) : mode === '周' ? weekStart(key) : key;
+  const [homeWeekOffset, setHomeWeekOffset] = useState(0);
+  const homeWeekBegin = offset(weekStart(today), homeWeekOffset * 7);
+  const homeWeekDays = Array.from({ length: 7 }, (_, i) => offset(homeWeekBegin, i));
+  const begin = view !== 'calendar' ? homeWeekBegin : mode === '月' ? weekStart(monthStart(key, 0)) : mode === '周' ? weekStart(key) : key;
   const num = view !== 'calendar' ? 14 : mode === '月' ? 42 : mode === '周' ? 7 : 1;
   const end = offset(begin, num);
   const days = Array.from({ length: num }, (_, i) => offset(begin, i));
@@ -286,18 +290,6 @@ export function TodayPage({
     </li>;
   }
 
-  function dateButton(day: string, choose: (date: string) => void, month = false) {
-    const count = events.filter(event => eventOverlaps(event, day)).length;
-    const status = freshness.calendar.state === 'live' ? count + ' 项日程'
-      : count ? '缓存中有 ' + count + ' 项日程' : '日程待更新';
-    return <button type="button" key={day} aria-pressed={day === key}
-      aria-label={dayLabel(day, fullDate) + '，' + status} onClick={() => choose(day)}>
-      {!month && <small>{dayLabel(day, { weekday: 'short' }).replace('周', '')}</small>}
-      <strong>{Number(day.slice(-2))}</strong>
-      <i data-scheduled={count > 0 || undefined} aria-hidden="true" />
-    </button>;
-  }
-
   const calendarSource = freshness.calendar.state === 'live' ? 'iCloud' : undefined;
   const agenda = <>
     {sourceStatus(freshness.calendar, 'iCloud 工作日历')}
@@ -354,8 +346,12 @@ export function TodayPage({
           <div className="today-detail-actions">
             {task.person && <button className="crm-control" disabled={readOnly} onClick={() => onCustomer(task.person!)}>原客户</button>}
             {!task.done && !linked && <>
-              <input className="crm-field" type="date" aria-label="新到期日期" disabled={readOnly} value={date}
-                onChange={event => setNextDue({ id: task.id, date: event.target.value })} />
+              <DatePickerPopover
+                value={date}
+                disabled={readOnly}
+                ariaLabel="新到期日期"
+                onChange={(next) => setNextDue({ id: task.id, date: next })}
+              />
               <button className="crm-control" disabled={readOnly || !date || busy}
                 onClick={() => task.native ? nativeTask(task, 'open', date) : void changeCrm(task, 'open', date)}>改期</button>
             </>}
@@ -479,23 +475,69 @@ export function TodayPage({
           </span>
         </button>
 
-        {/* Layer 2: Work Calendar (7 cols) + Followups (5 cols) */}
-        <section className="today-card today-col-7" aria-labelledby="today-agenda-title">
-          <CardHead id="today-agenda-title" title="工作日程"
+        {/* Layer 2: Today Week-at-a-Glance (Full 12 cols, 7-day horizontal grid, pure Accordee neutral) */}
+        <section className="today-card today-col-12" aria-labelledby="today-agenda-title">
+          <CardHead
+            id="today-agenda-title"
+            title={`本周日程 · ${dayLabel(homeWeekBegin, shortDate)} – ${dayLabel(offset(homeWeekBegin, 6), shortDate)}`}
             icon={<CalendarDays size={16} absoluteStrokeWidth aria-hidden="true" />}
-            action={<div className="today-head-actions">
-              {refreshControl}
-              <button className="today-card-link" onClick={() => openCalendar(key)}>完整日历<ChevronRight size={14} aria-hidden="true" /></button>
-            </div>} />
+            action={
+              <div className="today-head-actions">
+                <button type="button" className="ac-cal-nav-btn" aria-label="上一周" onClick={() => setHomeWeekOffset((n) => n - 1)}>
+                  <ChevronLeft size={13} strokeWidth={2} />
+                </button>
+                <button type="button" className="today-card-link" onClick={() => setHomeWeekOffset(0)}>本周</button>
+                <button type="button" className="ac-cal-nav-btn" aria-label="下一周" onClick={() => setHomeWeekOffset((n) => n + 1)}>
+                  <ChevronRight size={13} strokeWidth={2} />
+                </button>
+                {refreshControl}
+                <button type="button" className="today-card-link" onClick={() => openCalendar(key)}>
+                  完整日历<ChevronRight size={14} aria-hidden="true" />
+                </button>
+              </div>
+            }
+          />
           <div className="today-card-body">
-            <div className="today-date-grid" role="group" aria-label="未来七天">
-              {days.slice(0, 7).map(day => dateButton(day, date => onViewChange({ view: 'home', date })))}
+            {sourceStatus(freshness.calendar, 'iCloud 工作日历')}
+            <div className="ac-week-dow-row" aria-hidden="true">
+              {weekdays.map((d) => <div key={d} className="ac-week-dow">周{d}</div>)}
             </div>
-            {agenda}
+            <div className="ac-week-grid">
+              {homeWeekDays.map((day) => {
+                const dayEvents = events.filter((ev) => eventOverlaps(ev, day));
+                const isToday = day === today;
+                return (
+                  <div key={day} className="ac-week-col" data-today={isToday || undefined}>
+                    <div className="ac-week-day-head">
+                      <span className="ac-week-day-num">{Number(day.slice(-2))}</span>
+                      {isToday && <span className="ac-week-today-tag">今天</span>}
+                    </div>
+                    {dayEvents.slice(0, 3).map((ev) => (
+                      <button
+                        key={eventKey(ev)}
+                        type="button"
+                        className="ac-ev-pill"
+                        data-cancelled={ev.status === 'cancelled' || undefined}
+                        onClick={(trigger) => openDetail({ kind: 'event', event: ev }, trigger)}
+                      >
+                        <span className="ac-ev-pill-title">{ev.title}</span>
+                        <span className="ac-ev-pill-time">{eventTime(ev)}</span>
+                      </button>
+                    ))}
+                    {dayEvents.length > 3 && (
+                      <button type="button" className="ac-week-more" onClick={() => openCalendar(day)}>
+                        +{dayEvents.length - 3} 项…
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </section>
 
-        <section className="today-card today-col-5" aria-labelledby="today-followup-title">
+        {/* Layer 3A: Followups (6 cols) + Care Moments (6 cols) */}
+        <section className="today-card today-col-6" aria-labelledby="today-followup-title">
           <CardHead id="today-followup-title" title="优先待跟进" icon={<ListChecks size={16} absoluteStrokeWidth aria-hidden="true" />}
             action={<button className="today-card-link" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={14} aria-hidden="true" /></button>} />
           <div className="today-card-body">
@@ -672,31 +714,145 @@ export function TodayPage({
       {filtered.length > 0 && <ul className="today-rows">{filtered.map(taskRow)}</ul>}
       {tasksReady && filtered.length === 0 && <p className="today-empty">暂无此类待办。</p>}
     </section>}
-    {view === 'calendar' && <section className="today-card today-full-view" aria-label="工作日历">
-      <div className="today-calendar-toolbar">
-        <div className="today-head-actions">
-          <button className="crm-control crm-control--ghost crm-control--icon" aria-label="上个日期范围"
-            onClick={() => setAnchor(mode === '月' ? monthStart(anchor, -1) : offset(anchor, mode === '周' ? -7 : -1))}>
-            <ChevronLeft size={18} aria-hidden="true" /></button>
-          <input className="crm-field" type="date" aria-label="查看日期" value={anchor}
-            onChange={event => { if (event.target.value) setAnchor(event.target.value); }} />
-          <button className="crm-control crm-control--ghost crm-control--icon" aria-label="下个日期范围"
-            onClick={() => setAnchor(mode === '月' ? monthStart(anchor, 1) : offset(anchor, mode === '周' ? 7 : 1))}>
-            <ChevronRight size={18} aria-hidden="true" /></button>
-        </div>
-        <Segmented label="日历视图" value={mode} options={(['日', '周', '月'] as const).map(value => ({ value, label: value }))}
-          onChange={value => onViewChange({ view: 'calendar', date: anchor, mode: value })} />
-        <button className="crm-control crm-control--ghost" disabled={readOnly} onClick={() => onCampaign()}>活动记录</button>
-      </div>
-      {mode !== '日' && <>
-        <p className="today-meta">{dayLabel(begin, shortDate)} 至 {dayLabel(offset(end, -1), shortDate)} · 北京时间</p>
-        {mode === '月' && <div className="today-month-head" aria-hidden="true">{weekdays.map(day => <span key={day}>周{day}</span>)}</div>}
-        <div className="today-date-grid" role="group" aria-label="选择日期">
-          {days.map(day => dateButton(day, setAnchor, mode === '月'))}
-        </div>
-      </>}
-      {agenda}
-    </section>}
+    {view === 'calendar' && (() => {
+      const scheduledSet = new Set(days.filter((d) => events.some((ev) => eventOverlaps(ev, d))));
+      return (
+        <section className="ac-full-cal" aria-label="工作日历">
+          <aside className="ac-full-cal-rail" aria-label="迷你月历导航">
+            <MiniMonthCalendar
+              selected={anchor}
+              today={today}
+              scheduledDays={scheduledSet}
+              onSelect={setAnchor}
+            />
+          </aside>
+
+          <div className="ac-full-cal-main">
+            <div className="ac-full-cal-bar">
+              <div className="today-head-actions">
+                <button type="button" className="crm-control" onClick={() => setAnchor(today)}>今天</button>
+                <button
+                  type="button"
+                  className="ac-cal-nav-btn"
+                  aria-label="上个日期范围"
+                  onClick={() => setAnchor(mode === '月' ? monthStart(anchor, -1) : offset(anchor, mode === '周' ? -7 : -1))}
+                >
+                  <ChevronLeft size={14} strokeWidth={2} aria-hidden="true" />
+                </button>
+                <DatePickerPopover value={anchor} ariaLabel="查看日期" onChange={setAnchor} />
+                <button
+                  type="button"
+                  className="ac-cal-nav-btn"
+                  aria-label="下个日期范围"
+                  onClick={() => setAnchor(mode === '月' ? monthStart(anchor, 1) : offset(anchor, mode === '周' ? 7 : 1))}
+                >
+                  <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="today-head-actions">
+                <Segmented
+                  label="日历视图"
+                  value={mode}
+                  options={(['日', '周', '月'] as const).map((value) => ({ value, label: value }))}
+                  onChange={(value) => onViewChange({ view: 'calendar', date: anchor, mode: value })}
+                />
+                <button type="button" className="crm-control crm-control--ghost" disabled={readOnly} onClick={() => onCampaign()}>
+                  活动记录
+                </button>
+              </div>
+            </div>
+
+            {sourceStatus(freshness.calendar, 'iCloud 工作日历')}
+
+            {mode === '周' && (
+              <>
+                <div className="ac-week-dow-row" aria-hidden="true">
+                  {weekdays.map((d) => <div key={d} className="ac-week-dow">周{d}</div>)}
+                </div>
+                <div className="ac-week-grid">
+                  {days.map((day) => {
+                    const dayEvents = events.filter((ev) => eventOverlaps(ev, day));
+                    return (
+                      <div key={day} className="ac-week-col" data-today={day === today || undefined}>
+                        <div className="ac-week-day-head">
+                          <button
+                            type="button"
+                            className="ac-cal-day"
+                            data-today={day === today || undefined}
+                            data-selected={day === anchor || undefined}
+                            onClick={() => setAnchor(day)}
+                          >
+                            {Number(day.slice(-2))}
+                          </button>
+                          {day === today && <span className="ac-week-today-tag">今天</span>}
+                        </div>
+                        {dayEvents.map((ev) => (
+                          <button
+                            key={eventKey(ev)}
+                            type="button"
+                            className="ac-ev-pill"
+                            data-cancelled={ev.status === 'cancelled' || undefined}
+                            onClick={(trigger) => openDetail({ kind: 'event', event: ev }, trigger)}
+                          >
+                            <span className="ac-ev-pill-title">{ev.title}</span>
+                            <span className="ac-ev-pill-time">{eventTime(ev)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {mode === '月' && (
+              <>
+                <div className="ac-week-dow-row" aria-hidden="true">
+                  {weekdays.map((d) => <div key={d} className="ac-week-dow">周{d}</div>)}
+                </div>
+                <div className="ac-month-grid">
+                  {days.map((day) => {
+                    const dayEvents = events.filter((ev) => eventOverlaps(ev, day));
+                    return (
+                      <div key={day} className="ac-month-cell" data-today={day === today || undefined}>
+                        <button
+                          type="button"
+                          className="ac-cal-day"
+                          data-today={day === today || undefined}
+                          data-selected={day === anchor || undefined}
+                          onClick={() => setAnchor(day)}
+                        >
+                          {Number(day.slice(-2))}
+                        </button>
+                        {dayEvents.slice(0, 2).map((ev) => (
+                          <button
+                            key={eventKey(ev)}
+                            type="button"
+                            className="ac-ev-pill"
+                            data-cancelled={ev.status === 'cancelled' || undefined}
+                            onClick={(trigger) => openDetail({ kind: 'event', event: ev }, trigger)}
+                          >
+                            <span className="ac-ev-pill-title">{ev.title}</span>
+                            <span className="ac-ev-pill-time">{eventTime(ev)}</span>
+                          </button>
+                        ))}
+                        {dayEvents.length > 2 && (
+                          <button type="button" className="ac-week-more" onClick={() => onViewChange({ view: 'calendar', date: day, mode: '日' })}>
+                            +{dayEvents.length - 2} 项
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {mode === '日' && <div className="today-body-pad">{agenda}</div>}
+          </div>
+        </section>
+      );
+    })()}
     {visibleDetail && <TodayDetail title={visibleDetail.title} onClose={onBack} trigger={origin?.trigger ?? null}
       pointer={origin?.pointer ?? false}>{visibleDetail.body}</TodayDetail>}
   </div>;
