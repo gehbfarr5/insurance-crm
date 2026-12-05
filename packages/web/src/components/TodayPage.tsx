@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { BarChart3, CalendarDays, ChevronLeft, ChevronRight, Gift, ListChecks, NotebookPen, RefreshCw } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import type {
   CalendarEntry, Followup, TodayAppleNote, TodayInsights, TodayResult, TodayScreeningFilters, WorkReminder,
 } from '@insurance-crm/shared';
@@ -64,15 +64,16 @@ function sourceStatus({ state, updatedAt, partial, updating }: PartFreshness, na
   return <p className="today-meta today-source-status" data-attention={!inProgress || undefined} role="status">{text}</p>;
 }
 
-function CardHead({ id, title, icon, action }: {
+function CardHead({ id, title, extra, action }: {
   id: string;
   title: string;
-  icon: ReactNode;
+  extra?: ReactNode;
   action?: ReactNode;
 }) {
   return <header className="today-card-head">
     <div className="today-card-title">
-      <h2 id={id}><span className="today-card-icon">{icon}</span>{title}</h2>
+      <h2 id={id}>{title}</h2>
+      {extra}
     </div>
     {action}
   </header>;
@@ -479,26 +480,30 @@ export function TodayPage({
         <section className="today-card today-col-12" aria-labelledby="today-agenda-title">
           <CardHead
             id="today-agenda-title"
-            title={`本周日程 · ${dayLabel(homeWeekBegin, shortDate)} – ${dayLabel(offset(homeWeekBegin, 6), shortDate)}`}
-            icon={<CalendarDays size={16} absoluteStrokeWidth aria-hidden="true" />}
-            action={
-              <div className="today-head-actions">
+            title="本周日程"
+            extra={
+              <div className="ac-week-range-nav" role="group" aria-label="切换周次">
                 <button type="button" className="ac-cal-nav-btn" aria-label="上一周" onClick={() => setHomeWeekOffset((n) => n - 1)}>
                   <ChevronLeft size={13} strokeWidth={2} />
                 </button>
-                <button type="button" className="today-card-link" onClick={() => setHomeWeekOffset(0)}>本周</button>
+                <span className="ac-week-range-label tnum">
+                  {dayLabel(homeWeekBegin, shortDate)} – {dayLabel(offset(homeWeekBegin, 6), shortDate)}
+                </span>
                 <button type="button" className="ac-cal-nav-btn" aria-label="下一周" onClick={() => setHomeWeekOffset((n) => n + 1)}>
                   <ChevronRight size={13} strokeWidth={2} />
                 </button>
-                {refreshControl}
-                <button type="button" className="today-card-link" onClick={() => openCalendar(key)}>
-                  完整日历<ChevronRight size={14} aria-hidden="true" />
-                </button>
+                {homeWeekOffset !== 0 && (
+                  <button type="button" className="today-card-link" onClick={() => setHomeWeekOffset(0)}>回到本周</button>
+                )}
               </div>
+            }
+            action={
+              <button type="button" className="today-card-link" onClick={() => openCalendar(key)}>
+                完整日历<ChevronRight size={14} aria-hidden="true" />
+              </button>
             }
           />
           <div className="today-card-body">
-            {sourceStatus(freshness.calendar, 'iCloud 工作日历')}
             <div className="ac-week-dow-row" aria-hidden="true">
               {weekdays.map((d) => <div key={d} className="ac-week-dow">周{d}</div>)}
             </div>
@@ -538,10 +543,9 @@ export function TodayPage({
 
         {/* Layer 3A: Followups (6 cols) + Care Moments (6 cols) */}
         <section className="today-card today-col-6" aria-labelledby="today-followup-title">
-          <CardHead id="today-followup-title" title="优先待跟进" icon={<ListChecks size={16} absoluteStrokeWidth aria-hidden="true" />}
+          <CardHead id="today-followup-title" title="优先待跟进"
             action={<button className="today-card-link" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={14} aria-hidden="true" /></button>} />
           <div className="today-card-body">
-            {taskSources}
             {due.length > 0 && <p className="today-meta today-body-pad">{groups.今天.length} 项今天到期{groups.逾期.length > 0 && ' · ' + groups.逾期.length + ' 项逾期'}</p>}
             {!due.length && homeTasks.length > 0 && <p className="today-meta today-body-pad">下次跟进</p>}
             {homeTasks.length > 0 && <ul className="today-rows">{homeTasks.map(taskRow)}</ul>}
@@ -555,7 +559,6 @@ export function TodayPage({
           <CardHead
             id="today-care-title"
             title="即将到来 · 生日与续期周年"
-            icon={<Gift size={16} absoluteStrokeWidth aria-hidden="true" />}
             action={
               <div className="today-mini-seg" role="tablist" aria-label="筛选关怀类型">
                 {([
@@ -633,7 +636,6 @@ export function TodayPage({
           <CardHead
             id="today-funnel-title"
             title="客户跟进漏斗 · 关系分层"
-            icon={<BarChart3 size={16} absoluteStrokeWidth aria-hidden="true" />}
             action={
               <button
                 type="button"
@@ -686,12 +688,10 @@ export function TodayPage({
 
         {/* Layer 4: Memos (6 cols) + Recent Work (6 cols) */}
         <section className="today-card today-col-6" aria-labelledby="today-notes-title">
-          <CardHead id="today-notes-title" title="工作备忘" icon={<NotebookPen size={16} absoluteStrokeWidth aria-hidden="true" />}
+          <CardHead id="today-notes-title" title="工作备忘"
             action={notes.length > 2 && <button className="today-card-link" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
               {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={14} aria-hidden="true" /></button>} />
           <div className="today-card-body">
-            {sourceStatus(freshness.appleNotes, 'iCloud 备忘录')}
-            {sourceStatus(freshness.memos, 'CRM 备忘')}
             {notes.length > 0 && <ul className="today-rows">{(allNotes ? notes : notes.slice(0, 2)).map(note => <li key={note.source + note.id}>
               <button className="today-result-row today-note-row" onClick={trigger => openDetail({ kind: 'note', id: note.id, source: note.source }, trigger)}>
                 <span><strong>{note.title}</strong><small>{note.body}</small></span>
@@ -703,7 +703,7 @@ export function TodayPage({
           </div>
         </section>
 
-        <RecentWorkPanel report={recentWork} status={sourceStatus(freshness.recentWork, '近期工作')}
+        <RecentWorkPanel report={recentWork} status={null}
           active={active} offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
       </div>
     )}

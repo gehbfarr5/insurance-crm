@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ChartNoAxesColumn } from 'lucide-react';
 import type { RecentWork } from '@insurance-crm/shared';
 import { req } from '../api.js';
 import { AppleLogButton } from './AppleLogDialog.js';
@@ -31,10 +30,8 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
   return <section className="today-card today-col-6 today-work-report" aria-labelledby="crm-work-title">
     <header className="today-card-head">
       <div className="today-card-title">
-        <h2 id="crm-work-title"><span className="today-card-icon">
-          <ChartNoAxesColumn size={16} absoluteStrokeWidth aria-hidden="true" /></span>近期工作</h2>
+        <h2 id="crm-work-title">近期工作</h2>
       </div>
-      <AppleLogButton disabled={offline} label="写入日志"/>
     </header>
     <div className="today-card-body today-work-body">
     {status}
@@ -42,11 +39,6 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
       <p className="today-meta">近 4 周 · {works} 项工作</p>
       {!expanded && <div className="today-heat-summary" role="img" aria-label={'最近四周共 ' + works + ' 项工作，颜色越深表示当天记录越多'}>
         {report.days.map(({date,count}) => <span key={date} data-level={count===0?0:count<4?1:count<8?2:3} title={date+' · '+count+' 项工作'} />)}
-      </div>}
-      {report.attention && (report.attention.blocked + report.attention.needs_review > 0) && <div className="crm-work-attention">
-        <strong>待处理的 iCloud 写入</strong>
-        {report.attention.needs_review>0 && <AppleLogButton disabled={offline} initialStatus="needs_review" label={report.attention.needs_review+' 项待核对'}/>}
-        {report.attention.blocked>0 && <AppleLogButton disabled={offline} initialStatus="blocked" label={report.attention.blocked+' 项已阻止'}/>}
       </div>}
       <button className="crm-control crm-control--ghost today-report-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         {expanded ? '收起每日明细' : '查看每日明细'}

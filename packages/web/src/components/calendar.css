@@ -209,6 +209,18 @@
 .today-col-12 {
   grid-column: span 12;
 }
+.ac-week-range-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 4px;
+}
+.ac-week-range-label {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  padding-inline: 2px;
+}
 .ac-week-dow-row {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
