@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { dayKey, dayOffset } from '../lib/today-date.js';
 import './calendar.css';
 
 const DOWS = ['一', '二', '三', '四', '五', '六', '日'];
+const GLIDE_SPRING = { type: 'spring' as const, stiffness: 460, damping: 36, mass: 0.7 };
+const SLIDE_EASE = [0.16, 1, 0.3, 1] as const;
 
 function parseYmd(ymd: string): { year: number; month: number; day: number } {
   const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -20,7 +23,7 @@ function formatYmd(year: number, month: number, day: number): string {
 }
 
 function buildMonthCells(year: number, month: number): Array<{ key: string; day: number; outside: boolean }> {
-  const firstDow = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7; // Mon=0..Sun=6
+  const firstDow = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const prevMonthDays = new Date(Date.UTC(year, month - 1, 0)).getUTCDate();
   const prevYear = month === 1 ? year - 1 : year;
@@ -54,26 +57,37 @@ export function MiniMonthCalendar({
   scheduledDays?: Set<string>;
   onSelect: (date: string) => void;
 }) {
+  const glideId = useId();
   const parsed = parseYmd(selected || today);
-  const [view, setView] = useState({ year: parsed.year, month: parsed.month });
+  const [view, setView] = useState({ year: parsed.year, month: parsed.month, dir: 0 });
 
   useEffect(() => {
     const p = parseYmd(selected || today);
-    setView({ year: p.year, month: p.month });
+    setView((prev) => (prev.year === p.year && prev.month === p.month ? prev : { year: p.year, month: p.month, dir: 0 }));
   }, [selected, today]);
 
   const cells = buildMonthCells(view.year, view.month);
+  const monthKey = `${view.year}-${view.month}`;
   const shiftMonth = (delta: number) => {
     setView((prev) => {
       const d = new Date(Date.UTC(prev.year, prev.month - 1 + delta, 1));
-      return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+      return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, dir: delta };
     });
   };
 
   return (
     <div className="ac-mini-cal">
       <div className="ac-mini-head">
-        <span className="tnum">{view.year} 年 {view.month} 月</span>
+        <span className="ac-slide-title tnum">
+          <motion.span
+            key={monthKey}
+            initial={view.dir ? { opacity: 0, y: view.dir * 7 } : false}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.18, ease: SLIDE_EASE }}
+          >
+            {view.year} 年 {view.month} 月
+          </motion.span>
+        </span>
         <div className="ac-mini-nav">
           <button type="button" className="ac-cal-nav-btn" aria-label="上个月" onClick={() => shiftMonth(-1)}>
             <ChevronLeft size={13} strokeWidth={2} />
@@ -83,8 +97,16 @@ export function MiniMonthCalendar({
           </button>
         </div>
       </div>
-      <div className="ac-mini-grid tnum">
+      <div className="ac-mini-dow-row">
         {DOWS.map((d) => <div key={d} className="ac-cal-dow">{d}</div>)}
+      </div>
+      <motion.div
+        key={monthKey}
+        className="ac-mini-grid tnum"
+        initial={view.dir ? { opacity: 0, x: view.dir * 14 } : false}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ duration: 0.22, ease: SLIDE_EASE }}
+      >
         {cells.map((c) => {
           const isToday = c.key === today;
           const isSel = c.key === selected;
@@ -99,13 +121,14 @@ export function MiniMonthCalendar({
                 data-selected={isSel || undefined}
                 onClick={() => onSelect(c.key)}
               >
-                {c.day}
+                {isSel && <motion.span layoutId={`mini-glide-${glideId}`} className="ac-cal-day-pill" transition={GLIDE_SPRING} />}
+                <span className="ac-cal-day-txt">{c.day}</span>
                 {hasEv && <i className="ac-cal-day-dot" aria-hidden="true" />}
               </button>
             </div>
           );
         })}
-      </div>
+      </motion.div>
     </div>
   );
 }
@@ -125,11 +148,12 @@ export function DatePickerPopover({
   placeholder?: string;
   showPresets?: boolean;
 }) {
+  const glideId = useId();
   const today = dayKey(new Date());
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(value || today);
   const parsed = parseYmd(draft || today);
-  const [view, setView] = useState({ year: parsed.year, month: parsed.month });
+  const [view, setView] = useState({ year: parsed.year, month: parsed.month, dir: 0 });
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -137,7 +161,7 @@ export function DatePickerPopover({
     const initial = value || today;
     setDraft(initial);
     const p = parseYmd(initial);
-    setView({ year: p.year, month: p.month });
+    setView({ year: p.year, month: p.month, dir: 0 });
   }, [open, value, today]);
 
   useEffect(() => {
@@ -157,10 +181,11 @@ export function DatePickerPopover({
   }, [open]);
 
   const cells = buildMonthCells(view.year, view.month);
+  const monthKey = `${view.year}-${view.month}`;
   const shiftMonth = (delta: number) => {
     setView((prev) => {
       const d = new Date(Date.UTC(prev.year, prev.month - 1 + delta, 1));
-      return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 };
+      return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, dir: delta };
     });
   };
   const commit = (next: string) => {
@@ -188,7 +213,16 @@ export function DatePickerPopover({
             <button type="button" className="ac-cal-nav-btn" aria-label="上个月" onClick={() => shiftMonth(-1)}>
               <ChevronLeft size={14} strokeWidth={2} />
             </button>
-            <span className="ac-dp-month tnum">{view.year} 年 {view.month} 月</span>
+            <span className="ac-dp-month ac-slide-title tnum">
+              <motion.span
+                key={monthKey}
+                initial={view.dir ? { opacity: 0, y: view.dir * 7 } : false}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.18, ease: SLIDE_EASE }}
+              >
+                {view.year} 年 {view.month} 月
+              </motion.span>
+            </span>
             <button type="button" className="ac-cal-nav-btn" aria-label="下个月" onClick={() => shiftMonth(1)}>
               <ChevronRight size={14} strokeWidth={2} />
             </button>
@@ -210,7 +244,7 @@ export function DatePickerPopover({
                   onClick={() => {
                     setDraft(target);
                     const p = parseYmd(target);
-                    setView({ year: p.year, month: p.month });
+                    setView({ year: p.year, month: p.month, dir: 0 });
                   }}
                 >
                   {label}
@@ -219,23 +253,35 @@ export function DatePickerPopover({
             </div>
           )}
 
-          <div className="ac-dp-grid tnum">
+          <div className="ac-mini-dow-row">
             {DOWS.map((d) => <div key={d} className="ac-cal-dow">{d}</div>)}
-            {cells.map((c) => (
-              <div key={c.key} className="ac-dp-cell">
-                <button
-                  type="button"
-                  className="ac-cal-day ac-cal-day--picker"
-                  data-outside={c.outside || undefined}
-                  data-today={c.key === today || undefined}
-                  data-selected={c.key === draft || undefined}
-                  onClick={() => setDraft(c.key)}
-                >
-                  {c.day}
-                </button>
-              </div>
-            ))}
           </div>
+          <motion.div
+            key={monthKey}
+            className="ac-dp-grid tnum"
+            initial={view.dir ? { opacity: 0, x: view.dir * 14 } : false}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.22, ease: SLIDE_EASE }}
+          >
+            {cells.map((c) => {
+              const isSel = c.key === draft;
+              return (
+                <div key={c.key} className="ac-dp-cell">
+                  <button
+                    type="button"
+                    className="ac-cal-day ac-cal-day--picker"
+                    data-outside={c.outside || undefined}
+                    data-today={c.key === today || undefined}
+                    data-selected={isSel || undefined}
+                    onClick={() => setDraft(c.key)}
+                  >
+                    {isSel && <motion.span layoutId={`dp-glide-${glideId}`} className="ac-cal-day-pill" transition={GLIDE_SPRING} />}
+                    <span className="ac-cal-day-txt">{c.day}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </motion.div>
 
           <div className="ac-dp-foot">
             <span className="ac-dp-val tnum">{draft}</span>
