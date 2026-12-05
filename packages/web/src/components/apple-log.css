@@ -3,7 +3,7 @@
 .crm-log-list { list-style: none; padding: 0; margin: 0; }
 .crm-log-list > li { border-top: 1px solid var(--card-border); }
 .crm-log-row { display: flex; align-items: center; justify-content: space-between; gap: .75rem; width: 100%; padding: .7rem .1rem; text-align: start; }
-.crm-log-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.crm-log-row:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: -2px; }
 .crm-log-row small { display: block; color: var(--muted-foreground); margin-top: .2rem; }
 .crm-log-state { white-space: nowrap; color: var(--muted-foreground); }
 .crm-log-needs_review,.crm-log-blocked { color: var(--error-fg,var(--foreground)); font-weight: 600; }

@@ -16,8 +16,8 @@
   --border: light-dark(#0000001a, rgb(255 255 255 / 0.11));
   --field-edge: light-dark(#0000001a, rgb(255 255 255 / 0.12));
   --field-edge-hover: light-dark(#0000002e, rgb(255 255 255 / 0.22));
-  --focus-outline: light-dark(#a1a1aa, #71717a);
-  --ring: light-dark(rgb(161 161 170 / 0.35), rgb(113 113 122 / 0.45));
+  --focus-outline: light-dark(#0067d8, #3b82f6);
+  --ring: light-dark(rgb(0 103 216 / 0.35), rgb(59 130 246 / 0.45));
   --foreground: light-dark(#09090b, #fafafa);
   --text-subtle: light-dark(#3f3f46, #e4e4e7);
   --muted-foreground: light-dark(#71717a, #8e8e93);
@@ -94,11 +94,9 @@
   input, select, textarea {
     outline: none;
   }
-  button:focus-visible,
-  a:focus-visible,
-  summary:focus-visible {
+  :where(button, a, summary, select, [tabindex], input[type='checkbox'], input[type='radio']):focus-visible {
     outline: 2px solid var(--focus-outline);
-    outline-offset: 2px;
+    outline-offset: 0px;
   }
   ::selection {
     background: color-mix(in srgb, #3b82f6 22%, transparent);
