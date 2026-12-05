@@ -432,6 +432,43 @@
 }
 .today-query-offline { margin-block-start: 8px; text-align: center; }
 
+/* 4 Accordee Quick-Action Pills below Composer */
+.today-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.today-quick-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 0.5px solid var(--border);
+  background: var(--card);
+  color: var(--link);
+  font-size: 12.5px;
+  font-weight: 400;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease), border-color var(--motion-fast) var(--ui-ease);
+}
+.today-quick-pill svg {
+  color: var(--muted-foreground);
+  flex: none;
+}
+.today-quick-pill:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--foreground);
+  border-color: var(--field-edge-hover);
+}
+.today-quick-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* ========== Accordee Dashboard 12-Col Grid & KPI Cards ========== */
 .today-dash-grid {
   display: grid;
@@ -460,19 +497,31 @@
   color: var(--muted-foreground);
   line-height: 18px;
 }
-.today-kpi-row {
+.today-kpi-mid {
   display: flex;
-  align-items: baseline;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
 }
 .today-kpi-val {
   font-size: 24px;
   font-weight: 440;
-  line-height: 1.2;
+  line-height: 1.15;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--foreground);
+}
+.today-kpi-unit {
+  margin-inline-start: 3px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.today-kpi-spark {
+  width: 68px;
+  height: 22px;
+  overflow: visible;
+  flex: none;
 }
 .today-kpi-sub {
   font-size: 11.5px;
@@ -484,6 +533,138 @@
 }
 .today-kpi-sub[data-tone='warn'] {
   color: var(--warning);
+}
+
+/* Segmented Control inside Card Header */
+.today-mini-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 0.5px solid var(--border);
+  background: transparent;
+}
+.today-mini-seg button {
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease);
+}
+.today-mini-seg button[aria-selected='true'] {
+  background: var(--surface-subtle);
+  color: var(--foreground);
+  font-weight: 440;
+}
+
+/* Care Moments Row + Hover Action */
+.today-care-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-end: 12px;
+}
+.today-care-row > .today-result-row {
+  flex: 1;
+  min-width: 0;
+  padding-inline-end: 6px;
+}
+.today-row-act {
+  height: 24px;
+  padding: 0 8px;
+  flex: none;
+  border-radius: 6px;
+  border: 0.5px solid var(--border);
+  background: var(--btn-bg);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-weight: 440;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateX(3px);
+  transition: opacity var(--motion-fast) var(--ui-ease), transform var(--motion-fast) var(--ui-ease), background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease);
+}
+.today-care-row:hover .today-row-act,
+.today-care-row:focus-within .today-row-act {
+  opacity: 1;
+  transform: translateX(0);
+}
+.today-row-act:hover {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-color: transparent;
+}
+
+/* Accordee Pipeline Funnel */
+.today-funnel-body {
+  padding: 10px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.today-funnel-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 116px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 8px;
+  margin-inline: -8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.today-funnel-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+.today-funnel-name {
+  font-size: 12.5px;
+  color: var(--text-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.today-funnel-track {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+.today-funnel-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--foreground);
+  transform-origin: left;
+  animation: ac-bar-grow 520ms var(--ui-ease) both;
+}
+@keyframes ac-bar-grow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.today-funnel-count {
+  text-align: right;
+  font-size: 12.5px;
+  font-weight: 440;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.today-tag[data-tone='info'] {
+  color: var(--info);
+  background: var(--info-bg);
+  border-color: var(--info-border);
 }
 
 .today-col-7 { grid-column: span 7; }
@@ -760,6 +941,7 @@ body:has(.today-detail[open]) { overflow: hidden; }
   .today-col-7,
   .today-col-5,
   .today-col-6 { grid-column: span 12; }
+  .today-row-act { opacity: 1; transform: none; }
 }
 
 @media (max-width: 767px) {

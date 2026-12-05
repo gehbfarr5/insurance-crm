@@ -11,10 +11,13 @@ import {
 } from 'react';
 import {
   AtSign,
+  CalendarDays,
   Check,
   ChevronRight,
   FileText,
+  Filter,
   Mic,
+  NotebookPen,
   Paperclip,
   Plus,
   SquareCode,
@@ -125,6 +128,7 @@ type PopoverKind = null | 'plus' | 'mention' | 'skills' | 'model';
 type Props = {
   query: TodayQuery;
   disabled: boolean;
+  prefill?: { seq: number; text: string } | null;
   onEvent: (event: CalendarEntry, trigger: MouseEvent<HTMLButtonElement>) => void;
   onCustomer: (id: string) => void;
   onScreening: (filters: TodayScreeningFilters, selectionKey?: string) => void;
@@ -203,7 +207,7 @@ function QueryContent({
   </>;
 }
 
-export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
+export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Props) {
   const heading = useId();
   const prompt = useId();
   const resultTitle = useId();
@@ -211,6 +215,13 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const { state, text, setText, run, dismiss } = query;
+
+  useEffect(() => {
+    if (!prefill || !prefill.text) return;
+    setText(prefill.text);
+    field.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    field.current?.focus({ preventScroll: true });
+  }, [prefill, setText]);
 
   // Rotating placeholder example
   const [exIdx, setExIdx] = useState(0);
@@ -823,6 +834,60 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
           }}
         />
       </form>
+
+      {/* 4 Accordee Quick-Action Pills */}
+      <div className="today-quick-pills" role="group" aria-label="常用快捷指令">
+        <button
+          type="button"
+          className="today-quick-pill"
+          disabled={disabled}
+          onClick={() => {
+            setText('记一笔跟进：刚与客户通话，沟通家庭保障方案，下周再回访');
+            field.current?.focus({ preventScroll: true });
+          }}
+        >
+          <NotebookPen size={13} strokeWidth={2} aria-hidden="true" />
+          <span>记一笔跟进</span>
+        </button>
+        <button
+          type="button"
+          className="today-quick-pill"
+          disabled={disabled}
+          onClick={() => {
+            setText('明天下午 3 点约客户做保单检视，提醒我带方案对比表');
+            field.current?.focus({ preventScroll: true });
+          }}
+        >
+          <CalendarDays size={13} strokeWidth={2} aria-hidden="true" />
+          <span>约客户面谈</span>
+        </button>
+        <button
+          type="button"
+          className="today-quick-pill"
+          disabled={disabled}
+          onClick={() => {
+            const p = '筛保费 10 万以上、近 7 天没外呼的客户';
+            setText(p);
+            handleSubmit(p);
+          }}
+        >
+          <Filter size={13} strokeWidth={2} aria-hidden="true" />
+          <span>筛高保费未回访</span>
+        </button>
+        <button
+          type="button"
+          className="today-quick-pill"
+          disabled={disabled}
+          onClick={() => {
+            const p = '查一下这周还有哪些已约日程';
+            setText(p);
+            handleSubmit(p);
+          }}
+        >
+          <FileText size={13} strokeWidth={2} aria-hidden="true" />
+          <span>查本周日程</span>
+        </button>
+      </div>
 
       {disabled && <p className="today-meta today-query-offline">联网后可使用 AI 查询日程、筛选客户或整理写入。</p>}
       {attachmentNotice && <p className="today-meta today-query-offline">{attachmentNotice}</p>}

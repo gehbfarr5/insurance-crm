@@ -148,6 +148,7 @@ export function registerApiRoutes(
     registerWorkflowRest(v1, store, actorOf, handleRouteError);
 
     v1.get('/dashboard', async () => store.getDashboard());
+    v1.get('/today/insights', async () => store.getTodayInsights());
 
     v1.get('/customers', async (req) => {
       const q = req.query as Record<string, string | undefined>;

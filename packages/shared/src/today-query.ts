@@ -60,3 +60,30 @@ export type TodayQueryResult =
       read_at: string;
     })
   | z.infer<typeof clarifyIntent>;
+
+export interface TodayCareMoment {
+  kind: 'birthday' | 'policy_anniversary';
+  customer_id: string;
+  customer_name: string;
+  date: string;
+  days_until: number;
+  detail: string;
+  annual_premium?: number | null;
+}
+
+export interface TodayFunnelBucket {
+  key: 'high_priority' | 'never_called' | 'contacted_7d' | 'dormant_30d' | 'orphan_policy';
+  label: string;
+  count: number;
+}
+
+export interface TodayInsights {
+  generated_at: string;
+  upcoming_renewals_30d: {
+    count: number;
+    total_annual_premium: number;
+  };
+  vip_uncontacted_30d: number;
+  care_moments: TodayCareMoment[];
+  funnel: TodayFunnelBucket[];
+}

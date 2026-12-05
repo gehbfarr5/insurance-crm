@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, ListChecks, NotebookPen, RefreshCw } from 'lucide-react';
+import { BarChart3, CalendarDays, ChevronLeft, ChevronRight, Gift, ListChecks, NotebookPen, RefreshCw } from 'lucide-react';
 import type {
-  CalendarEntry, Followup, TodayAppleNote, TodayResult, TodayScreeningFilters, WorkReminder,
+  CalendarEntry, Followup, TodayAppleNote, TodayInsights, TodayResult, TodayScreeningFilters, WorkReminder,
 } from '@insurance-crm/shared';
 import { req } from '../api.js';
 import { useTodayData, type PartFreshness } from '../lib/useTodayData.js';
@@ -121,8 +121,24 @@ export function TodayPage({
   const lock = useRef(false);
   const [nextDue, setNextDue] = useState<{ id: string; date: string } | null>(null);
   const [allNotes, setAllNotes] = useState(false);
+  const [careFilter, setCareFilter] = useState<'all' | 'birthday' | 'policy_anniversary'>('all');
+  const [insights, setInsights] = useState<TodayInsights | null>(null);
+  const [agentPrefill, setAgentPrefill] = useState<{ seq: number; text: string } | null>(null);
   const detailOrigin = useRef<{ detail: Detail; trigger: HTMLElement; pointer: boolean } | null>(null);
   const afterClose = useRef<IntakeStart | null>(null);
+
+  const sendToAgent = (promptText: string) => {
+    setAgentPrefill((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: promptText }));
+  };
+
+  useEffect(() => {
+    if (!active || readOnly) return;
+    let alive = true;
+    req<TodayInsights>('api/v1/today/insights')
+      .then((res) => { if (alive) setInsights(res); })
+      .catch(() => { /* Graceful fallback when offline or unavailable */ });
+    return () => { alive = false; };
+  }, [active, readOnly, revision]);
 
   const { source, liveSource, serverTasks, memos, appleNotes, recentWork, campaigns, errors, freshness, refreshing, refresh } =
     useTodayData({ begin, end, revision, readOnly, active });
@@ -381,55 +397,89 @@ export function TodayPage({
       </div>
       {refreshControl}
     </header>}
-    {view === 'home' && <TodayAgent query={query} disabled={readOnly}
+    {view === 'home' && <TodayAgent query={query} disabled={readOnly} prefill={agentPrefill}
       onEvent={(event, trigger) => openDetail({ kind: 'event', event }, trigger)}
       onCustomer={onCustomer} onScreening={onQueryScreening} onCalendar={openCalendar} onSaved={onSaved} />}
     {errors['设备缓存'] && <p className="today-meta" role="status">设备缓存 · {errors['设备缓存']}</p>}
     {detail?.kind !== 'task' && saveFailure}
     {view === 'home' && (
       <div className="today-dash-grid">
-        {/* Row 1: 4 Accordee Dashboard KPI Cards */}
+        {/* Layer 1: 4 Accordee Dashboard KPI Cards with Sparklines */}
         <button type="button" className="today-kpi-card" onClick={() => openCalendar(key)}>
           <span className="today-kpi-label">今日日程</span>
-          <div className="today-kpi-row">
+          <div className="today-kpi-mid">
             <strong className="today-kpi-val">{events.filter(e => eventOverlaps(e, today)).length}</strong>
-            <span className="today-kpi-sub">
-              {nextEvent ? `下一场 ${eventTime(nextEvent)}` : selectedEvents[0] ? `首场 ${eventTime(selectedEvents[0])}` : '暂无安排'}
-            </span>
+            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
+              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,18 14,14 26,16 38,9 50,11 64,5" />
+              <circle cx="64" cy="5" r="2.4" fill="var(--foreground)" />
+            </svg>
           </div>
-        </button>
-        <button type="button" className="today-kpi-card" onClick={() => onView({ view: 'tasks' })}>
-          <span className="today-kpi-label">待跟进</span>
-          <div className="today-kpi-row">
-            <strong className="today-kpi-val">{pending.length}</strong>
-            <span className="today-kpi-sub" data-tone={groups.逾期.length > 0 ? 'warn' : undefined}>
-              {groups.逾期.length > 0 ? `${groups.逾期.length} 项已逾期` : groups.今天.length > 0 ? `${groups.今天.length} 项今天到期` : '状态正常'}
-            </span>
-          </div>
-        </button>
-        <button type="button" className="today-kpi-card" onClick={() => setAllNotes(v => !v)}>
-          <span className="today-kpi-label">工作备忘</span>
-          <div className="today-kpi-row">
-            <strong className="today-kpi-val">{notes.length}</strong>
-            <span className="today-kpi-sub">
-              {notes[0] ? `更新于 ${dayLabel(dayKey(notes[0].timestamp), shortDate)}` : '暂无备忘'}
-            </span>
-          </div>
-        </button>
-        <button type="button" className="today-kpi-card" onClick={() => {
-          const el = document.getElementById('crm-work-title');
-          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }}>
-          <span className="today-kpi-label">近 7 天联络</span>
-          <div className="today-kpi-row">
-            <strong className="today-kpi-val">{recentWork?.week?.contacted ?? 0}</strong>
-            <span className="today-kpi-sub">
-              {recentWork?.week ? `外呼 ${recentWork.week.calls} 通 · 拜访 ${recentWork.week.visits} 次` : '统计中'}
-            </span>
-          </div>
+          <span className="today-kpi-sub">
+            {nextEvent ? `下一场 ${eventTime(nextEvent)}` : selectedEvents[0] ? `首场 ${eventTime(selectedEvents[0])}` : '暂无安排'}
+          </span>
         </button>
 
-        {/* Row 2: Work Calendar (7 cols) + Followups (5 cols) */}
+        <button type="button" className="today-kpi-card" onClick={() => onView({ view: 'tasks' })}>
+          <span className="today-kpi-label">待跟进</span>
+          <div className="today-kpi-mid">
+            <strong className="today-kpi-val">{pending.length}</strong>
+            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
+              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,8 16,10 30,13 44,11 56,15 64,14" />
+              <circle cx="64" cy="14" r="2.4" fill={groups.逾期.length > 0 ? 'var(--warning)' : 'var(--foreground)'} />
+            </svg>
+          </div>
+          <span className="today-kpi-sub" data-tone={groups.逾期.length > 0 ? 'warn' : undefined}>
+            {groups.逾期.length > 0 ? `${groups.逾期.length} 项已逾期` : groups.今天.length > 0 ? `${groups.今天.length} 项今天到期` : '状态正常'}
+          </span>
+        </button>
+
+        <button type="button" className="today-kpi-card" onClick={() => {
+          document.getElementById('today-care-title')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }}>
+          <span className="today-kpi-label">近 30 天续期 / 周年</span>
+          <div className="today-kpi-mid">
+            <strong className="today-kpi-val">
+              {insights ? insights.upcoming_renewals_30d.count : '—'}
+              {insights && <span className="today-kpi-unit">单</span>}
+            </strong>
+            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
+              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,19 16,15 28,12 42,14 54,7 64,4" />
+              <circle cx="64" cy="4" r="2.4" fill="var(--foreground)" />
+            </svg>
+          </div>
+          <span className="today-kpi-sub">
+            {insights
+              ? insights.upcoming_renewals_30d.total_annual_premium > 0
+                ? `年缴保费 ¥${(insights.upcoming_renewals_30d.total_annual_premium / 10000).toFixed(1)} 万`
+                : '未来 30 天内无到期周年'
+              : '读取中…'}
+          </span>
+        </button>
+
+        <button type="button" className="today-kpi-card" onClick={() => {
+          if (!readOnly) onQueryScreening({ min_premium: 100000 });
+        }}>
+          <span className="today-kpi-label">重点客户触达</span>
+          <div className="today-kpi-mid">
+            <strong className="today-kpi-val">
+              {recentWork?.week?.contacted ?? 0}
+              <span className="today-kpi-unit">位</span>
+            </strong>
+            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
+              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,16 14,17 28,11 40,13 52,8 64,6" />
+              <circle cx="64" cy="6" r="2.4" fill={insights && insights.vip_uncontacted_30d > 0 ? 'var(--warning)' : 'var(--foreground)'} />
+            </svg>
+          </div>
+          <span className="today-kpi-sub" data-tone={insights && insights.vip_uncontacted_30d > 0 ? 'warn' : undefined}>
+            {insights
+              ? insights.vip_uncontacted_30d > 0
+                ? `${insights.vip_uncontacted_30d} 位重点超 30 天未联络`
+                : '重点客户均已保持联络'
+              : recentWork?.week ? `近 7 天外呼 ${recentWork.week.calls} 通` : '统计中…'}
+          </span>
+        </button>
+
+        {/* Layer 2: Work Calendar (7 cols) + Followups (5 cols) */}
         <section className="today-card today-col-7" aria-labelledby="today-agenda-title">
           <CardHead id="today-agenda-title" title="工作日程"
             icon={<CalendarDays size={16} absoluteStrokeWidth aria-hidden="true" />}
@@ -446,7 +496,7 @@ export function TodayPage({
         </section>
 
         <section className="today-card today-col-5" aria-labelledby="today-followup-title">
-          <CardHead id="today-followup-title" title="待跟进" icon={<ListChecks size={16} absoluteStrokeWidth aria-hidden="true" />}
+          <CardHead id="today-followup-title" title="优先待跟进" icon={<ListChecks size={16} absoluteStrokeWidth aria-hidden="true" />}
             action={<button className="today-card-link" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={14} aria-hidden="true" /></button>} />
           <div className="today-card-body">
             {taskSources}
@@ -458,7 +508,141 @@ export function TodayPage({
           </div>
         </section>
 
-        {/* Row 3: Memos (6 cols) + Recent Work (6 cols) */}
+        {/* Layer 3: Care Moments (6 cols) + Customer Pipeline Funnel (6 cols) */}
+        <section className="today-card today-col-6" aria-labelledby="today-care-title">
+          <CardHead
+            id="today-care-title"
+            title="即将到来 · 生日与续期周年"
+            icon={<Gift size={16} absoluteStrokeWidth aria-hidden="true" />}
+            action={
+              <div className="today-mini-seg" role="tablist" aria-label="筛选关怀类型">
+                {([
+                  ['all', '全部'],
+                  ['birthday', '生日'],
+                  ['policy_anniversary', '续期周年'],
+                ] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={careFilter === id}
+                    onClick={() => setCareFilter(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            }
+          />
+          <div className="today-card-body">
+            {(() => {
+              const allMoments = insights?.care_moments ?? [];
+              const visible = careFilter === 'all' ? allMoments : allMoments.filter((m) => m.kind === careFilter);
+              if (!insights) return <p className="today-empty today-body-pad">正在读取未来 30 天生日与保单周年…</p>;
+              if (visible.length === 0) return <p className="today-empty today-body-pad">未来 30 天暂无此类生日或保单周年提醒。</p>;
+              return (
+                <ul className="today-rows">
+                  {visible.slice(0, 5).map((m, idx) => {
+                    const whenText = m.days_until === 0
+                      ? (m.kind === 'birthday' ? '今天生日' : '今天周年')
+                      : `${m.days_until} 天后${m.kind === 'birthday' ? '生日' : '周年'}`;
+                    const actionLabel = m.kind === 'birthday' ? '记祝福' : '约检视';
+                    const promptText = m.kind === 'birthday'
+                      ? `帮我记 ${m.date} 上午 9 点提醒给${m.customer_name}发生日祝福，顺便问候近期保障情况`
+                      : `帮我记 ${m.date} 前提醒联系${m.customer_name}确认保单周年续期并预约保单检视（${m.detail}）`;
+                    return (
+                      <li key={`${m.kind}-${m.customer_id}-${idx}`} className="today-care-row">
+                        <button
+                          type="button"
+                          className="today-result-row"
+                          disabled={readOnly}
+                          onClick={() => onCustomer(m.customer_id)}
+                        >
+                          <span>
+                            <strong>{m.customer_name}</strong>
+                            <small>{m.detail}</small>
+                          </span>
+                          <span
+                            className="today-tag"
+                            data-tone={m.days_until <= 5 ? 'amber' : m.kind === 'birthday' ? 'info' : undefined}
+                          >
+                            {whenText}
+                          </span>
+                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            className="today-row-act"
+                            onClick={() => sendToAgent(promptText)}
+                          >
+                            {actionLabel}
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              );
+            })()}
+          </div>
+        </section>
+
+        <section className="today-card today-col-6" aria-labelledby="today-funnel-title">
+          <CardHead
+            id="today-funnel-title"
+            title="客户跟进漏斗 · 关系分层"
+            icon={<BarChart3 size={16} absoluteStrokeWidth aria-hidden="true" />}
+            action={
+              <button
+                type="button"
+                className="today-card-link"
+                disabled={readOnly}
+                onClick={() => onQueryScreening({})}
+              >
+                客户工作台<ChevronRight size={14} aria-hidden="true" />
+              </button>
+            }
+          />
+          <div className="today-card-body">
+            {!insights ? (
+              <p className="today-empty today-body-pad">正在汇总客户分层…</p>
+            ) : (
+              <div className="today-funnel-body">
+                {(() => {
+                  const maxCount = Math.max(1, ...insights.funnel.map((f) => f.count));
+                  const opacities = [0.92, 0.78, 0.62, 0.46, 0.34];
+                  return insights.funnel.map((bucket, idx) => {
+                    const pct = bucket.count > 0 ? Math.max(6, Math.round((bucket.count / maxCount) * 100)) : 0;
+                    const filters: TodayScreeningFilters =
+                      bucket.key === 'never_called' ? { call_filter: 'never_called' }
+                        : bucket.key === 'dormant_30d' ? { call_filter: 'exclude_7d' }
+                          : {};
+                    return (
+                      <button
+                        key={bucket.key}
+                        type="button"
+                        className="today-funnel-row"
+                        disabled={readOnly}
+                        onClick={() => onQueryScreening(filters)}
+                      >
+                        <span className="today-funnel-name">{bucket.label}</span>
+                        <span className="today-funnel-track" aria-hidden="true">
+                          <span
+                            className="today-funnel-fill"
+                            style={{ width: `${pct}%`, opacity: opacities[idx] ?? 0.45 }}
+                          />
+                        </span>
+                        <span className="today-funnel-count">{bucket.count} 位</span>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Layer 4: Memos (6 cols) + Recent Work (6 cols) */}
         <section className="today-card today-col-6" aria-labelledby="today-notes-title">
           <CardHead id="today-notes-title" title="工作备忘" icon={<NotebookPen size={16} absoluteStrokeWidth aria-hidden="true" />}
             action={notes.length > 2 && <button className="today-card-link" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>

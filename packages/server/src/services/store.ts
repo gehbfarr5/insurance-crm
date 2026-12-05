@@ -31,6 +31,8 @@ import {
   type Policy,
   type ResolveConflictInput,
   type SyncConflict,
+  type TodayCareMoment,
+  type TodayInsights,
   type UpdateCampaignInput,
   type UpdateCustomerInput,
   type UpsertFollowupInput,
@@ -340,6 +342,163 @@ export interface CrmStore {
     pending_jobs: KjgxWritebackJob[];
     recent_audit: AuditLogEntry[];
   }>;
+  getTodayInsights(): Promise<TodayInsights>;
+}
+
+function shanghaiDayKey(date: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function upcomingAnnualOccurrence(
+  rawDate: string | null | undefined,
+  todayKey: string,
+  windowDays = 30,
+): { date: string; daysUntil: number } | null {
+  if (!rawDate) return null;
+  const m = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const [ty, tm, td] = todayKey.split('-').map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  for (const yr of [ty, ty + 1]) {
+    const safeDay = month === 2 && day === 29 && !((yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0) ? 28 : day;
+    const occUtc = Date.UTC(yr, month - 1, safeDay);
+    const diff = Math.round((occUtc - todayUtc) / 86_400_000);
+    if (diff >= 0 && diff <= windowDays) {
+      const mm = String(month).padStart(2, '0');
+      const dd = String(safeDay).padStart(2, '0');
+      return { date: `${yr}-${mm}-${dd}`, daysUntil: diff };
+    }
+  }
+  return null;
+}
+
+function computeTodayInsights(
+  activeCustomers: Array<{
+    id: string;
+    name: string;
+    birthday: string | null;
+    visit_priority: string | null;
+    total_premium: number | null;
+  }>,
+  allPolicies: Array<{
+    customer_id: string;
+    product_name: string | null;
+    effective_date: string | null;
+    annual_premium: number | null;
+    policy_status: string | null;
+    is_orphan_policy: boolean;
+  }>,
+  allInteractions: Array<{
+    customer_id: string;
+    channel: string;
+    occurred_at: string;
+  }>,
+): TodayInsights {
+  const now = new Date();
+  const todayKey = shanghaiDayKey(now);
+  const nowMs = now.getTime();
+  const day7Ms = nowMs - 7 * 86_400_000;
+  const day30Ms = nowMs - 30 * 86_400_000;
+
+  const custById = new Map(activeCustomers.map((c) => [c.id, c]));
+  const lastTouchMs = new Map<string, number>();
+  const everCalled = new Set<string>();
+  for (const it of allInteractions) {
+    if (!custById.has(it.customer_id)) continue;
+    const ms = Date.parse(it.occurred_at);
+    if (!Number.isNaN(ms)) {
+      const prev = lastTouchMs.get(it.customer_id);
+      if (prev === undefined || ms > prev) lastTouchMs.set(it.customer_id, ms);
+    }
+    if (it.channel === 'phone') everCalled.add(it.customer_id);
+  }
+
+  const careMoments: TodayCareMoment[] = [];
+  for (const c of activeCustomers) {
+    const b = upcomingAnnualOccurrence(c.birthday, todayKey, 30);
+    if (b) {
+      const prem = c.total_premium ? ` · 年缴 ¥${(c.total_premium / 10000).toFixed(1)} 万` : '';
+      careMoments.push({
+        kind: 'birthday',
+        customer_id: c.id,
+        customer_name: c.name,
+        date: b.date,
+        days_until: b.daysUntil,
+        detail: `${Number(b.date.slice(5, 7))} 月 ${Number(b.date.slice(8, 10))} 日生日${prem}`,
+        annual_premium: c.total_premium,
+      });
+    }
+  }
+
+  let renewalCount = 0;
+  let renewalPremium = 0;
+  const orphanCustomers = new Set<string>();
+  for (const p of allPolicies) {
+    const cust = custById.get(p.customer_id);
+    if (!cust) continue;
+    if (p.is_orphan_policy) orphanCustomers.add(p.customer_id);
+    if (p.policy_status && /(失效|退保|终止|解约)/.test(p.policy_status)) continue;
+    const ann = upcomingAnnualOccurrence(p.effective_date, todayKey, 30);
+    if (ann) {
+      renewalCount += 1;
+      const prem = Number(p.annual_premium ?? 0);
+      if (prem > 0) renewalPremium += prem;
+      const premTxt = prem > 0 ? ` · 年缴 ¥${(prem / 10000).toFixed(1)} 万` : '';
+      careMoments.push({
+        kind: 'policy_anniversary',
+        customer_id: cust.id,
+        customer_name: cust.name,
+        date: ann.date,
+        days_until: ann.daysUntil,
+        detail: `${p.product_name || '保单'}周年日 ${Number(ann.date.slice(5, 7))}/${Number(ann.date.slice(8, 10))}${premTxt}`,
+        annual_premium: prem > 0 ? prem : null,
+      });
+    }
+  }
+  careMoments.sort((a, b) => a.days_until - b.days_until || (b.annual_premium ?? 0) - (a.annual_premium ?? 0));
+
+  let highPriority = 0;
+  let neverCalled = 0;
+  let contacted7d = 0;
+  let dormant30d = 0;
+  let vipUncontacted30d = 0;
+  for (const c of activeCustomers) {
+    const isHigh = c.visit_priority === 'high';
+    const isVip = isHigh || (c.total_premium ?? 0) >= 100000;
+    const last = lastTouchMs.get(c.id);
+    if (isHigh) highPriority += 1;
+    if (!everCalled.has(c.id)) neverCalled += 1;
+    if (last !== undefined && last >= day7Ms) contacted7d += 1;
+    if (last === undefined || last < day30Ms) {
+      dormant30d += 1;
+      if (isVip) vipUncontacted30d += 1;
+    }
+  }
+
+  return {
+    generated_at: now.toISOString(),
+    upcoming_renewals_30d: {
+      count: renewalCount,
+      total_annual_premium: Math.round(renewalPremium),
+    },
+    vip_uncontacted_30d: vipUncontacted30d,
+    care_moments: careMoments.slice(0, 16),
+    funnel: [
+      { key: 'high_priority', label: '重点跟进', count: highPriority },
+      { key: 'never_called', label: '待首呼 / 从未联络', count: neverCalled },
+      { key: 'contacted_7d', label: '近 7 天已联络', count: contacted7d },
+      { key: 'dormant_30d', label: '超 30 天未回访', count: dormant30d },
+      { key: 'orphan_policy', label: '孤儿单待激活', count: orphanCustomers.size },
+    ],
+  };
 }
 
 type CallIntakeCustomer = Pick<Customer, 'id' | 'name'>;
@@ -2013,6 +2172,32 @@ export class InMemoryDemoStore implements CrmStore {
       recent_audit: this.auditLogs.slice(0, 10),
     };
   }
+
+  async getTodayInsights(): Promise<TodayInsights> {
+    const active = this.customers.filter((c) => c.status === 'active' && !c.deleted_at);
+    return computeTodayInsights(
+      active.map((c) => ({
+        id: c.id,
+        name: c.name,
+        birthday: c.birthday,
+        visit_priority: c.visit_priority,
+        total_premium: c.total_premium ?? null,
+      })),
+      this.policies.map((p) => ({
+        customer_id: p.customer_id,
+        product_name: p.product_name,
+        effective_date: p.effective_date,
+        annual_premium: p.annual_premium ?? null,
+        policy_status: p.policy_status,
+        is_orphan_policy: p.is_orphan_policy,
+      })),
+      this.interactions.map((i) => ({
+        customer_id: i.customer_id,
+        channel: i.channel,
+        occurred_at: i.occurred_at,
+      })),
+    );
+  }
 }
 
 // ============================================================================
@@ -3684,5 +3869,59 @@ export class PostgresStore implements CrmStore {
       pending_jobs: allJobs.slice(0, 5),
       recent_audit: recentAudit,
     };
+  }
+
+  async getTodayInsights(): Promise<TodayInsights> {
+    const [allCust, allPols, allInts] = await Promise.all([
+      this.db
+        .select({
+          id: customers.id,
+          name: customers.name,
+          birthday: customers.birthday,
+          visit_priority: customers.visit_priority,
+          total_premium: customers.total_premium,
+        })
+        .from(customers)
+        .where(and(eq(customers.status, 'active'), isNull(customers.deleted_at))),
+      this.db
+        .select({
+          customer_id: policies.customer_id,
+          product_name: policies.product_name,
+          effective_date: policies.effective_date,
+          annual_premium: policies.annual_premium,
+          policy_status: policies.policy_status,
+          is_orphan_policy: policies.is_orphan_policy,
+        })
+        .from(policies),
+      this.db
+        .select({
+          customer_id: interactions.customer_id,
+          channel: interactions.channel,
+          occurred_at: interactions.occurred_at,
+        })
+        .from(interactions),
+    ]);
+    return computeTodayInsights(
+      allCust.map((c) => ({
+        id: c.id,
+        name: c.name,
+        birthday: c.birthday,
+        visit_priority: c.visit_priority,
+        total_premium: toNum(c.total_premium),
+      })),
+      allPols.map((p) => ({
+        customer_id: p.customer_id,
+        product_name: p.product_name,
+        effective_date: p.effective_date,
+        annual_premium: toNum(p.annual_premium),
+        policy_status: p.policy_status,
+        is_orphan_policy: p.is_orphan_policy,
+      })),
+      allInts.map((i) => ({
+        customer_id: i.customer_id,
+        channel: i.channel,
+        occurred_at: i.occurred_at.toISOString(),
+      })),
+    );
   }
 }
