@@ -57,6 +57,7 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {
 .desk-table :is(th, td):first-child { min-inline-size: 9rem; }
 .desk-table :is(th, td):nth-child(2) { min-inline-size: 9rem; }
 .desk-table :is(th, td):last-child { min-inline-size: 14rem; }
+.desk-table .call-summary-line { max-inline-size: 16rem; }
 
 /* Accordee Full-Page Split-View Customer Detail */
 .ac-split-detail {
@@ -146,6 +147,7 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {
 }
 
 @media (max-width: 767px) {
+  .ac-split-body { overflow: visible; }
   .crm-desk-filter-toolbar { padding: 8px 12px; }
   .crm-desk-filter-toolbar > .crm-segmented { flex: 1 0 100%; }
   .crm-desk-filter-tools { flex: 1 0 100%; }

@@ -372,6 +372,9 @@
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
     overflow: clip;
   }
+  .ac-app-frame[data-workspace='desk'] .ac-app-main {
+    block-size: calc(100dvh - 16px);
+  }
 }
 
 /* Mobile Sidebar Overlay (<768px, NO bottom bar) */

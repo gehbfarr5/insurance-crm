@@ -91,11 +91,11 @@ export function DeskPage({
   }, [active, location, filters, snapshot, offset, reloadKey, onUnauthorized, revision]);
 
   const listReady = loaded?.location===location;
-  useLayoutEffect(()=>{
-    if (active && listReady) onListReady();
-  },[active,listReady,onListReady]);
-
   const detailOpen = Boolean(customerId && active);
+  useLayoutEffect(()=>{
+    if (active && !detailOpen && listReady) onListReady();
+  },[active,detailOpen,listReady,onListReady]);
+
   useLayoutEffect(() => {
     if (wasOpenRef.current && !detailOpen && active) {
       const target = lastTriggerRef.current;
@@ -194,7 +194,7 @@ export function DeskPage({
   const showDetail = Boolean(drawerCustomer && active);
 
   return (
-    <div data-detail={showDetail ? 'open' : undefined} className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)] md:h-[calc(100dvh-var(--crm-bar-height)-16px)]">
+    <div className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)]">
       <div className="flex min-h-0 flex-1 flex-col" hidden={showDetail}>
         <div className="crm-desk-header"><div>
           {canReturn && <button className={btn} onClick={onReturn}>

@@ -549,7 +549,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         </div>
       )}
 
-      <div className="ac-app-frame" hidden={currentPage === 'sync'}>
+      <div className="ac-app-frame" data-workspace={currentPage} hidden={currentPage === 'sync'}>
         {sidebarOpen && <div className="ac-sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
         <aside className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
           <div className="ac-sidebar-head">

@@ -92,7 +92,7 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
   }, []);
   const onListReady = useCallback(() => {
     const target = current.current;
-    if (target.id !== entry.id || target.route.page !== 'desk' || restoringList.current !== target.id) return;
+    if (target.id !== entry.id || target.route.page !== 'desk' || target.route.customerId || restoringList.current !== target.id) return;
     restoringList.current = null;
     restorePosition(target.position, true);
   }, [entry.id, restorePosition]);
@@ -110,7 +110,7 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
       if (target.id === current.current.id) return;
       rememberPosition();
       current.current = target;
-      restoringList.current = target.id;
+      restoringList.current = target.route.page === 'desk' && !target.route.customerId ? target.id : null;
       setEntry(target);
     };
     window.addEventListener('popstate', pop);
@@ -121,7 +121,8 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
   }, [rememberPosition]);
 
   useLayoutEffect(() => {
-    restorePosition(current.current.position, current.current.route.page === 'desk');
+    const { position, route } = current.current;
+    restorePosition(position, route.page === 'desk' && !route.customerId);
   }, [entry.id, restorePosition]);
 
   const replace = useCallback((route: WorkspaceRoute, expectedEntry?: string) => {
@@ -140,13 +141,14 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
     rememberPosition();
     const keepTodayPosition = route.page === 'today' && route.location.detail &&
       prior.route.page === 'today' && prior.route.location.view === route.location.view;
-    const position = route.page === 'desk' ? listPositions.current.get(route.list) ?? startPosition
+    const showList = route.page === 'desk' && !route.customerId;
+    const position = showList ? listPositions.current.get(route.list) ?? startPosition
       : keepTodayPosition ? prior.position : startPosition;
     const next = { id: entryId(), route, parent: prior.id, position };
     window.history.pushState({ ...window.history.state, [historyKey]: next.id }, '');
     entries.current.set(next.id, next);
     current.current = next;
-    restoringList.current = next.id;
+    restoringList.current = showList ? next.id : null;
     setEntry(next);
   }, [rememberPosition]);
 
