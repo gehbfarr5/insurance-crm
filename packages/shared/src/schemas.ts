@@ -1,4 +1,4 @@
-import { EventBindingSchema, type MemberReview } from './crm-workflow.js';
+import { InviteReplySchema, EventBindingSchema, type MemberReview } from './crm-workflow.js';
 import { z } from 'zod';
 
 export const GENDER_VALUES = ['男', '女', '未知'] as const;
@@ -104,6 +104,7 @@ export const CustomerSchema = z.object({
   rapport_tag: z.enum(RAPPORT_TAGS).default('unassessed'),
   visit_priority: z.enum(VISIT_PRIORITIES).nullable().default(null),
   next_followup_at: z.string().nullable().default(null),
+  next_action_at: z.string().nullable().optional(),
   manual_summary: z.string().nullable().default(null),
   tags: z.array(z.string()).default([]),
   data_quality_flags: z.array(z.string()).default([]),
@@ -123,6 +124,7 @@ export const CreateCustomerInputSchema = z.object({
   gender: z.enum(GENDER_VALUES).optional(),
   birthday: z.string().nullable().optional(),
   birthday_source: z.enum(BIRTHDAY_SOURCES).optional(),
+  age_override: z.number().int().min(0).max(120).nullable().optional(),
   primary_phone: z.string().nullable().optional(),
   phones: z.array(PhoneEntrySchema).optional(),
   address: z.string().nullable().optional(),
@@ -144,6 +146,7 @@ export const UpdateCustomerInputSchema = z.object({
   gender: z.enum(GENDER_VALUES).optional(),
   birthday: z.string().nullable().optional(),
   birthday_source: z.enum(BIRTHDAY_SOURCES).optional(),
+  age_override: z.number().int().min(0).max(120).nullable().optional(),
   primary_phone: z.string().nullable().optional(),
   phones: z.array(PhoneEntrySchema).optional(),
   address: z.string().nullable().optional(),
@@ -252,6 +255,8 @@ export const FollowupSchema = z.object({
 export type Followup = z.infer<typeof FollowupSchema>;
 
 export const UpsertFollowupInputSchema = z.object({
+  request_id: z.string().uuid().optional(),
+  crm_only: z.boolean().optional(),
   id: z.string().optional(),
   customer_id: z.string(),
   interaction_id: z.string().nullable().optional(),
@@ -290,6 +295,8 @@ export const CampaignMemberSchema = z.object({
   stage: z.enum(CAMPAIGN_STAGES).default('imported'),
   call_attempts: z.number().int().default(0),
   last_call_at: z.string().nullable().default(null),
+  invite_reply: InviteReplySchema.nullable().optional(),
+  notified_at: z.string().datetime({offset:true}).nullable().optional(),
   invite_result: z.string().nullable().default(null),
   round2_notes: z.string().nullable().default(null),
   created_at: z.string(),
@@ -343,13 +350,15 @@ export interface AttendanceHistoryItem extends CampaignAttendance {
 }
 
 export interface CampaignListItem extends Campaign {
-  members: Array<CampaignMember & { customer_name: string; attendance?: CampaignAttendance; reviews?: MemberReview[]; attendance_history?: AttendanceHistoryItem[] }>;
+  members: Array<CampaignMember & { customer_name: string; customer_phone_last4?: string | null; attendance?: CampaignAttendance; reviews?: MemberReview[]; attendance_history?: AttendanceHistoryItem[] }>;
 }
 
 export const CampaignMemberInputSchema = z.object({
   customer_id: z.string().uuid(),
   expected_updated_at: CampaignTransferDate.nullable().optional(),
   stage: z.enum(CAMPAIGN_STAGES).optional(),
+  invite_reply: InviteReplySchema.nullable().optional(),
+  notified_at: z.string().datetime({offset:true}).nullable().optional(),
   invite_result: z.string().nullable().optional(),
   round2_notes: z.string().nullable().optional(),
 });

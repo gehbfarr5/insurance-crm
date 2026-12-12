@@ -4,6 +4,7 @@ import {
   DESK_SORT_FIELDS,
   FOLLOWUP_VIEWS,
   type FollowupView,
+  type CampaignMember,
   type Customer,
   type CallStats,
   type DeskCustomer,
@@ -12,7 +13,8 @@ import {
   EMPTY_CALL_STATS,
   ageFromBirthday,
 } from '@insurance-crm/shared';
-import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import { type ContactRange, type CustomerFacts, byProfile, DAY_MS, memberships, windows, selectionKey, nextAction } from './desk-facts.js';
 import type { CrmStore } from './store.js';
 
 export interface DeskQuery {
@@ -25,6 +27,9 @@ export interface DeskQuery {
   address_query?: string;
   call_filter?: string;
   view?: string;
+  contact_from?: string;
+  contact_through?: string;
+  tags?: string[];
   sort_by?: string;
   sort_dir?: string;
   limit?: number;
@@ -33,27 +38,29 @@ export interface DeskQuery {
 
 export type DeskCandidate = Pick<Customer,
   'id' | 'name' | 'primary_phone' | 'address' | 'manual_summary' | 'gender' |
-  'birthday' | 'age_override' | 'total_premium' | 'visit_priority' | 'next_followup_at'>;
+  'birthday' | 'tags' | 'rapport_tag' | 'age_override' | 'total_premium' | 'visit_priority' | 'next_followup_at'>;
 
 /** All reads for one result (including page details) use the same database snapshot. */
 export interface DeskReader {
   candidates(query: DeskQuery, now: Date): Promise<DeskCandidate[]>;
+  facts(ids: string[], now: Date, range?: ContactRange): Promise<Map<string, CustomerFacts>>;
   activeIds(ids: string[]): Promise<string[]>;
   callStats(ids: string[]): Promise<Map<string, CallStats>>;
   customersById(ids: string[]): Promise<Map<string, Customer & { id_no: string | null }>>;
 }
 
-const DAY_MS = 86_400_000;
+const contactDay = z.string().date().refine(value => value >= '0001-01-01').optional();
+const contactDates = z.object({contact_from:contactDay,contact_through:contactDay})
+  .refine(q => !q.contact_from || !q.contact_through || q.contact_from <= q.contact_through, '联系开始日期不能晚于结束日期');
 
-function matchesView(c: DeskCandidate, view: FollowupView, startOfToday: number, startOfTomorrow: number): boolean {
-  if (view === 'all') return true;
-  if (view === 'priority') return c.visit_priority === 'high';
-  if (!c.next_followup_at) return false;
-  const ts = Date.parse(c.next_followup_at);
-  if (Number.isNaN(ts)) return false;
-  if (view === 'today') return ts >= startOfToday && ts < startOfTomorrow;
-  if (view === 'overdue') return ts < startOfToday;
-  return true;
+function contactRange(query: DeskQuery): ContactRange | undefined {
+  if (query.view !== 'contacted') return;
+  const {contact_from,contact_through} = contactDates.parse(query);
+  if (!contact_from && !contact_through) return;
+  return {
+    start: contact_from ? Date.parse(contact_from+'T00:00:00+08:00') : undefined,
+    endExclusive: contact_through ? Date.parse(contact_through+'T00:00:00+08:00') + DAY_MS : undefined,
+  };
 }
 
 /**
@@ -72,8 +79,8 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date) {
     : 'premium';
   const dir = q.sort_dir === 'asc' ? 1 : -1;
   const now = nowDate.getTime();
-  const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
-  const startOfTomorrow = startOfToday + DAY_MS;
+  const business = windows(nowDate);
+  const range = contactRange(q);
 
   const all = await reader.candidates(q, nowDate);
 
@@ -103,6 +110,7 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date) {
       const premium = c.total_premium ?? 0;
       if (q.min_premium != null && premium < q.min_premium) return false;
       if (q.max_premium != null && premium > q.max_premium) return false;
+      if (q.tags?.length && !q.tags.every(tag => c.tags.includes(tag))) return false;
       if (addr && !(c.address ?? '').toLowerCase().includes(addr)) return false;
       return true;
     });
@@ -125,22 +133,14 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date) {
       }
     });
 
-  const view_counts: Record<FollowupView, number> = {
-    all: baseRows.length,
-    today: 0,
-    overdue: 0,
-    priority: 0,
-  };
-  for (const r of baseRows) {
-    if (matchesView(r.customer, 'today', startOfToday, startOfTomorrow)) view_counts.today += 1;
-    if (matchesView(r.customer, 'overdue', startOfToday, startOfTomorrow)) view_counts.overdue += 1;
-    if (matchesView(r.customer, 'priority', startOfToday, startOfTomorrow)) view_counts.priority += 1;
-  }
-
-  const rows =
-    view === 'all'
-      ? baseRows
-      : baseRows.filter((r) => matchesView(r.customer, view, startOfToday, startOfTomorrow));
+  const facts = await reader.facts(baseRows.map(row => row.customer.id),nowDate,range);
+  const view_counts = Object.fromEntries(FOLLOWUP_VIEWS.map(v => [v,0])) as Record<FollowupView,number>;
+  const rows = baseRows.filter(({customer}) => {
+    const flags = memberships(customer,facts.get(customer.id),business);
+    if (range) flags.contacted = !!facts.get(customer.id)?.contactedInRange;
+    for (const v of FOLLOWUP_VIEWS) if (flags[v]) view_counts[v]++;
+    return flags[view];
+  });
 
   const sortValue = (r: (typeof rows)[number]): number | null => {
     switch (sortBy) {
@@ -167,17 +167,32 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date) {
     } else if (va !== vb) {
       return (va - vb) * dir;
     }
-    const pa = a.customer.total_premium ?? -1;
-    const pb = b.customer.total_premium ?? -1;
-    if (pa !== pb) return pb - pa;
-    return a.customer.name.localeCompare(b.customer.name, 'zh-CN') || a.customer.id.localeCompare(b.customer.id);
+    return byProfile(a.customer,b.customer);
   });
 
-  return { rows, view_counts, stats };
+  return { rows, view_counts, stats, facts };
 }
 
-function selectionKey(ids: string[]) {
-  return createHash('sha256').update(ids.join('\n')).digest('hex');
+/** Filter on the same candidates and age calculation as Desk before applying any limit. */
+export async function campaignSelection(
+  reader: DeskReader, params: import('./store.js').FilterCandidatesParams, members: CampaignMember[],
+) {
+  const {rows} = await matchingRows(reader, params, new Date());
+  const selected = new Map<string,CampaignMember>();
+  for (const m of [...members].sort((a,b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id))) {
+    if (params.campaign_id && m.campaign_id !== params.campaign_id) continue;
+    if (params.stage && m.stage !== params.stage) continue;
+    if (!selected.has(m.customer_id)) selected.set(m.customer_id, m);
+  }
+  const ids = rows.filter(({customer:c}) => {
+    if (params.exclude_paused && c.rapport_tag === 'paused') return false;
+    if (params.gender && c.gender !== params.gender) return false;
+    return !params.stage || selected.has(c.id);
+  }).map(row => row.customer.id);
+  const offset = Math.max(0, Math.trunc(params.offset ?? 0));
+  const limit = Math.min(500,Math.max(1,Math.trunc(params.limit ?? 50)));
+  const page = ids.slice(offset,offset+limit);
+  return { page, selected };
 }
 
 export async function deskSelection(store: CrmStore, query: DeskQuery) {
@@ -189,14 +204,17 @@ export async function deskSelection(store: CrmStore, query: DeskQuery) {
 }
 
 async function renderPage(reader: DeskReader, ids: string[], offset: number, limit: number,
-  now: Date, knownStats?: Map<string, CallStats>) {
+  now: Date, knownStats?: Map<string, CallStats>, knownFacts?: Map<string,CustomerFacts>) {
   const page = ids.slice(offset, offset + limit);
   const customers = await reader.customersById(page);
   const stats = knownStats ?? await reader.callStats(page);
+  const facts = knownFacts ?? await reader.facts(page,now);
   const items: DeskCustomer[] = page.map(id => {
     const c = customers.get(id);
     if (!c) throw new Error('Customer missing from screening snapshot');
-    return { ...c, ...(stats.get(id) ?? EMPTY_CALL_STATS), age: ageFromBirthday(c.birthday, c.age_override, now) };
+    const f = facts.get(id);
+    return { ...c, ...(stats.get(id) ?? EMPTY_CALL_STATS),
+      last_contact_at: f?.lastContactAt ?? null, next_action_at: nextAction(f?.open ?? []), age: ageFromBirthday(c.birthday, c.age_override, now) };
   });
   return { items, total: ids.length, limit, offset };
 }
@@ -206,9 +224,9 @@ export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResp
   const offset = Math.max(Number.isFinite(q.offset) ? Math.trunc(q.offset!) : 0, 0);
   return store.withDeskSnapshot(async reader => {
     const now = new Date();
-    const { rows, view_counts, stats } = await matchingRows(reader, q, now);
+    const { rows, view_counts, stats, facts } = await matchingRows(reader, q, now);
     const ids = rows.map(row => row.customer.id);
-    return { ...await renderPage(reader, ids, offset, limit, now, stats), view_counts, selection_key: selectionKey(ids) };
+    return { ...await renderPage(reader, ids, offset, limit, now, stats,facts), as_of:now.toISOString(), view_counts, selection_key: selectionKey(ids) };
   });
 }
 
@@ -216,6 +234,11 @@ export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResp
 export async function querySavedDesk(store: CrmStore, ids: string[], offset: number, limit: number): Promise<DeskResponse> {
   return store.withDeskSnapshot(async reader => {
     const active = new Set(await reader.activeIds(ids));
-    return renderPage(reader, ids.filter(id => active.has(id)), offset, limit, new Date());
+    const positions = new Map(ids.map((id,i) => [id,i + 1]));
+    const available = ids.filter(id => active.has(id));
+    const page = await renderPage(reader, available, offset, limit, new Date());
+    return { ...page, original_total:ids.length, unavailable_count:ids.length - available.length,
+      unavailable_positions: ids.flatMap((id,i) => active.has(id) ? [] : [i+1]),
+      items:page.items.map(c => ({...c, original_position:positions.get(c.id)})) };
   });
 }

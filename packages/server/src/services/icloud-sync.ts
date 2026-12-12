@@ -4,19 +4,17 @@ import {
   type Followup,
   type ExternalLink,
   type ResolveConflictInput,
-  type UpdateCustomerInput,
   buildIcloudContactPayload,
   computeThreeWayDiff,
   formatV14ContactNote,
   stripNameCategoryPrefix,
   formatMuseReminderPayload,
   normalizePhone,
-  isValidIsoDate,
 } from '@insurance-crm/shared';
 import type { CardDavContactPatch, CardDavContactRecord, CardDavTransport } from './carddav-client.js';
 import type { AppleDeliveryJournal } from './apple-deliveries.js';
 import { claimAppleWrite, deliverySeed, seedFromLog } from './legacy-apple-delivery.js';
-import { cardFields, contactFields, contactFieldValue, contactPhoneSet } from './contact-delivery.js';
+import { cardFields, contactFields, contactFieldValue, contactPhoneSet, readableBirthday, pullContactFields } from './contact-delivery.js';
 import { type ActorContext, ConflictError, type CrmStore } from './store.js';
 
 export class IcloudWriteLockedError extends Error {
@@ -131,39 +129,6 @@ function cardValues(card:CardDavContactRecord): Record<string,unknown> {
 
 function sameContactField(field: string, a: unknown, b: unknown) {
   return JSON.stringify(contactFieldValue(field, a)) === JSON.stringify(contactFieldValue(field, b));
-}
-
-function readableBirthday(value: unknown): value is string | null {
-  return value === null || (typeof value === 'string' && isValidIsoDate(value));
-}
-
-function pullContactFields(customer: Customer, fields: Record<string, unknown>, nativePhones: string[]): UpdateCustomerInput {
-  const patch: UpdateCustomerInput = { expected_version: customer.version, crm_only: true };
-  if ('fullName' in fields) {
-    if (typeof fields.fullName !== 'string' || !fields.fullName.trim()) throw new ConflictError('原联系人姓名为空，请核对后再同步');
-    const name = customer.name.trim();
-    const prefix = name.slice(0, name.length - stripNameCategoryPrefix(name).length);
-    patch.name = prefix + fields.fullName.trim();
-  }
-  if ('phones' in fields) {
-    const phones = [...new Set(nativePhones.map(phone => normalizePhone(phone) || phone))];
-    const currentPrimary = normalizePhone(customer.primary_phone);
-    patch.primary_phone = phones.includes(currentPrimary) ? currentPrimary : phones[0] ?? null;
-    patch.phones = phones.map(value => {
-      const previous = customer.phones.find(phone => (normalizePhone(phone.value) || phone.value) === value);
-      return { value, label: previous?.label ?? 'mobile', is_primary: value === patch.primary_phone };
-    });
-  }
-  if ('birthday' in fields) {
-    if (!readableBirthday(fields.birthday)) {
-      throw new ConflictError('原联系人生日缺少年月日，请核对后再同步');
-    }
-    patch.birthday = fields.birthday;
-    patch.birthday_source = 'icloud';
-  }
-  if ('address' in fields) patch.address = fields.address as string | null;
-  if ('company' in fields) patch.company_or_occupation = fields.company as string | null;
-  return patch;
 }
 
 export class IcloudSyncService {
@@ -419,6 +384,20 @@ export class IcloudSyncService {
     return items;
   }
 
+  async resolveContactConflict(id: string, decision: ResolveConflictInput, actor: ActorContext, sessionId?: string) {
+    if (this.opts.cardDav || this.transport.isLive) {
+      const cf = (await this.store.listConflicts('open')).find(row => row.id === id);
+      if (!cf || cf.entity_type !== 'customer' || cf.source_system !== 'icloud_contact') {
+        throw new ConflictError('冲突已处理或需要核对其他来源');
+      }
+      const [preview] = await this.previewSync({customerId:cf.entity_id, sessionId});
+      if (!cf.remote_etag || preview?.matched_etag !== cf.remote_etag) {
+        throw new ConflictError('原卡已变更或无法重新读取，请先核对最新联系人');
+      }
+    }
+    return this.store.resolveConflict(id, decision, actor);
+  }
+
   async applySync(
     params: {
       customerId?: string;
@@ -442,10 +421,10 @@ export class IcloudSyncService {
 
     const resolved: string[] = [];
     for (const res of params.resolutions ?? []) {
-      await this.store.resolveConflict(
+      await this.resolveContactConflict(
         res.conflict_id,
         { resolution: res.resolution, custom_value: res.custom_value },
-        actor,
+        actor, params.sessionId,
       );
       resolved.push(res.conflict_id);
     }

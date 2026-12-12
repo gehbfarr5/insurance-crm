@@ -250,7 +250,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   contactWorker.start(interval);
   campaignWorker.start(interval);
   registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,
-    todayQueryPrompt:()=>opts.todayQueryPrompt??configuredJsonPrompt(),deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
+    todayQueryPrompt:preferred=>opts.todayQueryPrompt??configuredJsonPrompt(preferred),deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
   const { version: serverVersion } = JSON.parse(
     fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
   ) as { version: string };

@@ -1,7 +1,7 @@
 import {createHash, timingSafeEqual} from 'node:crypto';
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
 import {z} from 'zod';
-import {claimDraft, finishDraft} from '../services/intake-worker.js';
+import {claimDraft, finishDraft, workerHeartbeat} from '../services/intake-worker.js';
 
 function authenticate(req: FastifyRequest, reply: FastifyReply, done: () => void) {
   const token = process.env.CRM_INTAKE_WORKER_TOKEN;
@@ -15,8 +15,15 @@ function authenticate(req: FastifyRequest, reply: FastifyReply, done: () => void
 
 export function registerIntakeWorkerRoutes(app: FastifyInstance) {
   const options = {preHandler:authenticate, logLevel:'warn' as const, bodyLimit:120000};
+  const providers=z.object({providers:z.array(z.enum(['deepseek','antigravity','custom'])).min(1).max(3)});
+  app.post('/intake-worker/v1/heartbeat', options, async (req, reply) => {
+    const input = providers.safeParse(req.body);
+    if (!input.success) return reply.code(400).send({error:'INVALID_WORKER'});
+    workerHeartbeat(input.data.providers);
+    return {ok:true};
+  });
   app.post('/intake-worker/v1/claim', options, async (req, reply) => {
-    const input = z.object({providers:z.array(z.enum(['deepseek','antigravity','custom'])).min(1).max(3)}).safeParse(req.body);
+    const input = providers.safeParse(req.body);
     if (!input.success) return reply.code(400).send({error:'INVALID_WORKER'});
     return {job:claimDraft(input.data.providers)};
   });

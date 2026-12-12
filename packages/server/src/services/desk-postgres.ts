@@ -1,8 +1,44 @@
 import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
-import type { CallStats, Customer } from '@insurance-crm/shared';
+import { businessDay, type CallStats, type Customer, type Followup } from '@insurance-crm/shared';
 import type { DbClient } from '../db/client.js';
 import { customers } from '../db/schema.js';
 import type { DeskReader } from './desk.js';
+import { factFor, type ContactRange, type CustomerFacts } from './desk-facts.js';
+
+/** Aggregate at source. No customer notes or full interaction histories are read. */
+export async function postgresFacts(db: Pick<DbClient, 'execute'>, ids: string[], now: Date, range?: ContactRange) {
+  const facts = new Map<string, CustomerFacts>();
+  if (!ids.length) return facts;
+  const members = sql.param(ids);
+  const effective = sql`record_kind IS NULL AND channel IN ('phone','wechat','in_person_visit','policy_review')
+    AND (outcome IN ('connected','rejected','followed_up') OR (outcome='invited' AND channel <> 'wechat'))`;
+  const inRange = range ? sql`bool_or(${effective}
+    ${range.start == null ? sql.empty() : sql`AND occurred_at >= ${new Date(range.start).toISOString()}::timestamptz`}
+    ${range.endExclusive == null ? sql.empty() : sql`AND occurred_at < ${new Date(range.endExclusive).toISOString()}::timestamptz`})` : sql`false`;
+  const { rows: contacts } = await db.execute<{customer_id:string; called:boolean; contact_at:Date|string|null; in_range:boolean}>(sql`
+    SELECT customer_id, bool_or(channel = 'phone') AS called,
+      max(occurred_at) FILTER (WHERE ${effective}) AS contact_at, ${inRange} AS in_range
+    FROM interactions WHERE customer_id = ANY(${members}::uuid[]) AND occurred_at <= ${now.toISOString()}::timestamptz
+    GROUP BY customer_id`);
+  for (const row of contacts) {
+    const f = factFor(facts,row.customer_id);
+    f.called = row.called;
+    if (row.in_range) f.contactedInRange = true;
+    f.lastContactAt = row.contact_at ? new Date(row.contact_at).toISOString() : null;
+  }
+  const { rows: orphan } = await db.execute<{customer_id:string}>(sql`
+    SELECT DISTINCT customer_id FROM policies WHERE is_orphan_policy AND customer_id = ANY(${members}::uuid[])`);
+  for (const row of orphan) factFor(facts,row.customer_id).orphan = true;
+  const { rows: due } = await db.execute<{customer_id:string;action_type:Followup['action_type'];due_at:string|Date;due_date_only:boolean}>(sql`
+    SELECT customer_id, action_type, due_at, due_date_only FROM followups
+      WHERE status = 'open' AND due_at IS NOT NULL AND customer_id = ANY(${members}::uuid[])`);
+  for (const row of due) {
+    const at = new Date(row.due_at).toISOString();
+    factFor(facts,row.customer_id).open.push({status:'open',action_type:row.action_type,
+      due_at:row.due_date_only ? at.slice(0,10) : at});
+  }
+  return facts;
+}
 
 // Narrow candidates without relying on the database locale for JavaScript Unicode case folding.
 // The desk applies its exact substring check to survivors, including cross-field and phone matches.
@@ -22,6 +58,7 @@ export function postgresDeskReader(
 ): DeskReader {
   const active = and(eq(customers.status, 'active'), isNull(customers.deleted_at));
   return {
+    facts: (ids,now,range) => postgresFacts(db,ids,now,range),
     async candidates(q, now) {
       const where = [active];
       const text = q.query?.trim().toLowerCase();
@@ -39,7 +76,7 @@ export function postgresDeskReader(
       if (q.max_premium != null) where.push(sql`coalesce(${customers.total_premium}, 0) <= ${q.max_premium}`);
 
       if (q.min_age != null || q.max_age != null) {
-        const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join('-');
+        const today = businessDay(now);
         const years = sql`extract(year from age(${today}::date, ${customers.birthday}::timestamp))`;
         const age = sql`coalesce(${customers.age_override}, CASE
           WHEN ${customers.birthday} BETWEEN date '1900-01-01' AND ${today}::date AND ${years} <= 120 THEN ${years} END)`;
@@ -60,6 +97,7 @@ export function postgresDeskReader(
 
       const rows = await db.select({
         id: customers.id, name: customers.name, gender: customers.gender, birthday: customers.birthday,
+        tags: customers.tags, rapport_tag: customers.rapport_tag,
         age_override: customers.age_override, total_premium: customers.total_premium,
         next_followup_at: customers.next_followup_at, visit_priority: customers.visit_priority,
         primary_phone: text ? customers.primary_phone : sql<null>`null`,
@@ -67,7 +105,7 @@ export function postgresDeskReader(
         manual_summary: text ? customers.manual_summary : sql<null>`null`,
       }).from(customers).where(and(...where));
       return rows.map(c => ({
-        ...c, gender: c.gender as Customer['gender'], visit_priority: c.visit_priority as Customer['visit_priority'],
+        ...c, rapport_tag:c.rapport_tag as Customer['rapport_tag'], gender: c.gender as Customer['gender'], visit_priority: c.visit_priority as Customer['visit_priority'],
         total_premium: c.total_premium === null ? null : Number(c.total_premium),
         next_followup_at: c.next_followup_at?.toISOString() ?? null,
       }));

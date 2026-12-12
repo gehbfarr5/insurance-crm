@@ -3,8 +3,15 @@ import type { Customer, Interaction } from './schemas.js';
 export const CALL_FILTERS = ['all', 'never_called', 'exclude_7d', 'exclude_rejected', 'invited'] as const;
 export type CallFilter = (typeof CALL_FILTERS)[number];
 
-export const FOLLOWUP_VIEWS = ['all', 'today', 'overdue', 'priority'] as const;
+export const FOLLOWUP_VIEWS = ['all', 'today', 'overdue', 'priority', 'next_week', 'contacted', 'contacted_7d', 'no_contact_30d', 'never_contacted', 'orphan', 'vip_dormant'] as const;
 export type FollowupView = (typeof FOLLOWUP_VIEWS)[number];
+
+export const FOLLOWUP_VIEW_LABELS: Record<FollowupView, string> = {
+  all:'全部客户', today:'今天跟进', overdue:'逾期跟进', priority:'重点跟进',
+  next_week:'下周联系', contacted:'本周已联系', contacted_7d:'近 7 天已联系',
+  no_contact_30d:'满 30 天未回访', never_contacted:'从未有效联系',
+  orphan:'孤儿单客户', vip_dormant:'重点客户满 30 天未回访',
+};
 
 export const DESK_SORT_FIELDS = ['premium', 'age', 'call_count', 'last_call_at'] as const;
 export type DeskSortField = (typeof DESK_SORT_FIELDS)[number];
@@ -29,15 +36,33 @@ export const EMPTY_CALL_STATS: CallStats = {
 };
 
 /** Customer row for the outbound-call desk (plaintext phone/ID, age and call stats included). */
-export type DeskCustomer = Customer & CallStats & { age: number | null; id_no: string | null };
+export type DeskCustomer = Customer & CallStats & { age: number | null; id_no: string | null; last_contact_at?: string | null; original_position?: number };
 
 export interface DeskResponse {
   selection_key?: string;
+  as_of?: string;
+  original_total?: number;
+  unavailable_count?: number;
+  unavailable_positions?: number[];
   items: DeskCustomer[];
   total: number;
   limit: number;
   offset: number;
   view_counts?: Record<FollowupView, number>;
+}
+
+/** Epoch-based civil date helpers keep browser, Node and PostgreSQL on the same China business day. */
+export function businessDay(now: Date): string {
+  return new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
+export function phoneRestriction(c: Pick<Customer, 'tags' | 'primary_phone' | 'status'>): string | null {
+  if (c.status !== 'active') return '客户已停用';
+  if (c.tags?.some(tag => ['暂停电话','仅微信','停止联系','不再电话','暂停联系','请勿来电','拒绝电话','禁止联系'].includes(tag.trim()))) {
+    return '客户已要求暂停电话联系';
+  }
+  if (!c.primary_phone?.trim()) return '待补充号码';
+  return null;
 }
 
 export function ageFromBirthday(
@@ -52,19 +77,18 @@ export function ageFromBirthday(
   const year = Number(m[1]);
   const month = Number(m[2]);
   const day = Number(m[3]);
-  if (!(year >= 1900 && year <= now.getFullYear()) || month < 1 || month > 12 || day < 1 || day > 31) {
-    return null;
-  }
-  let age = now.getFullYear() - year;
-  const nowMonth = now.getMonth() + 1;
-  if (nowMonth < month || (nowMonth === month && now.getDate() < day)) age -= 1;
+  const [currentYear, nowMonth, nowDay] = businessDay(now).split('-').map(Number);
+  if (year < 1900 || year > currentYear || month < 1 || month > 12 || day < 1 ||
+      day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
+  let age = currentYear - year;
+  if (nowMonth < month || (nowMonth === month && nowDay < day)) age -= 1;
   return age >= 0 && age <= 120 ? age : null;
 }
 
 export function aggregateCallStats(
   rows: Array<{ id?: string; customer_id: string; occurred_at: string; outcome: Interaction['outcome']; summary: string }>,
 ): Map<string, CallStats> {
-  const sorted = [...rows].sort((a, b) => b.occurred_at.localeCompare(a.occurred_at) ||
+  const sorted = [...rows].sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at) ||
     (b.id ?? '').localeCompare(a.id ?? ''));
   const out = new Map<string, CallStats>();
   for (const row of sorted) {

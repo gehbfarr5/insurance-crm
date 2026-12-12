@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {buildIcloudContactPayload,normalizePhone,stripNameCategoryPrefix,type Customer,type ExternalLink,type AppleDeliveryStatus} from '@insurance-crm/shared';
+import {isValidIsoDate,type UpdateCustomerInput,type ResolveConflictInput,type SyncConflict,buildIcloudContactPayload,normalizePhone,stripNameCategoryPrefix,type Customer,type ExternalLink,type AppleDeliveryStatus} from '@insurance-crm/shared';
 import {AppleDeliveryJournal,newDelivery,type DeliveryInternal,type DeliverySeed} from './apple-deliveries.js';
 import type {CardDavContactRecord,CardDavContactPatch,CardDavTransport} from './carddav-client.js';
 import {ConflictError,ValidationError,type ActorContext,type CrmStore} from './store.js';
@@ -22,6 +22,43 @@ function crmFields(c:Customer):Record<string,unknown> {
   return {fullName:stripNameCategoryPrefix(p.fullName),phones:contactPhoneSet(p.phones),birthday:p.birthday,address:p.address,company:p.company};
 }
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
+
+export function readableBirthday(value: unknown): value is string | null {
+  return value === null || (typeof value === 'string' && isValidIsoDate(value));
+}
+
+export function pullContactFields(customer: Customer, fields: Record<string, unknown>, nativePhones: string[]):
+    Pick<UpdateCustomerInput, 'expected_version'|'crm_only'|'name'|'primary_phone'|'phones'|'address'|'company_or_occupation'|'birthday'|'birthday_source'> {
+  const patch: UpdateCustomerInput = { expected_version: customer.version, crm_only: true };
+  if ('fullName' in fields) {
+    if (typeof fields.fullName !== 'string' || !fields.fullName.trim()) throw new ConflictError('原联系人姓名为空，请核对后再同步');
+    const name = customer.name.trim();
+    const prefix = name.slice(0, name.length - stripNameCategoryPrefix(name).length);
+    patch.name = prefix + fields.fullName.trim();
+  }
+  if ('phones' in fields) {
+    const phones = [...new Set(nativePhones.map(phone => normalizePhone(phone) || phone))];
+    const currentPrimary = normalizePhone(customer.primary_phone);
+    patch.primary_phone = phones.includes(currentPrimary) ? currentPrimary : phones[0] ?? null;
+    patch.phones = phones.map(value => {
+      const previous = customer.phones.find(phone => (normalizePhone(phone.value) || phone.value) === value);
+      return { value, label: previous?.label ?? 'mobile', is_primary: value === patch.primary_phone };
+    });
+  }
+  if ('birthday' in fields) {
+    if (!readableBirthday(fields.birthday)) {
+      throw new ConflictError('原联系人生日缺少年月日，请核对后再同步');
+    }
+    patch.birthday = fields.birthday;
+    patch.birthday_source = 'icloud';
+  }
+  for (const field of ['address','company']) {
+    if (field in fields && fields[field] !== null && typeof fields[field] !== 'string') throw new ValidationError('地址或单位需为文本');
+  }
+  if ('address' in fields) patch.address = fields.address as string | null;
+  if ('company' in fields) patch.company_or_occupation = fields.company as string | null;
+  return patch;
+}
 
 export function contactChange(prior:Customer,current:Customer,link:Pick<ExternalLink,'id'|'external_id'|'secondary_key'|'last_synced_payload'>,actor:ActorContext) {
   const old=crmFields(prior),next=crmFields(current);
@@ -151,4 +188,62 @@ export class ContactDeliveryWorker {
     }
     await this.journal.record(seed,status,message);
   }
+}
+
+// Deciding a field conflict acknowledges the observed remote value. A local
+// choice must remain a difference until a separately approved remote write.
+export function contactDecision(
+  cf: SyncConflict, customer: Customer, input: ResolveConflictInput,
+  links: Array<Pick<ExternalLink, 'id'|'last_synced_payload'|'remote_etag'|'sync_status'>>,
+  hasOtherOpen: boolean,
+) {
+  if (cf.status !== 'open') throw new ConflictError('冲突已处理，请刷新列表');
+  if (cf.entity_type !== 'customer' || cf.source_system !== 'icloud_contact' ||
+      customer.id !== cf.entity_id || customer.deleted_at || customer.status !== 'active') {
+    throw new ValidationError('目标不是有效的 iCloud 客户联系人，请先核对原件');
+  }
+  const field = cf.field_name === 'name' ? 'fullName' : cf.field_name === 'primary_phone' ? 'phones'
+    : cf.field_name === 'company_or_occupation' ? 'company' : cf.field_name;
+  if (!contactFields.some(key => key === field)) throw new ValidationError('该冲突需要核对原件，不能直接确认');
+  const normalize = (value: unknown) => {
+    if (field === 'phones') {
+      const raw = cf.field_name === 'primary_phone' && !Array.isArray(value) ? (value == null ? [] : [value]) : value;
+      if (!Array.isArray(raw) || raw.some(v => typeof v !== 'string' || !normalizePhone(v))) {
+        throw new ValidationError('请核对电话号码后再处理');
+      }
+      return contactPhoneSet(raw);
+    }
+    if (value !== null && typeof value !== 'string') throw new ValidationError('该字段需要文本或明确的空值');
+    return contactFieldValue(field, value);
+  };
+  const local = crmFields(customer);
+  const current = local[field];
+  if (!same(current, normalize(cf.crm_value))) throw new ConflictError('客户资料已有变化，请重新核对');
+  if (links.length > 1 || links[0]?.sync_status === 'unlinked') throw new ConflictError('原卡关联有歧义，请重新核对');
+  const link = links[0];
+  if (link?.last_synced_payload && Object.hasOwn(link.last_synced_payload, field)) {
+    const base = contactFieldValue(field, link.last_synced_payload[field]);
+    if (!same(base, normalize(cf.base_value)) &&
+        !(cf.remote_etag && cf.remote_etag === link.remote_etag && same(base, normalize(cf.remote_value)))) {
+      throw new ConflictError('原卡比对基准已变化，请重新核对');
+    }
+  }
+  const remote = normalize(cf.remote_value);
+  const chosen = input.resolution === 'keep_crm' ? current : input.resolution === 'take_remote' ? remote : normalize(input.custom_value);
+  const {expected_version: _, crm_only: __, ...patch} = pullContactFields(customer,
+    input.resolution === 'keep_crm' ? {} : { [field]: chosen }, Array.isArray(chosen) ? chosen : []);
+  const resolved: SyncConflict['status'] = input.resolution === 'keep_crm' ? 'resolved_keep_crm'
+    : input.resolution === 'take_remote' ? 'resolved_take_remote' : 'resolved_custom';
+  // The last open field can be taken from iCloud after a prior local
+  // decision. Do not drop the outstanding local change in that case.
+  const differsElsewhere = contactFields.some(key => key !== field &&
+    Object.hasOwn(link?.last_synced_payload ?? {}, key) &&
+    !same(local[key], contactFieldValue(key, link?.last_synced_payload?.[key])));
+  const state: ExternalLink['sync_status'] = hasOtherOpen ? 'conflict' : !same(chosen,remote) || !cf.remote_etag ||
+    differsElsewhere || link?.sync_status === 'pending_push' ? 'pending_push' : 'linked';
+  const binding = link ? {
+    last_synced_payload: { ...link.last_synced_payload, [field]: remote }, last_synced_hash: null,
+    remote_etag: cf.remote_etag ?? link.remote_etag, sync_status: state,
+  } : undefined;
+  return { resolved, patch, chosen, binding };
 }

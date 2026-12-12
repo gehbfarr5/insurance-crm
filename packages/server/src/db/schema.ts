@@ -1,4 +1,4 @@
-import type { EventBinding } from '@insurance-crm/shared';
+import type { EventBinding, InviteReply, MemberReviewInput } from '@insurance-crm/shared';
 import {
   boolean,
   customType,
@@ -7,6 +7,7 @@ import {
   jsonb,
   numeric,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -162,6 +163,7 @@ export const followups = pgTable('followups', {
   title: text('title').notNull(),
   action_type: text('action_type').notNull().default('call'),
   due_at: timestamp('due_at', { withTimezone: true }),
+  due_date_only: boolean('due_date_only').notNull().default(false),
   priority: text('priority').notNull().default('medium'),
   status: text('status').notNull().default('open'),
   completed_at: timestamp('completed_at', { withTimezone: true }),
@@ -193,6 +195,8 @@ export const campaignMembers = pgTable(
     call_attempts: integer('call_attempts').notNull().default(0),
     last_call_at: timestamp('last_call_at', { withTimezone: true }),
     invite_result: text('invite_result'),
+    invite_reply: text('invite_reply').$type<InviteReply>(),
+    notified_at: timestamp('notified_at', { withTimezone: true, mode: 'string' }),
     round2_notes: text('round2_notes'),
     created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -328,6 +332,7 @@ export const memberReviews = pgTable('crm_member_reviews', {
   followup_id: uuid('followup_id').references(() => followups.id, { onDelete: 'restrict' }),
   request_hash: text('request_hash').notNull(),
   has_quote: boolean('has_quote').notNull(),
+  next_action: jsonb('next_action').$type<NonNullable<MemberReviewInput['next']>>(),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -340,4 +345,25 @@ export const appleDeliveries=pgTable('crm_apple_deliveries',{
   before:jsonb('before').notNull(),after:jsonb('after').notNull(),observed:jsonb('observed'),status:text('status').notNull(),
   history:jsonb('history').notNull(),work:jsonb('work'),
   created_at:timestamp('created_at',{withTimezone:true,mode:'string'}).notNull(), updated_at:timestamp('updated_at',{withTimezone:true,mode:'string'}).notNull(),
+});
+
+
+export const callMembers = pgTable('crm_call_members', {
+  interaction_id: uuid('interaction_id').notNull().references(() => interactions.id, { onDelete: 'cascade' }),
+  member_id: uuid('member_id').notNull().references(() => campaignMembers.id, { onDelete: 'cascade' }),
+  reply: text('reply').$type<InviteReply>().notNull(),
+}, t => [primaryKey({ columns: [t.interaction_id, t.member_id] })]);
+
+export const followupLinks = pgTable('crm_followup_links', {
+  interaction_id: uuid('interaction_id').notNull().references(() => interactions.id, { onDelete: 'cascade' }),
+  followup_id: uuid('followup_id').notNull().references(() => followups.id, { onDelete: 'cascade' }),
+}, t => [primaryKey({ columns: [t.interaction_id, t.followup_id] })]);
+
+export const workflowReceipts = pgTable('crm_workflow_receipts', {
+  request_id: uuid('request_id').primaryKey(),
+  request_hash: text('request_hash').notNull(),
+  interaction_id: uuid('interaction_id'),
+  member_ids: uuid('member_ids').array().notNull().default([]),
+  followup_id: uuid('followup_id'),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

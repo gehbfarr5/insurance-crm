@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+import threading
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
@@ -36,12 +37,8 @@ def draft(cfg, job):
         args = [cfg["agy"], "--input-format", "stream-json",
                 "--sandbox", "--disable-slash-commands", "--output-format", "stream-json",
                 "--print-timeout", "68s", "--settings", json.dumps(settings)]
-        schema = {"type":"object", "required":["items"], "properties":{
-            "items":{"type":"array","items":{"type":"object","required":["destination"],
-                "properties":{"destination":{"type":"string","enum":["crm_timeline","crm_work_memo","icloud_reminder",
-                    "icloud_calendar","contact_note","apple_note"]},
-                    **{key:{"type":"string"} for key in ("operation","title","body","due_at","start","end","status","outcome")}},
-                "additionalProperties":False}}, "question":{"type":"string"}}, "additionalProperties":False}
+        # Deployed together with the API. The server supplies the exact shared destination list.
+        schema = job["output_schema"]
         args.extend(["--json-schema", json.dumps(schema)])
         content = job["instructions"] + "\n以下为需要整理的原文：\n" + job["text"]
         message = {"event": "user", "message": {"content": content}}
@@ -64,6 +61,14 @@ def draft(cfg, job):
     return data["choices"][0]["message"]["content"]
 
 
+def keep_alive(root, token, providers, stopped):
+    while not stopped.wait(12):
+        try:
+            post(root + "heartbeat", token, {"providers": providers}, timeout=8)
+        except Exception as error:
+            print("Heartbeat unavailable", type(error).__name__, flush=True)
+
+
 def run(cfg):
     root = cfg["crm"].rstrip("/") + "/intake-worker/v1/"
     providers = list(cfg.get("apis", {}))
@@ -76,12 +81,18 @@ def run(cfg):
             job = post(root + "claim", cfg["token"], {"providers": providers}).get("job")
             if job:
                 result = {"id": job["id"]}
+                stopped = threading.Event()
+                heartbeat = threading.Thread(target=keep_alive, daemon=True,
+                                             args=(root, cfg["token"], providers, stopped))
+                heartbeat.start()
                 try:
                     raw = draft(cfg, job)
                     if len(raw) <= 60000 and isinstance(json.loads(raw), dict):
                         result["raw"] = raw
                 except Exception as error:
                     print("Draft failed", type(error).__name__, flush=True)
+                finally:
+                    stopped.set()
                 post(root + "result", cfg["token"], result)
                 continue
         except Exception as error:

@@ -2,6 +2,7 @@ import { canAccessCrmWorkflow, runWorkflowTool, workflowTools } from './workflow
 import {canUsePlannerTool,plannerTools,runPlannerTool} from './planner.js';
 import type {PlannerIntake} from '../services/planner-intake.js';
 import {
+  CALL_FILTERS, FOLLOWUP_VIEWS, CAMPAIGN_STAGES,
   CallIntakePreviewInputSchema,
   CampaignMemberInputSchema,
   CreateCustomerInputSchema,
@@ -31,6 +32,18 @@ export interface McpToolDef {
   description: string;
   inputSchema: Record<string, unknown>;
 }
+
+const candidateQuery = z.object({
+  query:z.string().max(256).optional(),address_query:z.string().max(256).optional(),
+  campaign_id:z.string().uuid().optional(),min_premium:z.number().nonnegative().optional(),
+  max_premium:z.number().nonnegative().optional(),min_age:z.number().int().min(0).max(120).optional(),
+  max_age:z.number().int().min(0).max(120).optional(),gender:z.enum(['男','女','未知']).optional(),
+  tags:z.array(z.string().max(100)).max(100).optional(),stage:z.enum(CAMPAIGN_STAGES).optional(),
+  call_filter:z.enum(CALL_FILTERS).optional(),view:z.enum(FOLLOWUP_VIEWS).optional(),
+  contact_from:z.string().date().optional(), contact_through:z.string().date().optional(),
+  exclude_paused:z.boolean().optional(),limit:z.number().int().min(1).max(500).optional(),
+  offset:z.number().int().nonnegative().optional(),
+}).strict();
 
 export const CRM_MCP_TOOLS: McpToolDef[] = [
   // Read (8)
@@ -84,8 +97,12 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
       type: 'object',
       properties: {
         campaign_id: { type: 'string' },
-        min_premium: { type: 'number' },
-        max_age: { type: 'integer' },
+        query: { type:'string' }, address_query: { type:'string' },
+        tags: { type:'array', items:{type:'string'} }, offset:{type:'integer', minimum:0},
+        call_filter:{type:'string', enum:CALL_FILTERS}, view:{type:'string', enum:FOLLOWUP_VIEWS},
+        contact_from:{type:'string',format:'date'}, contact_through:{type:'string',format:'date'},
+        min_premium: { type: 'number' }, max_premium:{type:'number'},
+        min_age: { type: 'integer' }, max_age: { type: 'integer' },
         gender: { type: 'string' },
         stage: { type: 'string' },
         exclude_paused: { type: 'boolean' },
@@ -181,11 +198,14 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'crm_upsert_followup',
-    description: 'Create or update a followup item marked for Apple Reminders sync (工作待办 Work).',
+    description: 'Create or update a followup with a stable request_id. Set crm_only to keep it in CRM.',
     inputSchema: {
       type: 'object',
       required: ['customer_id', 'title'],
       properties: {
+        request_id: { type: 'string', format:'uuid' },
+        crm_only: { type: 'boolean' },
+        interaction_id: { type: 'string', format:'uuid' },
         id: { type: 'string' },
         customer_id: { type: 'string' },
         title: { type: 'string' },
@@ -207,6 +227,8 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
         customer_id: { type: 'string' },
         stage: { type: 'string' },
         invite_result: { type: 'string' },
+        invite_reply: { enum: ['invited','accepted','tentative','declined','withdrawn'] },
+        notified_at: { type: ['string','null'], format: 'date-time' },
         round2_notes: { type: 'string' },
         expected_updated_at: { type: ['string', 'null'], format: 'date-time' },
       },
@@ -500,7 +522,7 @@ export function registerMcpRoute(
             data = await store.listCampaigns();
             break;
           case 'crm_filter_candidates':
-            data = await store.filterCandidates(args as never);
+            data = await store.filterCandidates(candidateQuery.parse(args));
             break;
           case 'crm_list_followups':
             data = await store.listFollowups(args as never);
@@ -540,7 +562,7 @@ export function registerMcpRoute(
           }
           case 'crm_upsert_followup': {
             const fu = await store.upsertFollowup(UpsertFollowupInputSchema.parse(args), actor);
-            if (remindersSync.isConfigured && remindersSync.writeEnabled) {
+            if (!fu.replayed && fu.external_sync_allowed !== false && remindersSync.isConfigured && remindersSync.writeEnabled) {
               try {
                 const detail = await store.getCustomer360(fu.customer_id);
                 const pushRes = await remindersSync.pushFollowup(fu, detail.customer, actor, args.status !== undefined && args.expected_version !== undefined);

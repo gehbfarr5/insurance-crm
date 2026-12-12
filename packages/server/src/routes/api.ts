@@ -8,6 +8,7 @@ import {registerRecentWorkRoutes} from './recent-work.js';
 import { canAccessCrmWorkflow, registerWorkflowRest } from './workflow.js';
 import {
   CallIntakePreviewInputSchema,
+  CallResultInputSchema,
   CampaignAttendanceInputSchema,
   CampaignMemberInputSchema,
   CreateCampaignInputSchema,
@@ -25,7 +26,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { queryDesk } from '../services/desk.js';
 import {registerPlannerRoutes} from './planner.js';
-import type { JsonPrompt } from '../services/intake-model.js';
+import type { JsonPrompt, ProviderId } from '../services/intake-model.js';
 import { runTodayQuery } from '../services/today-query.js';
 import type {PlannerIntake} from '../services/planner-intake.js';
 import {
@@ -103,7 +104,7 @@ export function registerApiRoutes(
     googleSync: GoogleSyncService;
     kjgxService: KjgxWritebackService;
     planner: PlannerIntake;
-    todayQueryPrompt: () => JsonPrompt | undefined;
+    todayQueryPrompt: (preferred?: ProviderId) => JsonPrompt | undefined;
     deliveries: AppleDeliveryJournal;
     intakeJournal: IntakeJournal;
     contactWorker: ContactDeliveryWorker;
@@ -120,7 +121,7 @@ export function registerApiRoutes(
     actor: ActorContext,
     explicitStatus = false,
   ) => {
-    if (followup.external_sync_allowed === false || !remindersSync.isConfigured || !remindersSync.writeEnabled) return followup;
+    if (followup.replayed || followup.external_sync_allowed === false || !remindersSync.isConfigured || !remindersSync.writeEnabled) return followup;
     try {
       const detail = await store.getCustomer360(followup.customer_id);
       const res = await remindersSync.pushFollowup(followup, detail.customer, actor,explicitStatus);
@@ -148,6 +149,8 @@ export function registerApiRoutes(
     registerWorkflowRest(v1, store, actorOf, handleRouteError);
 
     v1.get('/dashboard', async () => store.getDashboard());
+    v1.get('/workspace/stats', async () => ({stats: await store.workspaceStats()}));
+    v1.get('/campaigns/summary', async () => store.listCampaignSummaries());
     v1.get('/today/insights', async () => store.getTodayInsights());
 
     v1.get('/customers', async (req) => {
@@ -197,6 +200,8 @@ export function registerApiRoutes(
           address_query: q.address_query,
           call_filter: q.call_filter,
           view: q.view,
+          contact_from: q.contact_from,
+          contact_through: q.contact_through,
           sort_by: q.sort_by,
           sort_dir: q.sort_dir,
           limit: num(q.limit),
@@ -210,7 +215,8 @@ export function registerApiRoutes(
     v1.get('/customers/:id', async (req, reply) => {
       try {
         const { id } = req.params as { id: string };
-        const detail = await store.getCustomer360(id);
+        const { include_interaction_id } = z.object({ include_interaction_id: z.string().uuid().optional() }).parse(req.query);
+        const detail = await store.getCustomer360(id, include_interaction_id);
         const idMap = await store.getDecryptedIdMap([id]);
         return { ...detail, customer: { ...detail.customer, id_no: idMap.get(id) ?? null } };
       } catch (err) {
@@ -240,6 +246,20 @@ export function registerApiRoutes(
     v1.post('/interactions/call-intake/preview', async (req, reply) => {
       try {
         return await store.previewCallIntake(CallIntakePreviewInputSchema.parse(req.body));
+      } catch (err) {
+        return handleRouteError(err, reply);
+      }
+    });
+
+    v1.post('/customers/:id/call-results', async (req, reply) => {
+      try {
+        const actor = actorOf(req);
+        if (!canAccessCrmWorkflow(actor, 'crm_confirm_call_result')) {
+          return reply.code(403).send({ error: 'FORBIDDEN', message: '该身份尚未获得登记通话结果权限' });
+        }
+        const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+        const result = await store.confirmCallResult(id, CallResultInputSchema.parse(req.body), actor);
+        return reply.code(result.replayed ? 200 : 201).send(result);
       } catch (err) {
         return handleRouteError(err, reply);
       }
@@ -533,7 +553,7 @@ export function registerApiRoutes(
       try {
         const { id } = req.params as { id: string };
         const input = ResolveConflictInputSchema.parse(req.body);
-        return await store.resolveConflict(id, input, actorOf(req));
+        return await icloudSync.resolveContactConflict(id, input, actorOf(req));
       } catch (err) {
         return handleRouteError(err, reply);
       }

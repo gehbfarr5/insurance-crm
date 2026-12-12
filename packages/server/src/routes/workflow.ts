@@ -1,6 +1,6 @@
 import {
   AnnotationInputSchema, CampaignAttendanceInputSchema, CreateCampaignInputSchema, CreateMemoInputSchema,
-  MemberReviewInputSchema, UpdateCampaignInputSchema,
+  CallResultInputSchema, MemberReviewInputSchema, UpdateCampaignInputSchema,
 } from '@insurance-crm/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -22,12 +22,28 @@ function tool(name: string, description: string, properties: Record<string, unkn
   return { name, description, inputSchema: { type: 'object', additionalProperties: false, properties, required } };
 }
 
+const taskChoices = [
+  { type:'object', additionalProperties:false, required:['kind','id','expected_version'],
+    properties:{ kind:{const:'existing'}, id, expected_version:{type:'integer',minimum:1} } },
+  { type:'object', additionalProperties:false, required:['kind','title'],
+    properties:{ kind:{const:'new'}, title:str, due_at:{type:['string','null']},
+      action_type:{enum:['call','invite','visit','policy_review','birthday','other']} } },
+];
 export const workflowTools = [
+  tool('crm_confirm_call_result', 'Confirm a CRM-only phone call and the explicit replies per event, optionally linking one task. Retry with the same request_id.',
+    { request_id:id, customer_id:id, call:{oneOf:[
+      {type:'object',additionalProperties:false,required:['interaction_id'],properties:{interaction_id:id}},
+      {type:'object',additionalProperties:false,required:['source_call_id','occurred_at','summary','outcome'],
+        properties:{source_call_id:str,occurred_at:time,summary:str,outcome:{enum:['connected','invited','rejected','no_answer']}}},
+    ]}, members:{type:'array',items:{type:'object',additionalProperties:false,required:['campaign_id','expected_updated_at','reply'],
+      properties:{campaign_id:id,expected_updated_at:{type:['string','null'],format:'date-time'},
+        reply:{enum:['invited','accepted','tentative','declined','withdrawn']}}}}, next:{oneOf:taskChoices} },
+    ['customer_id','request_id','call','members']),
   tool('crm_list_memos', 'List CRM work and customer memos, newest first.', { id, customer_id: id, limit: {type:'integer',minimum:1,maximum:500} }, []),
   tool('crm_create_memo', 'Save the confirmed text once. A customer memo is the same record shown on that customer timeline.',
     { request_id: id, customer_id: id, title: str, body: str }, ['request_id','body']),
   tool('crm_append_interaction_annotation', 'Append a confirmed detail to the original phone call without a second call count.',
-    { interaction_id: id, request_id: id, text: str }, ['interaction_id','request_id','text']),
+    { interaction_id: id, customer_id: id, request_id: id, text: str }, ['interaction_id','request_id','text']),
   tool('crm_create_campaign', 'Create one CRM event using a stable request ID. Does not create an external calendar event.',
     { request_id: id, ...fields }, ['request_id','name']),
   tool('crm_update_campaign', 'Update recap, confirmed original calendar link or cancellation on the existing CRM event with its last-read version.',
@@ -37,7 +53,10 @@ export const workflowTools = [
       occurred_at: time, correction_reason: str }, ['campaign_id','customer_id','outcome','previous_attendance_id']),
   tool('crm_review_campaign_member', 'Record the advisor-confirmed quote, judgment and optional existing followup for one member.',
     { campaign_id: id, customer_id: id, request_id: id, expected_updated_at: time, quote: str, judgment: str,
-      followup_id: id, stage: {enum:['round2_qualified','nurture','closed']} }, ['campaign_id','customer_id','request_id','expected_updated_at']),
+      followup_id: id, next:{oneOf:[...taskChoices,
+        {type:'object',additionalProperties:false,required:['kind','campaign_id'],properties:{kind:{const:'campaign'},campaign_id:id}},
+        {type:'object',additionalProperties:false,required:['kind','event_binding'],properties:{kind:{const:'event'},event_binding:{...eventBinding,type:'object'}}},
+      ]}, stage: {enum:['round2_qualified','nurture','closed']} }, ['campaign_id','customer_id','request_id','expected_updated_at']),
 ];
 
 export function canAccessCrmWorkflow(actor: ActorContext, action?: string): boolean {
@@ -50,10 +69,11 @@ export function canAccessCrmWorkflow(actor: ActorContext, action?: string): bool
 export async function runWorkflowTool(name: string, args: Record<string, unknown>, store: CrmStore, actor: ActorContext) {
   const { campaign_id, customer_id, interaction_id, ...body } = args;
   switch (name) {
+    case 'crm_confirm_call_result': return store.confirmCallResult(uuid.parse(customer_id), CallResultInputSchema.parse(body), actor);
     case 'crm_list_memos': return store.listMemos(listParams.parse(args));
     case 'crm_create_memo': return store.createMemo(CreateMemoInputSchema.parse(args), actor);
     case 'crm_append_interaction_annotation':
-      return store.appendInteractionAnnotation(uuid.parse(interaction_id), AnnotationInputSchema.parse(body), actor);
+      return store.appendInteractionAnnotation(uuid.parse(interaction_id), AnnotationInputSchema.parse({ ...body, customer_id }), actor);
     case 'crm_create_campaign': return store.createCampaign(CreateCampaignInputSchema.parse(args), actor);
     case 'crm_update_campaign': return store.updateCampaign(uuid.parse(campaign_id), UpdateCampaignInputSchema.parse(body), actor);
     case 'crm_record_campaign_attendance': return store.recordCampaignAttendance(uuid.parse(campaign_id), uuid.parse(customer_id),

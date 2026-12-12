@@ -15,6 +15,7 @@ const filters = z.object({
   query:z.string().max(256).optional(), gender:z.enum(['男','女']).optional(), min_age:z.number().nonnegative().optional(),
   max_age:z.number().nonnegative().optional(), min_premium:z.number().nonnegative().optional(), max_premium:z.number().nonnegative().optional(),
   address_query:z.string().max(256).optional(), call_filter:z.enum(CALL_FILTERS).optional(), view:z.enum(FOLLOWUP_VIEWS).optional(),
+  contact_from:z.string().date().optional(), contact_through:z.string().date().optional(),
   sort_by:z.enum(DESK_SORT_FIELDS).optional(), sort_dir:z.enum(['asc','desc']).optional(),
 }).strict();
 const save = z.object({ id:uuid, name:z.string().trim().min(1).max(80), selection_key:z.string().regex(/^[a-f0-9]{64}$/), filters }).strict();

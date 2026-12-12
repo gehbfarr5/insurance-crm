@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import type { RecentWork, SavedScreening, WorkEntry, WorkKind } from '@insurance-crm/shared';
 import { ConflictError, NotFoundError, ValidationError, type CrmStore } from './store.js';
+import { effectiveContact } from './desk-facts.js';
 import { deskSelection, type DeskQuery } from './desk.js';
 
 const dayMs = 86_400_000;
@@ -27,7 +28,7 @@ function buildInteraction(row: { id: string; customer_id: string; channel: strin
   const result = ({ connected: '已接通', no_answer: '未接', rejected: '婉拒', invited: '已邀约', attended: '到场', not_attended: '未到场' } as Record<string,string>)[row.outcome];
   return { id: row.id, kind, occurred_at: iso(row.occurred_at), customer_id: row.customer_id, campaign_id: row.campaign_id ?? undefined,
     title: [row.name, row.record_kind === 'member_review' ? '会后判断' : channel, result].filter(Boolean).join(' · '),
-    contacted: ['phone','wechat','in_person_visit'].includes(row.channel) && !['no_answer','not_attended'].includes(row.outcome) };
+    contacted: effectiveContact(row) };
 }
 
 export function summarizeWork(facts: WorkFact[], selected: string | undefined, now: Date): RecentWork {
@@ -37,7 +38,7 @@ export function summarizeWork(facts: WorkFact[], selected: string | undefined, n
   const byDate = new Map(days.map(d => [d.date, d]));
   const selectedDay = selected ?? today;
   if (!byDate.has(selectedDay)) throw new ValidationError('日期超出最近四周');
-  const weekStart = days[21].date;
+  const weekStart = time - 7 * dayMs;
   const contacts = new Set<string>();
   const screened = new Set<string>();
   const week = { calls: 0, contacted: 0, visits: 0, completed: 0, appointments: 0, screenings: 0, screened_customers: 0 };
@@ -48,7 +49,7 @@ export function summarizeWork(facts: WorkFact[], selected: string | undefined, n
     const day = byDate.get(shanghaiDay(stamp));
     if (!day) continue;
     day.count++;
-    if (day.date >= weekStart) {
+    if (stamp >= weekStart) {
       if (fact.kind === 'call') week.calls++;
       if (fact.contacted && fact.customer_id) contacts.add(fact.customer_id);
       if (fact.kind === 'visit') week.visits++;
@@ -133,7 +134,7 @@ export class RecentWorkService {
     if (this.pool) {
       const [i,f,m,c,s] = await Promise.all([
         this.pool.query<LocalInteraction>(`SELECT i.id,i.channel,i.outcome,i.record_kind,i.occurred_at,i.customer_id,i.campaign_id,c.name
-          FROM interactions i JOIN customers c ON c.id=i.customer_id WHERE i.occurred_at >= $1 AND c.deleted_at IS NULL AND i.record_kind IS DISTINCT FROM 'customer_memo'`,[from]),
+          FROM interactions i JOIN customers c ON c.id=i.customer_id WHERE i.occurred_at >= $1 AND c.deleted_at IS NULL AND c.status='active' AND i.record_kind IS DISTINCT FROM 'customer_memo'`,[from]),
         this.pool.query<Completed>(`SELECT f.id,f.title,f.customer_id,f.completed_at,f.icloud_reminder_id FROM followups f JOIN customers c ON c.id=f.customer_id
           WHERE f.status='done' AND f.completed_at >= $1 AND c.deleted_at IS NULL`,[from]),
         this.pool.query<LocalMemo>(`SELECT m.id,m.title,m.created_at,m.customer_id FROM crm_memos m LEFT JOIN customers c ON c.id=m.customer_id

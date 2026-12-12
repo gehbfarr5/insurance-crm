@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CALL_FILTERS, type DeskCustomer } from './desk.js';
+import { FOLLOWUP_VIEWS, CALL_FILTERS, type DeskCustomer } from './desk.js';
 import type { CalendarEntry, TodaySource } from './intake.js';
 import { isValidIsoDate } from './v14-sync-rules.js';
 
@@ -12,6 +12,7 @@ const calendarIntent = z.object({
   through: date,
 }).strict();
 const screeningFilters = z.object({
+  view: z.enum(FOLLOWUP_VIEWS).exclude(['all']).optional(),
   address_query: z.string().trim().min(1).max(80).optional(),
   gender: z.enum(['男', '女']).optional(),
   min_age: years.optional(),
@@ -45,7 +46,10 @@ export const todayQueryIntent = z.discriminatedUnion('kind', [
   }
 });
 
-export const todayQueryRequest = z.object({ text: z.string().trim().min(1).max(600) }).strict();
+export const todayQueryRequest = z.object({
+  text: z.string().trim().min(1).max(600),
+  provider: z.enum(['manual','deepseek','antigravity','custom']).optional(),
+}).strict();
 
 export type TodayQueryRequest = z.infer<typeof todayQueryRequest>;
 export type TodayQueryIntent = z.infer<typeof todayQueryIntent>;
@@ -72,13 +76,19 @@ export interface TodayCareMoment {
 }
 
 export interface TodayFunnelBucket {
-  key: 'high_priority' | 'never_called' | 'contacted_7d' | 'dormant_30d' | 'orphan_policy';
+  key: 'high_priority' | 'never_called' | 'contacted_7d' | 'dormant_30d' | 'orphan_policy' | 'never_contacted';
+  selection_key?: string;
+  filters: TodayScreeningFilters;
   label: string;
   count: number;
 }
 
 export interface TodayInsights {
   generated_at: string;
+  upcoming_anniversaries_30d: number;
+  upcoming_birthdays_30d: number;
+  vip_selection_key: string;
+  /** @deprecated No independently verified payment schedule is available. */
   upcoming_renewals_30d: {
     count: number;
     total_annual_premium: number;

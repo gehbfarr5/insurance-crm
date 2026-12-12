@@ -1109,10 +1109,19 @@ export class GoogleSyncService {
   // ==================== Tasks (Google Tasks API v1) ====================
 
   async listTaskLists(): Promise<GoogleTaskList[]> {
-    const { data } = await this.googleJson<{ items?: GoogleTaskList[] }>(
-      'https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100',
-    );
-    return data.items ?? [];
+    const lists: GoogleTaskList[] = [];
+    const query = new URLSearchParams({ maxResults: '100' });
+    const visited = new Set<string>();
+    while (true) {
+      const { data } = await this.googleJson<{ items?: GoogleTaskList[]; nextPageToken?: string }>(
+        'https://tasks.googleapis.com/tasks/v1/users/@me/lists?' + query,
+      );
+      lists.push(...(data.items ?? []));
+      if (!data.nextPageToken) return lists;
+      if (visited.has(data.nextPageToken)) throw new Error('Google Tasks 列表返回了重复的分页令牌');
+      visited.add(data.nextPageToken);
+      query.set('pageToken', data.nextPageToken);
+    }
   }
 
   private async verifyGoogleTask(
@@ -1168,6 +1177,9 @@ export class GoogleSyncService {
     // Load remote tasks per matched v1.0 list (including completed & deleted to honor never-recreate!)
     const remoteByListId = new Map<string, Map<string, GoogleTaskItem>>();
     for (const listName of Object.values(this.taskListNames)) {
+      if (taskLists.filter(list => list.title === listName).length > 1) {
+        throw new ValidationError('Google Tasks 存在同名列表，请先核对原列表');
+      }
       const tl = listByTitle.get(listName);
       if (!tl) continue;
       const items = new Map<string, GoogleTaskItem>();
@@ -1267,8 +1279,19 @@ export class GoogleSyncService {
           continue;
         }
         const remote = remoteTasks.get(existingLink.external_id);
+        // A missing entry is not a deletion. A move can also return a tombstone in the
+        // old list and a live entry with a different ID in its new list.
         if (!remote || remote.deleted === true) {
-          // v1.4 §4.4 #4: User deleted the reminder -> NEVER recreate!
+          const moved = [...remoteByListId.values()].some(tasks => [...tasks.values()].some(task =>
+            !task.deleted && (task.id === existingLink.external_id || task.notes?.split(/\r?\n/).includes(marker))));
+          if (moved || !remote) {
+            errors.push(moved
+              ? `Google Tasks 任务位置已变化，请核对原件 (${fu.id})`
+              : `Google Tasks 未在原列表读到任务，保留 CRM 待办和其他端原件 (${fu.id})`);
+            continue;
+          }
+          // An explicit tombstone retires this Google binding only. It does not
+          // authorize cancellation of a commitment or deletion of an Apple reminder.
           await this.store.upsertExternalLink({
             customer_id: fu.customer_id,
             system: 'google_task',
@@ -1280,18 +1303,6 @@ export class GoogleSyncService {
             sync_status: 'unlinked',
             last_synced_at: new Date().toISOString(),
           });
-          if (fu.status === 'open') {
-            await this.store.upsertFollowup(
-              {
-                id: fu.id,
-                customer_id: fu.customer_id,
-                title: fu.title,
-                status: 'cancelled',
-                expected_version: fu.version,
-              },
-              actor,
-            );
-          }
           skippedUserDeleted++;
           continue;
         }
