@@ -1,3 +1,4 @@
+import {registerFamilyCardRoutes} from './family-card.js';
 import { registerAssistantRoutes, type AssistantDeps } from './assistant.js';
 import { InvalidCallChoice, MissingCallChoice, StaleCallChoice } from '../services/call-workflows.js';
 import type {Pool} from 'pg';
@@ -144,6 +145,7 @@ export function registerApiRoutes(
     });
 
     const actorOf = (req: FastifyRequest) => (req as FastifyRequest & { crmActor: ActorContext }).crmActor;
+    registerFamilyCardRoutes(v1,store,actorOf,authMode==='bearer');
     registerAssistantRoutes(v1,deps.assistant,actorOf,handleRouteError,deps.todayQueryPrompt);
     registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError,
       input => runTodayQuery(input, store, deps.planner, deps.todayQueryPrompt));
@@ -176,6 +178,7 @@ export function registerApiRoutes(
     v1.post('/customers', async (req, reply) => {
       try {
         const input = CreateCustomerInputSchema.parse(req.body);
+        if (input.source_type === 'family_card_ocr') throw new ValidationError('请在家庭卡中核对后确认建档');
         const res = await store.createCustomer(input, actorOf(req));
         if (!res.created) {
           return reply.code(409).send({ error: 'DUPLICATE_CANDIDATES', duplicates: res.duplicates });

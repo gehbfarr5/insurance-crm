@@ -538,6 +538,7 @@ export function registerMcpRoute(
             }
             break;
           case 'crm_create_customer':
+            if (args.source_type === 'family_card_ocr') throw new Error('家庭卡须由顾问核对后确认建档');
             data = await store.createCustomer(CreateCustomerInputSchema.parse(args), actor);
             break;
           case 'crm_update_customer': {

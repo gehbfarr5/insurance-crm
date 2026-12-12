@@ -1,23 +1,44 @@
 import type {Customer} from '@insurance-crm/shared';
-import {useRef,useState} from 'react';
+import {useLayoutEffect,useRef,useState} from 'react';
 import {api,ApiRequestError,req} from '../api.js';
 import {useDialogControl} from '../lib/dialog.js';
 import {btn,btnPrimary,inputCls} from '../lib/ui.js';
+import {FamilyCardIntake, type CardWriteState} from './FamilyCardIntake.js';
+import './family-card.css';
 
 export function NewCustomer({onClose,onOpen,onSaved}:{
   onClose:()=>void;onOpen:(id:string)=>void;onSaved:()=>void;
 }){
   const {ref}=useDialogControl(true,onClose);
+  const [family,setFamily]=useState(false);
+  const [write,setWrite]=useState<CardWriteState>('idle');
   const [name,setName]=useState(''),[phone,setPhone]=useState(''),[address,setAddress]=useState(''),[note,setNote]=useState('');
   const [notice,setNotice]=useState('');
   const [results,setResults]=useState<Customer[]|null>(null);
   const [ack,setAck]=useState(false),[busy,setBusy]=useState(false);
   const [pending,setPending]=useState(false);
   const lock=useRef(false);
+  const saving=write==='saving'||(busy&&pending);
+  const locked=write!=='idle'||busy||pending;
+  // Keep the same dialog and receipt accessible throughout a write, including on Esc.
+  useLayoutEffect(()=>{
+    const dialog=ref.current;
+    if(!dialog||!saving)return;
+    const preventDismiss=(event:Event)=>{
+      if(event.target!==dialog)return;
+      event.preventDefault();event.stopImmediatePropagation();
+    };
+    dialog.addEventListener('cancel',preventDismiss,true);
+    dialog.addEventListener('click',preventDismiss,true);
+    return ()=>{
+      dialog.removeEventListener('cancel',preventDismiss,true);
+      dialog.removeEventListener('click',preventDismiss,true);
+    };
+  },[ref,saving]);
   const number=phone.trim().replace(/[\s()-]/g,'');
   function reset(){setResults(null);setAck(false);setNotice('')}
   async function submit(again=false){
-    if(lock.current||!name.trim()||pending)return;
+    if(family||lock.current||!name.trim()||pending)return;
     if(number&&!/^\+?\d{3,18}$/.test(number)){setNotice('请核实电话号码，暂时没有可留空。');return}
     lock.current=true;setBusy(true);setNotice('');
     try{
@@ -46,9 +67,24 @@ export function NewCustomer({onClose,onOpen,onSaved}:{
       setNotice(e instanceof ApiRequestError && e.status===409?'发现重复候选，请重新查重并核实原档。':e instanceof Error?e.message:String(e));
     }finally{lock.current=false;setBusy(false)}
   }
-  return <dialog ref={ref} className="crm-modal" aria-label="新建客户"><form className="crm-modal-inner"
-    onSubmit={e=>{e.preventDefault();void submit()}}>
-    <h2>新建客户</h2>
+  function switchInput(next:boolean){
+    if(locked||family===next)return;
+    reset();setFamily(next);
+    if(ref.current)ref.current.scrollTop=0;
+  }
+  return <dialog ref={ref} className="crm-modal new-customer" aria-label="新建客户" data-family={family}>
+    <div className="crm-modal-inner">
+    <header className="new-customer-heading">
+      <h2>新建客户</h2>
+      <div className="crm-segmented" role="group" aria-label="录入方式">
+        <button type="button" className="crm-choice" aria-pressed={!family} disabled={locked} onClick={()=>switchInput(false)}>手动填写</button>
+        <button type="button" className="crm-choice" aria-pressed={family} disabled={locked} onClick={()=>switchInput(true)}>家庭卡识别</button>
+      </div>
+    </header>
+    <div hidden={!family}>
+      <FamilyCardIntake active={family} onWrite={setWrite} onOpen={onOpen} onSaved={onSaved} onClose={onClose}/>
+    </div>
+    {!family&&<form className="new-customer-manual" onSubmit={e=>{e.preventDefault();void submit()}}>
     <fieldset className="crm-fields" disabled={busy||pending}>
       <label>姓名<input className={inputCls} required value={name} onChange={e=>{reset();setName(e.target.value)}}/></label>
       <label>联系电话<input className={inputCls} value={phone} type="tel" onChange={e=>{reset();setPhone(e.target.value)}} placeholder="没有号码可留空"/></label>
@@ -60,8 +96,10 @@ export function NewCustomer({onClose,onOpen,onSaved}:{
     </fieldset>
     {notice&&<p role="status">{notice}</p>}
     {pending&&!busy&&<p role="alert">结果尚待核对，请先在客户名单查找原档，不要重复提交。</p>}
-    <div className="crm-actions"><button className={btn} type="button" onClick={onClose}>关闭</button>
+    <div className="crm-actions"><button className={btn} type="button" disabled={saving} onClick={onClose}>关闭</button>
     {results && <button className={btn} type="button" disabled={busy||pending||!!results.length&&!ack} onClick={()=>void submit(true)}>保存并继续</button>}
     <button className={btnPrimary} disabled={busy||pending||!name.trim()||!!results?.length&&!ack}>{busy?'核对中…':results?'保存并打开':'查重并预览'}</button></div>
-  </form></dialog>
+    </form>}
+    </div>
+  </dialog>
 }

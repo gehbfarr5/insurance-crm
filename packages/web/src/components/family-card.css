@@ -1,0 +1,118 @@
+.new-customer-heading,
+.family-original .crm-actions,
+.family-availability {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.new-customer .crm-choice[aria-pressed=true] {
+  background: var(--primary-soft-bg);
+  border-color: var(--primary-soft-border);
+  color: var(--foreground);
+}
+.new-customer .crm-modal-inner,
+.new-customer-manual,
+.family-card, .family-layout, .family-consent, .family-editor {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 14px;
+}
+.new-customer-manual label:has(input[type=checkbox]) {
+  display: flex;
+  align-items: center;
+}
+.new-customer .crm-actions, .family-card { font-size: 13px; line-height: 1.55; }
+.family-card { overflow-wrap: anywhere; }
+.family-card strong { color: var(--foreground); font-size: 14px; font-weight: 500; }
+.family-card p, .family-card small { color: var(--muted-foreground); }
+.family-card small { font-size: 12px; }
+.family-card p.family-success { color: var(--success); }
+.family-card p.family-error { color: var(--error); }
+.family-card .family-warn, .family-card .family-warn p, .family-matches p { color: var(--warning); }
+.family-warn summary { cursor: pointer; }
+.family-select, .family-photo {
+  border-radius: var(--panel-radius);
+  background: var(--surface-subtle);
+}
+.family-select {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 28px 12px;
+  text-align: center;
+  border: 1px dashed var(--card-border);
+}
+.family-select > svg { color: var(--muted-foreground); }
+.family-select .crm-actions { margin-top: 6px; }
+.family-select .family-camera { display: none; }
+.family-photo {
+  overflow: auto;
+  height: clamp(160px, 33dvh, 330px);
+  scrollbar-width: thin;
+}
+.family-photo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.family-photo[data-zoom=true] img { width: max(220%,940px); height: auto; max-width: none; }
+.family-original { align-self: start; min-width: 0; }
+.family-original .crm-actions { padding-top: 4px; }
+.family-original .crm-control { padding-inline: 4px; }
+.family-consent, .family-editor { gap: 10px; align-content: start; }
+.family-card .crm-check input { flex-shrink: 0; width: 16px; height: 16px; accent-color: var(--primary); }
+.family-card label.crm-check { font-size: 13px; cursor: pointer; }
+.family-card .family-fields { grid-template-columns: repeat(2,minmax(0,1fr)); min-width: 0; gap: 10px; }
+.family-fields label { grid-template-columns: minmax(0,1fr); min-width: 0; gap: 4px; }
+.family-fields label:nth-last-child(-n+2) { grid-column: 1/-1; }
+.family-confirm, .family-matches { padding-top: 10px; border-top: .5px solid var(--border); }
+.family-matches .crm-picker-row { gap: 10px; }
+.family-matches .crm-picker-row span:last-child { color: var(--link); flex-shrink: 0; }
+.family-footer { border-top: .5px solid var(--border); padding-top: 10px; }
+.family-validation { color: var(--warning); margin-bottom: 8px; }
+.family-actions { justify-content: flex-end; }
+.family-actions > :first-child { margin-inline-end: auto; }
+.family-review .family-original {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 8px;
+  background: var(--surface-elevated);
+}
+@media (min-width: 768px) {
+  .new-customer[data-family=true]:has(.family-review) { width: min(940px, calc(100% - 36px)); }
+  .family-review { grid-template-columns: minmax(0,1fr) minmax(344px,1fr); gap: 22px; }
+  .family-review .family-photo { height: clamp(180px,47dvh,395px); }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .family-select .family-camera { display: inline-flex; }
+  .family-select .family-paste { display: none; }
+  .new-customer .crm-modal-inner { padding: 14px; gap: 10px; }
+  .crm-modal.new-customer :is(input:not([type=checkbox]),select,textarea) { font-size: 16px; min-height: 40px; }
+  .family-review .family-editor :is(input,select,textarea) { scroll-margin-block-start: calc(23dvh + 64px); }
+  .new-customer :is(.crm-choice,.crm-control) { min-height: 40px; }
+  .family-review .family-photo { height: clamp(125px,23dvh,250px); }
+  .family-actions .crm-control { padding-inline: 8px; }
+}
+@media (max-height: 550px) {
+  .family-review .family-original { position: static; }
+}
+@media (max-width: 375px) {
+  .family-card .family-fields { grid-template-columns: minmax(0,1fr); }
+}
+
+.new-customer[data-family=true] { scroll-padding-block-end: 72px; }
+.new-customer:has(.family-validation) { scroll-padding-block-end: 122px; }
+@media (min-height: 551px) {
+  .new-customer .family-footer {
+    position: sticky;
+    z-index: 2;
+    bottom: 0;
+    background: var(--surface-elevated);
+    padding-block: 10px;
+    margin-bottom: -8px;
+  }
+}
+@media (max-width: 767px) and (min-height: 551px) {
+  .family-review .family-photo { height: clamp(110px,20dvh,195px); }
+  .family-review .family-original { padding-bottom: 4px; }
+  .family-review .family-editor { scroll-margin-top: calc(20dvh + 60px); }
+}

@@ -21,6 +21,10 @@ it('only invalidates business records after a human assistant confirmation',()=>
   }
   expect(affectedTodayParts(prefix+'proposals/id/confirm','POST')).toEqual(['campaigns','tasks','memos','reminders','recentWork']);
 });
+it('refreshes recent work only after family card creation or confirmed readback',()=>{
+  for (const path of ['recognize','check']) expect(affectedTodayParts('api/v1/family-card/'+path,'POST')).toEqual([]);
+  for (const path of ['commit','readback']) expect(affectedTodayParts('api/v1/family-card/'+path,'POST')).toEqual(['recentWork']);
+});
 const now = () => new Date().toISOString();
 const monday = '2026-12-07',
   tuesday = '2026-12-08',

@@ -271,6 +271,7 @@ export async function clearTodayCache() {
 export function affectedTodayParts(path: string, method: string): TodayPart[] {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase())) return [];
   const route = path.split('?')[0].split('api/v1/')[1] ?? '';
+  if (/^family-card\/(commit|readback)$/.test(route)) return ['recentWork'];
   if (/^assistant\/proposals\/[^/]+\/confirm$/.test(route)) return ['campaigns', 'tasks', 'memos', 'reminders', 'recentWork'];
   if (/^intake\/(confirm|[^/]+\/reconcile)$/.test(route)) return todayParts;
   if (/^sync\/reminders\/(sync|shortcut-ack)$/.test(route)) return ['reminders', 'tasks', 'recentWork'];

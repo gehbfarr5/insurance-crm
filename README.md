@@ -1,13 +1,17 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **当前分支**　`2.1.0-dev.1` 本地开发 · **线上基线**　`v2.0.1` 限定试用 · [改动记录](./CHANGELOG.md) · [验证与回退](docs/crm-2.0.1-verification.md)
+> **当前分支**　`2.1.0-dev.2` 本地开发 · **线上基线**　`v2.0.1` 限定试用 · [改动记录](./CHANGELOG.md) · [验证与回退](docs/crm-2.0.1-verification.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.1 开发版 · 家庭卡识别
+
+在「客户 → 新建客户 → 家庭卡识别」拍照、选图或粘贴一张家庭卡。顾问授权后，百度手写 OCR 和所选模型只整理主客户草稿。对照原图修改，查重并确认后仅在 CRM 建档。识别默认关闭，手工录入可独立使用。[操作、配置和验收范围](docs/family-card.md)
 
 ## 2.1 开发版 · 内置助手与外部 Agent
 

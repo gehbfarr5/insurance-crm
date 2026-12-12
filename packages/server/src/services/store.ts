@@ -213,6 +213,7 @@ function kjgxAudit(job: KjgxWritebackJob, actor: ActorContext, previous?: KjgxWr
 export interface CrmStore {
   searchCustomers(params: SearchCustomersParams): Promise<{ customers: Customer[]; total: number; truncated: boolean }>;
   getCustomer360(customerId: string, includeInteractionId?: string): Promise<Customer360>;
+  findFamilyCardDuplicates(input: CreateCustomerInput): Promise<Customer[]>;
   createCustomer(
     input: CreateCustomerInput,
     actor: ActorContext,
@@ -983,6 +984,59 @@ function hasImportPhone(c: Customer, phone: string) {
     (normalizePhone(c.primary_phone) === phone || c.phones.some(entry => normalizePhone(entry.value) === phone));
 }
 
+function customerIdentity(input: CreateCustomerInput, idHmac: string | null) {
+  const phones = [input.primary_phone, ...(input.phones ?? []).map(p => p.value)].map(normalizePhone).filter(Boolean);
+  return { name: stripNameCategoryPrefix(input.name), phones: [...new Set(phones)], idHmac };
+}
+
+type CustomerIdentity = ReturnType<typeof customerIdentity>;
+
+function familyCardMatch(identity: CustomerIdentity, c: Pick<Customer, 'name' | 'primary_phone' | 'phones'>,
+  idHmac?: string | null) {
+  return (!!identity.idHmac && identity.idHmac === idHmac) ||
+    (!!identity.name && stripNameCategoryPrefix(c.name) === identity.name) ||
+    [c.primary_phone, ...c.phones.map(p => p.value)].some(p => identity.phones.includes(normalizePhone(p)));
+}
+
+async function postgresFamilyCardMatches(db: Pick<DbClient, 'select'>, identity: CustomerIdentity) {
+  const matches = identity.phones.map(importPhoneMatch);
+  if (identity.idHmac) matches.push(eq(customers.id_no_hmac, identity.idHmac));
+  // Filter the candidate names below with the exact same prefix and whitespace rules as the in-memory store.
+  if (identity.name) matches.push(sql`strpos(${customers.name}, ${identity.name}) > 0`);
+  if (!matches.length) return [];
+  const rows = await db.select().from(customers)
+    .where(and(eq(customers.status, 'active'), isNull(customers.deleted_at), or(...matches)));
+  return rows.filter(row => familyCardMatch(identity, row, row.id_no_hmac)).map(mapCustomerRow);
+}
+
+async function lockNewCustomer(tx: Pick<DbClient, 'execute'>, identity: CustomerIdentity) {
+  // Share the existing staging phone lock. A single order also covers cards with swapped primary/other phones.
+  const keys = identity.phones.map(p => 'import-phone:' + p);
+  if (identity.name) keys.push('import-name:' + crypto.createHash('sha256').update(identity.name).digest('hex'));
+  if (identity.idHmac) keys.push('import-id:' + identity.idHmac);
+  for (const key of keys.sort()) await requestLock(tx, key);
+}
+
+function sealCustomerId(input: CreateCustomerInput, vault: IdVault) {
+  const sealed = input.id_no ? vault.seal(input.id_no) : null;
+  if (input.source_type === 'family_card_ocr' && input.id_no != null &&
+      (!sealed?.encrypted.length || !sealed.hmac || !sealed.checksumOk)) {
+    throw new ValidationError('家庭卡证件校验或加密失败，未建立档案');
+  }
+  return sealed;
+}
+
+function newCustomerAudit(customer: Customer, actor: ActorContext): Omit<AuditLogEntry, 'id' | 'created_at'> {
+  const card = customer.source_type === 'family_card_ocr';
+  return {
+    actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'customer', entity_id: customer.id,
+    action: card ? '从家庭卡新建客户' : `新建客户 ${customer.name}`,
+    before_state: null,
+    after_state: card ? { source_type: customer.source_type } : { name: customer.name, primary_phone: customer.primary_phone },
+    metadata: {},
+  };
+}
+
 type StagingRequest = Parameters<CrmStore['stageImportDraft']>[0];
 function reviewMatch(input: StagingRequest, matches: Pick<Customer,'id'|'name'>[], duplicateName: boolean) {
   const name = String(input.normalized_draft.name ?? '').trim();
@@ -1227,16 +1281,27 @@ export class InMemoryDemoStore implements CrmStore {
     };
   }
 
-  async createCustomer(input: CreateCustomerInput, actor: ActorContext) {
-    const phoneNorm = input.primary_phone ? normalizePhone(input.primary_phone) : null;
-    const sealed = input.id_no ? this.vault.seal(input.id_no) : null;
+  private familyCardDuplicates(identity: CustomerIdentity) {
+    return this.customers.filter(c => c.status === 'active' && !c.deleted_at &&
+      familyCardMatch(identity, c, this.idVaultMap.get(c.id)?.hmac));
+  }
 
-    const duplicates = this.customers.filter((c) => {
-      if (c.status !== 'active' || c.deleted_at) return false;
-      if (phoneNorm && c.primary_phone === phoneNorm) return true;
-      if (sealed?.hmac && this.idVaultMap.get(c.id)?.hmac === sealed.hmac) return true;
-      return false;
-    });
+  async findFamilyCardDuplicates(input: CreateCustomerInput) {
+    return this.familyCardDuplicates(customerIdentity(input, input.id_no ? this.vault.hmac(input.id_no) : null));
+  }
+
+  createCustomer(input: CreateCustomerInput, actor: ActorContext) {
+    return this.insertCustomer(input, actor, input.source_type === 'family_card_ocr' ? 'family_card' : 'standard');
+  }
+
+  private async insertCustomer(input: CreateCustomerInput, actor: ActorContext, match: 'family_card' | 'standard') {
+    const phoneNorm = input.primary_phone ? normalizePhone(input.primary_phone) : null;
+    const sealed = sealCustomerId(input, this.vault);
+    // Check and reserve the customer synchronously before the first await.
+    const duplicates = match === 'family_card'
+      ? this.familyCardDuplicates(customerIdentity(input, sealed?.hmac ?? null))
+      : this.customers.filter(c => c.status === 'active' && !c.deleted_at &&
+          ((phoneNorm && c.primary_phone === phoneNorm) || (sealed?.hmac && this.idVaultMap.get(c.id)?.hmac === sealed.hmac)));
     if (duplicates.length > 0) {
       return { created: false as const, duplicates };
     }
@@ -1302,16 +1367,7 @@ export class InMemoryDemoStore implements CrmStore {
       this.idVaultMap.set(id, { encrypted: sealed.encrypted, hmac: sealed.hmac });
     }
     this.customers.unshift(customer);
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'customer',
-      entity_id: id,
-      action: `新建客户 ${customer.name}`,
-      before_state: null,
-      after_state: { name: customer.name, primary_phone: customer.primary_phone },
-      metadata: {},
-    });
+    await this.appendAudit(newCustomerAudit(customer, actor));
     return { created: true as const, customer };
   }
 
@@ -2220,7 +2276,8 @@ export class InMemoryDemoStore implements CrmStore {
       const matched = confirmedMatch(item, this.customers.filter(c => hasImportPhone(c, phone)));
       let customer = matched;
       if (!customer) {
-        const result = await this.createCustomer(customerFromDraft(item), actor);
+        // Legacy staged cards have already passed the separate reviewMatch/confirmedMatch flow.
+        const result = await this.insertCustomer(customerFromDraft(item), actor, 'standard');
         if (!result.created) throw new ConflictError('客户已存在，请重新核对匹配对象');
         customer = result.customer;
       }
@@ -2746,65 +2803,64 @@ export class PostgresStore implements CrmStore {
     };
   }
 
+  async findFamilyCardDuplicates(input: CreateCustomerInput) {
+    return postgresFamilyCardMatches(this.db, customerIdentity(input, input.id_no ? this.vault.hmac(input.id_no) : null));
+  }
+
   async createCustomer(input: CreateCustomerInput, actor: ActorContext) {
     const phoneNorm = input.primary_phone ? normalizePhone(input.primary_phone) || null : null;
-    const sealed = input.id_no ? this.vault.seal(input.id_no) : null;
-
-    const dupConds = [];
-    if (phoneNorm) dupConds.push(eq(customers.primary_phone, phoneNorm));
-    if (sealed?.hmac) dupConds.push(eq(customers.id_no_hmac, sealed.hmac));
-    if (dupConds.length > 0) {
-      const dups = await this.db
-        .select()
-        .from(customers)
-        .where(and(eq(customers.status, 'active'), isNull(customers.deleted_at), or(...dupConds)!));
-      if (dups.length > 0) {
-        return { created: false as const, duplicates: dups.map(mapCustomerRow) };
+    const sealed = sealCustomerId(input, this.vault);
+    const identity = customerIdentity(input, sealed?.hmac ?? null);
+    return this.db.transaction(async tx => {
+      await lockNewCustomer(tx, identity);
+      if (input.source_type === 'family_card_ocr') {
+        const duplicates = await postgresFamilyCardMatches(tx, identity);
+        if (duplicates.length) return { created: false as const, duplicates };
+      } else {
+        const dupConds = [];
+        if (phoneNorm) dupConds.push(eq(customers.primary_phone, phoneNorm));
+        if (sealed?.hmac) dupConds.push(eq(customers.id_no_hmac, sealed.hmac));
+        if (dupConds.length) {
+          const dups = await tx.select().from(customers)
+            .where(and(eq(customers.status, 'active'), isNull(customers.deleted_at), or(...dupConds)));
+          if (dups.length) return { created: false as const, duplicates: dups.map(mapCustomerRow) };
+        }
       }
-    }
 
-    const [inserted] = await this.db
-      .insert(customers)
-      .values({
-        name: input.name.trim(),
-        gender: input.gender ?? '未知',
-        birthday: input.birthday ?? null,
-        birthday_source: input.birthday_source ?? 'unknown',
-        age_override: input.age_override ?? null,
-        primary_phone: phoneNorm,
-        phones: input.phones?.length
-          ? input.phones
-          : phoneNorm
-            ? [{ value: phoneNorm, label: 'mobile', is_primary: true }]
-            : [],
-        address: input.address ?? null,
-        company_or_occupation: input.company_or_occupation ?? null,
-        family_members_count: input.family_members_count ?? null,
-        id_no_encrypted: sealed?.encrypted ?? null,
-        id_no_masked: sealed?.masked ?? null,
-        id_no_hmac: sealed?.hmac ?? null,
-        id_no_checksum_ok: sealed?.checksumOk ?? null,
-        source_type: input.source_type ?? 'manual',
-        rapport_tag: input.rapport_tag ?? 'unassessed',
-        visit_priority: input.visit_priority ?? null,
-        manual_summary: input.manual_summary ?? null,
-        tags: input.tags ?? (input.icloud_group ? [input.icloud_group] : []),
-        field_provenance: { created_by: actor.actorId },
-      })
-      .returning();
+      const [inserted] = await tx
+        .insert(customers)
+        .values({
+          name: input.name.trim(),
+          gender: input.gender ?? '未知',
+          birthday: input.birthday ?? null,
+          birthday_source: input.birthday_source ?? 'unknown',
+          age_override: input.age_override ?? null,
+          primary_phone: phoneNorm,
+          phones: input.phones?.length
+            ? input.phones
+            : phoneNorm
+              ? [{ value: phoneNorm, label: 'mobile', is_primary: true }]
+              : [],
+          address: input.address ?? null,
+          company_or_occupation: input.company_or_occupation ?? null,
+          family_members_count: input.family_members_count ?? null,
+          id_no_encrypted: sealed?.encrypted ?? null,
+          id_no_masked: sealed?.masked ?? null,
+          id_no_hmac: sealed?.hmac ?? null,
+          id_no_checksum_ok: sealed?.checksumOk ?? null,
+          source_type: input.source_type ?? 'manual',
+          rapport_tag: input.rapport_tag ?? 'unassessed',
+          visit_priority: input.visit_priority ?? null,
+          manual_summary: input.manual_summary ?? null,
+          tags: input.tags ?? (input.icloud_group ? [input.icloud_group] : []),
+          field_provenance: { created_by: actor.actorId },
+        })
+        .returning();
 
-    const mapped = mapCustomerRow(inserted!);
-    await this.appendAudit({
-      actor_type: actor.actorType,
-      actor_id: actor.actorId,
-      entity_type: 'customer',
-      entity_id: mapped.id,
-      action: `新建客户 ${mapped.name}`,
-      before_state: null,
-      after_state: { name: mapped.name, primary_phone: mapped.primary_phone },
-      metadata: {},
+      const mapped = mapCustomerRow(inserted!);
+      await tx.insert(auditLogs).values(newCustomerAudit(mapped, actor));
+      return { created: true as const, customer: mapped };
     });
-    return { created: true as const, customer: mapped };
   }
 
   async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext, contact?: ContactObservation): Promise<Customer> {
