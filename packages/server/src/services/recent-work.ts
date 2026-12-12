@@ -98,14 +98,30 @@ export class RecentWorkService {
       const {rows} = await this.pool.query<SnapshotRow>('SELECT * FROM crm_saved_screenings WHERE id=$1',[input.id]);
       if (rows[0]) return check(fromDb(rows[0]));
     } else if (this.memory.has(input.id)) return check(this.memory.get(input.id)!);
-    const {key,ids,phoneMarks} = await deskSelection(this.store, input.filters);
-    if (key !== input.selection_key) throw new ConflictError('筛选结果已经改变，请刷新后核对人数，再保存');
+    const {key,ids,phoneMarks,rowRevisions} = await deskSelection(this.store, input.filters);
+    const stale = () => new ConflictError('名单、号码或档案已变化，请刷新并重新核对后保存');
+    if (key !== input.selection_key) throw stale();
     if (!ids.length) throw new ValidationError('当前没有符合条件的客户');
     if (this.pool) {
-      const {rows} = await this.pool.query<SnapshotRow>('INSERT INTO crm_saved_screenings (id, actor_id,name,filters,selection_key,customer_ids,phone_marks) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING *',
-        [input.id,actor,input.name,input.filters,key,ids,phoneMarks]);
+      // Close the gap between the repeatable-read selection and insertion. Lock only
+      // selected profiles in stable order. Even a legacy edit without a version
+      // bump changes xmin. Never persist this short-lived token in a screening.
+      const {rows} = await this.pool.query<SnapshotRow>(`
+        WITH locked AS (
+          SELECT c.id FROM customers c
+          JOIN unnest($6::uuid[], $8::text[]) AS preview(id, revision)
+            ON c.id=preview.id AND c.xmin::text=preview.revision
+          WHERE c.status='active' AND c.deleted_at IS NULL
+          ORDER BY c.id FOR SHARE OF c
+        )
+        INSERT INTO crm_saved_screenings (id,actor_id,name,filters,selection_key,customer_ids,phone_marks)
+        SELECT $1,$2,$3,$4,$5,$6,$7 WHERE (SELECT count(*) FROM locked)=cardinality($6::uuid[])
+        ON CONFLICT DO NOTHING RETURNING *`,
+        [input.id,actor,input.name,input.filters,key,ids,phoneMarks,rowRevisions]);
       if (rows.length) return summary(fromDb(rows[0]));
-      return check(await this.snapshot(input.id,actor));
+      const prior = await this.pool.query<SnapshotRow>('SELECT * FROM crm_saved_screenings WHERE id=$1',[input.id]);
+      if (prior.rows[0]) return check(fromDb(prior.rows[0]));
+      throw stale();
     }
     const previous = this.memory.get(input.id);
     if (previous) return check(previous);

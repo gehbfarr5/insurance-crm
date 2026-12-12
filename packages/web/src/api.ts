@@ -30,7 +30,7 @@ export class ApiUnauthorizedError extends Error {
 }
 
 export class ApiRequestError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(message: string, public readonly status: number, public readonly writeState?: 'not_committed') {
     super(message);
     this.name = 'ApiRequestError';
   }
@@ -122,6 +122,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiRequestError(
       (body as { message?: string; error?: string }).message ?? `HTTP ${res.status}`,
       res.status,
+      body?.write_state === 'not_committed' ? 'not_committed' : undefined,
     );
   }
   if (token && token === getBearerToken() && init?.method && !['GET', 'HEAD'].includes(init.method.toUpperCase())) {
@@ -288,7 +289,7 @@ export const api = {
     const q = sp.toString();
     return req<{ customers: Customer[]; total: number; truncated: boolean }>(`api/v1/customers${q ? `?${q}` : ''}`);
   },
-  getCustomer360: (id: string, includeInteractionId?:string) => req<Customer360Response>(`api/v1/customers/${id}`+(includeInteractionId?'?include_interaction_id='+encodeURIComponent(includeInteractionId):'')),
+  getCustomer360: (id: string, includeInteractionId?:string, signal?:AbortSignal) => req<Customer360Response>(`api/v1/customers/${id}`+(includeInteractionId?'?include_interaction_id='+encodeURIComponent(includeInteractionId):''), {signal}),
   getDeskCustomers: (p: DeskQueryParams) => {
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(p)) {

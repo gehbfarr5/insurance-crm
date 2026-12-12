@@ -25,9 +25,9 @@
   overflow: hidden;
 }
 .task-list.today-rows > li:first-child { border-top: none; }
-.task-cards { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); }
+.task-cards { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr); }
 .task-grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,272px),1fr)); }
-.task-cards .today-task-row { align-items: flex-start; padding: 6px 0 6px 4px; }
+.task-cards .today-task-row { align-items: flex-start; padding: 8px 4px 8px 6px; border-radius: 12px; }
 .task-cards .today-result-row {
   align-self: stretch;
   flex-direction: column;

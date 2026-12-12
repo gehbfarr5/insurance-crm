@@ -11,7 +11,8 @@ import {req} from '../src/api.js';
 vi.mock('../src/api.js',async original=>({...await original<typeof import('../src/api.js')>(),req:vi.fn()}));
 afterEach(()=>{vi.clearAllMocks();vi.unstubAllGlobals();});
 const noop=()=>{};
-const base={query:{state:{status:'idle' as const},text:'记一笔跟进',setText:noop,run:vi.fn(),dismiss:noop},
+const base={query:{mentions:[],setMentions:noop,files:[],setFiles:noop,filesRef:{current:[]},
+  clearComposer:noop,prefill:()=>false,focusComposer:{current:false},state:{status:'idle' as const},text:'记一笔跟进',setText:noop,run:vi.fn(),dismiss:noop},
   disabled:false,onEvent:noop,onCustomer:noop,onCalendar:noop,onScreening:noop};
 type ElementProps={children?:ReactNode;onSubmit?:(e:FormEvent<HTMLFormElement>)=>void};
 function findForm(node:ReactNode):ElementProps['onSubmit']{

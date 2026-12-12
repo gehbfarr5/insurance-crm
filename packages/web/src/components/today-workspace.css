@@ -1014,6 +1014,23 @@ dialog.agent-chat {
   border-radius:10px; box-shadow:0 25px 50px -12px rgb(0 0 0 / .25);
   overflow:hidden; transition-duration:200ms;transition-timing-function:cubic-bezier(0,0,.2,1);
 }
+/* Center over the workspace, including the collapsed rail. */
+@media (min-width:768px) {
+  .ac-app-frame:has(.ac-sidebar[data-collapsed=false]) ~ dialog.agent-chat { inset-inline: var(--ac-sidebar-w) 8px; }
+  .ac-app-frame:has(.ac-sidebar[data-collapsed=true]) ~ dialog.agent-chat { inset-inline: var(--ac-sidebar-rail-w) 8px; }
+}
+@media (min-width:768px) and (min-height:800px) {
+  dialog.agent-chat { block-size: min(850px, calc(100dvh - 50px)); }
+}
+@media (max-width:767px) {
+  dialog.agent-chat {
+    inset: auto 0 0;
+    inline-size: 100%;
+    block-size: calc(100dvh - max(40px, env(safe-area-inset-top)));
+    padding-block-end: env(safe-area-inset-bottom);
+    border-radius: 16px 16px 0 0;
+  }
+}
 dialog.agent-chat:not([open]),dialog.agent-chat[data-closing]{transform:scale(.98)}
 @starting-style {dialog.agent-chat[open]:not([data-closing]){opacity:0;transform:scale(.98)}}
 .agent-chat-frame {
@@ -1022,7 +1039,7 @@ dialog.agent-chat:not([open]),dialog.agent-chat[data-closing]{transform:scale(.9
 .agent-chat-frame:has(>.crm-error) {grid-template-rows:auto minmax(0,1fr) auto auto;}
 .agent-chat-frame>.crm-error{margin:4px 16px;}
 .agent-chat-frame>header {
-  padding-inline:14px 8px; height:44px; display:flex; gap:4px; align-items:center;
+  padding-inline:14px 8px; height:48px; display:flex; gap:4px; align-items:center;
   border-bottom:.5px solid var(--border);
 }
 .agent-chat-frame>header strong { margin-right:auto; display:flex; align-items:center;gap:6px;font-weight:500; }
@@ -1036,7 +1053,7 @@ dialog.agent-chat:not([open]),dialog.agent-chat[data-closing]{transform:scale(.9
 .agent-quick-composer { min-width:0; margin:0 12px 12px; padding:10px; border:.5px solid var(--field-edge); border-radius:12px; background:var(--card); transition:box-shadow 300ms cubic-bezier(0,0,.2,1); }
 .agent-quick-composer:focus-within{border-color:var(--field-edge-hover);box-shadow:0 1px 2px rgb(0 0 0/.04), 0 6px 18px -6px rgb(0 0 0/.12)}
 .agent-quick-composer textarea { width:100%; display:block; resize:none; background:transparent; min-height:40px; max-height:min(128px,25dvh); overflow:auto; padding:2px 3px; font-size:14px;line-height:21px;}
-.agent-quick-composer>div {display:flex;align-items:center;gap:10px;margin-top:6px;}
+.agent-quick-composer>div:last-child {display:flex;align-items:center;gap:10px;margin-top:6px;}
 .agent-quick-composer select { padding:4px;background:transparent;border:none;border-radius:6px;color:var(--link);font-size:12px; }
 .agent-quick-composer select:hover{background:var(--hover)}
 .agent-quick-composer .ac-send-btn{margin-left:auto}

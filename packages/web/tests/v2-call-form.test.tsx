@@ -2,7 +2,7 @@ import {Children,isValidElement,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {CallResultInputSchema} from '@insurance-crm/shared';
-import {api,req} from '../src/api.js';
+import {api,req,ApiRequestError} from '../src/api.js';
 import {CallRecorder} from '../src/components/CallRecorder.js';
 import {changeCall,newCall,type CallDraft} from '../src/lib/call-queue.js';
 import {DEFAULT_FILTERS} from '../src/lib/desk-filters.js';
@@ -98,6 +98,42 @@ describe('外呼登记的实际提交路径',()=>{
     expect(callbacks.change).toHaveBeenLastCalledWith(expect.objectContaining({id:d.id,pending:true,requestId:expect.any(String)}));
     expect(callbacks.close).not.toHaveBeenCalled();
     expect(callbacks.saved).not.toHaveBeenCalled();
+  });
+  it.each(['not_committed',undefined] as const)('断网原编号重试 409，只解锁事务确认未写入的草稿 %s',async state=>{
+    const d={...newCall(c,'connected',origin),summary:'约周二回电',pending:true,requestId:crypto.randomUUID(),
+      next:{kind:'existing' as const,id:crypto.randomUUID(),expected_version:1,label:'回电'}};
+    vi.mocked(req).mockRejectedValueOnce(new ApiRequestError('原待办已变化',409,state));
+    const result=form(d,'按原编号核对');
+    await new Promise(resolve=>setTimeout(resolve,0));
+    expect(JSON.parse(String(vi.mocked(req).mock.calls[0]![1]?.body)).request_id).toBe(d.requestId);
+    expect(result.close).not.toHaveBeenCalled();
+    const last=result.change.mock.calls.at(-1)![0] as CallDraft;
+    if(state){
+      expect(last).toMatchObject({id:d.id,pending:false,summary:d.summary});
+      expect(last.requestId).toBeUndefined();
+      expect(last.next).toBeUndefined();
+    }else expect(last).toMatchObject({id:d.id,pending:true,requestId:d.requestId,next:d.next});
+  });
+  it('重放成功后读回原场次已更正，保留更新的结果并结束待核对',async()=>{
+    const member={campaign_id:crypto.randomUUID(),expected_updated_at:null,label:'周末场',reply:'accepted' as const};
+    const d={...newCall(c,'connected',origin),summary:'原答复',pending:true,requestId:crypto.randomUUID(),members:[member]};
+    const row={id:interactionId,customer_id:c.id,channel:'phone',summary:d.summary,outcome:'connected'};
+    vi.mocked(req).mockResolvedValueOnce({interaction:row,replayed:true});
+    vi.mocked(api.getCustomer360).mockResolvedValueOnce({interactions:[row],call_links:[
+      {interaction_id:interactionId,campaign_id:member.campaign_id,reply:'declined'}]} as unknown as Awaited<ReturnType<typeof api.getCustomer360>>);
+    const retry=form(d,'按原编号核对');
+    await vi.waitFor(()=>expect(retry.close).toHaveBeenCalledWith(expect.objectContaining({
+      verified:true,pending:false,replyChanged:true,interactionId}),false));
+    expect(req).toHaveBeenCalledTimes(1);
+  });
+  it('恢复待核对可以显式核对并下一位，未读回前不移动',async()=>{
+    const d={...newCall(c,'no_answer',origin),pending:true,requestId:crypto.randomUUID()};
+    const row={id:interactionId,customer_id:c.id,channel:'phone',summary:'未接',outcome:'no_answer'};
+    vi.mocked(req).mockResolvedValueOnce({interaction:row,replayed:true});
+    vi.mocked(api.getCustomer360).mockResolvedValueOnce({interactions:[row]} as unknown as Awaited<ReturnType<typeof api.getCustomer360>>);
+    const retry=form(d,'按原编号核对并下一位');
+    expect(retry.close).not.toHaveBeenCalled();
+    await vi.waitFor(()=>expect(retry.close).toHaveBeenCalledWith(expect.objectContaining({id:d.id,verified:true}),true));
   });
   it('同一分钟内选择秒数不同的原通话，保留补充内容，只写原编号，手动改时则清空匹配',async()=>{
     const draft={...newCall(c,'connected',origin),occurred:'2026-12-12T01:01:02.000Z',summary:'回电时间已确认'};

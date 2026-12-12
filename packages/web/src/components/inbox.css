@@ -62,7 +62,7 @@
 .inbox-section > header h2 { font-size: 14px; font-weight: 500; }
 .inbox-section > header h2 svg, .inbox-record > summary > svg { color: var(--muted-foreground); }
 .inbox-row, .inbox-record, .inbox-log-links { border-block-start: .5px solid var(--card-border); }
-.inbox-row, .inbox-record > summary { padding: 11px 8px; }
+.inbox-row, .inbox-record > summary { padding: 10px 20px; min-height: 52px; }
 .inbox-row > div { min-width: 0; }
 .inbox-row > button, .inbox-row > .crm-link { flex: none; }
 .inbox-row strong, .inbox-record strong { font-weight: 480; }
@@ -78,7 +78,7 @@
 }
 .inbox-record > summary::-webkit-details-marker { display: none; }
 .inbox-record[open] > summary > svg { transform: rotate(90deg); }
-.inbox-detail { padding: 0 8px 14px 31px; }
+.inbox-detail { padding: 0 20px 14px 43px; }
 .inbox-detail > :not(:first-child) { margin-block-start: 8px; }
 .inbox-meta, .inbox-empty, .inbox-record small, .inbox-row small {
   color: var(--muted-foreground);
@@ -127,7 +127,7 @@
   .inbox-top h1 { font-size: 18px; }
   .inbox-values { grid-template-columns: minmax(0,1fr); gap: 8px; }
   .inbox-values > div { display: grid; grid-template-columns: 74px minmax(0,1fr); gap: 8px; align-items: baseline; }
-  .inbox-row, .inbox-record > summary { padding-inline: 0; }
-  .inbox-detail { padding-inline: 0; }
+  .inbox-row, .inbox-record { margin-inline: -16px; }
+  .inbox-detail { padding-inline: 20px; }
   .inbox-log-links { padding-block: 0; }
 }

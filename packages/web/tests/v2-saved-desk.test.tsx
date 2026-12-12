@@ -37,6 +37,17 @@ describe('T12 · 固定名单的复核与占位',()=>{
     expect(rowState(paused,{},[])).toBe('不可拨');
   });
 
+  it('实时筛选移除已拨行、排序把第 50 位移至页首时不倒回首行',()=>{
+    const old=Array.from({length:50},(_,i)=>row(i+1));
+    const last=old[49]!, first=old[0]!, second=old[1]!;
+    const moved=[last,...old.slice(0,49)];
+    expect(nextRow(moved,last.id,{},[],{index:49,previousId:old[48]!.id})).toBeNull();
+    expect(nextRow(old.slice(1),first.id,{},[],{index:0,nextId:second.id})).toBe(second);
+    expect(nextRow(old.slice(1),first.id,{},[],{index:0})).toBe(second);
+    expect(nextRow([row(1),row(3,'changed'),row(4)],'archived',{},[],{index:1,originalPosition:2})?.original_position).toBe(4);
+    expect(nextRow([first,{...second,tags:['暂停电话']},last],first.id,{},[],{index:0,nextId:second.id})).toBe(last);
+  });
+
   it('表格和列表同序呈现归档客户，归档占位可重新定位，连续处理跳过改号',()=>{
     vi.stubGlobal('localStorage',{getItem:()=>null});
     const before=row(37), changed=row(39,'changed'), next=row(40);

@@ -39,10 +39,16 @@ export function assertPhone(row: Interaction | undefined, customerId: string): I
   return row;
 }
 
+// These checks run after receipt lookup, before committing the confirmation.
+// Receipt mismatches and existing source calls must never carry this marker.
+export class StaleCallChoice extends ConflictError {}
+export class InvalidCallChoice extends ValidationError {}
+export class MissingCallChoice extends NotFoundError {}
+
 export function ensureExisting(task: Followup | undefined, customerId: string, version?: number): Followup {
-  if (!task || task.customer_id !== customerId) throw new ValidationError('请关联同一客户的原待办');
-  if (task.status !== 'open') throw new ConflictError('原待办已结束，请重新核对');
-  if (version !== undefined && version !== task.version) throw new ConflictError('原待办已变更，请重新核对');
+  if (!task || task.customer_id !== customerId) throw new InvalidCallChoice('请关联同一客户的原待办');
+  if (task.status !== 'open') throw new StaleCallChoice('原待办已结束，请重新核对');
+  if (version !== undefined && version !== task.version) throw new StaleCallChoice('原待办已变更，请重新核对');
   return task;
 }
 
@@ -57,11 +63,11 @@ export function prepareMember(
   event: Pick<Campaign, 'id' | 'status'> | undefined, previous: CampaignMember | undefined,
   call: Interaction, selected: CallResultInput['members'][number],
 ) {
-  if (!event) throw new NotFoundError('未找到指定活动');
-  if (event.status !== 'active' && event.status !== 'draft') throw new ConflictError('活动已结束或已取消，请重新核对');
-  if (call.outcome === 'no_answer') throw new ValidationError('未接通不能登记场次答复');
+  if (!event) throw new MissingCallChoice('未找到指定活动');
+  if (event.status !== 'active' && event.status !== 'draft') throw new StaleCallChoice('活动已结束或已取消，请重新核对');
+  if (call.outcome === 'no_answer') throw new InvalidCallChoice('未接通不能登记场次答复');
   const expected = selected.expected_updated_at ? new Date(selected.expected_updated_at).toISOString() : null;
-  if (expected !== (previous?.updated_at ?? null)) throw new ConflictError('活动成员已变化，请重新核对');
+  if (expected !== (previous?.updated_at ?? null)) throw new StaleCallChoice('活动成员已变化，请重新核对');
   const member = previous ?? newMember(event.id, call.customer_id);
   const stage = ['screened_in', 'screened_out', 'imported'].includes(member.stage) ? 'invited' as const : member.stage;
   return { ...member, stage, invite_reply: selected.reply,

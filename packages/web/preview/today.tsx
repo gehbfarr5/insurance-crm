@@ -8,7 +8,7 @@ import { DEFAULT_FILTERS } from '../src/lib/desk-filters.js';
 import { btn, btnGhost, btnPrimary } from '../src/lib/ui.js';
 import { TodayDetail } from '../src/components/TodayDetail.js';
 import { TaskCheck } from '../src/components/TaskCheck.js';
-import type { TodayQuery } from '../src/lib/useTodayQuery.js';
+import { useTodayQuery, type TodayQuery } from '../src/lib/useTodayQuery.js';
 import '../src/index.css';
 import '../src/workbench.css';
 import '../src/components/today-workspace.css';
@@ -25,7 +25,7 @@ type State = typeof states[number][0];
 const sampleRequest = { text: '看看接下来的工作安排' };
 
 function ComponentPreview() {
-  const [text, setText] = useState('');
+  const composer = useTodayQuery();
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [feedback, setFeedback] = useState('');
   const [state, setState] = useState<State>('idle');
@@ -51,9 +51,9 @@ function ComponentPreview() {
     : { kind: 'calendar', from: '2026-12-03', through: '2026-12-16',
       calendar: { status: 'ready', last_success_at: '2026-12-03T01:00:00Z', items: state === 'ready' ? [sampleEvent] : [] } };
   const query: TodayQuery = {
-    text, setText, dismiss: () => setState('idle'),
+    ...composer, dismiss: () => setState('idle'),
     run: async request => {
-      setText(request.text);
+      composer.setText(request.text);
       setScreening(/筛客|筛选/.test(request.text));
       setState('ready');
     },

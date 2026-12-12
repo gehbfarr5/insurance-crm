@@ -36,6 +36,7 @@ function queryInstructions(day: string) {
     '日程格式为 {"kind":"calendar","from":"YYYY-MM-DD","through":"YYYY-MM-DD"}。仅给实际查询的日期；地点或具体事项等额外过滤无法执行时，改为澄清。',
     '筛客格式为 {"kind":"screening","filters":{"address_query":"白云","min_age":45,"max_age":60,"call_filter":"exclude_7d"}}。',
     '筛选字段仅可用 address_query（住宅地址关键词，白云区等行政区可省略末尾的区）、gender（男或女）、min_age、max_age、min_premium、max_premium、call_filter（never_called、exclude_7d、exclude_rejected、invited）、view（today 今天跟进、overdue 逾期跟进、priority 重点、next_week 下周联系、contacted 本周已联系、contacted_7d 近七天已联系、no_contact_30d 满三十天未回访、never_contacted 从未有效联系、orphan 孤儿单、vip_dormant 重点客户满三十天未回访）。保费单位为元。',
+    'invited 表示曾邀约，含场次答复。仅查答应、出席或成交时请澄清，不能用曾邀约替代。',
     '只输出用户明确指定的筛选字段，不能自行添加、忽略或替换筛选条件。没有明确可执行条件、请求写入、请求未支持的筛选或查询、或存在歧义时，必须输出 {"kind":"clarify","question":"一句中文澄清提示"}。',
     '所有字段不适用时都省略，不填 null、空字符串或额外字段。',
   ].join('\n');
@@ -67,6 +68,7 @@ function manualQuery(text:string, day:string):TodayQueryIntent {
     return {kind:'screening',filters:{call_filter:'exclude_7d'}};
   if(/^(?:下周联系|下周要联系)(?:的?客户)?$/.test(line))return {kind:'screening',filters:{view:'next_week'}};
   if(/^(?:已联系|本周已联系)(?:的?客户)?$/.test(line))return {kind:'screening',filters:{view:'contacted'}};
+  if(/^(?:已邀约|曾邀约)(?:的?客户)?$/.test(line))return {kind:'screening',filters:{call_filter:'invited'}};
   if(/^孤儿单(?:客户)?$/.test(line))return {kind:'screening',filters:{view:'orphan'}};
   const premium=/^([\u4e00-\u9fa5]{2,6}区)?(?:总)?保费(\d{1,6})万以上近(?:7|七)天(?:没|没有|未)外呼的?客户$/.exec(line);
   if(premium)return {kind:'screening',filters:{...(premium[1]?{address_query:premium[1]}:{}),min_premium:Number(premium[2])*10000,call_filter:'exclude_7d'}};

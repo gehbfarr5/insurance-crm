@@ -1,4 +1,4 @@
-import { businessDay, type Customer, type Followup, type FollowupView } from '@insurance-crm/shared';
+import { businessDay, EMPTY_CALL_STATS, type CallStats, type Customer, type Followup, type FollowupView } from '@insurance-crm/shared';
 import { createHash } from 'node:crypto';
 
 type Touch = { channel: string; outcome: string; record_kind?: string | null };
@@ -24,6 +24,12 @@ export function effectiveContact(row: Touch) {
     (row.channel !== 'wechat' && row.outcome === 'invited');
 }
 
+/** Invitations describe customers. Extra events never add calls, acceptances or attendance. */
+export function includeInvitations(stats: Map<string,CallStats>, invited: Iterable<string>) {
+  for (const id of invited) stats.set(id, {...(stats.get(id) ?? EMPTY_CALL_STATS), ever_invited:true});
+  return stats;
+}
+
 export function factFor(map: Map<string,CustomerFacts>, id: string) {
   let row = map.get(id);
   if (!row) {
@@ -43,10 +49,11 @@ export function memoryFacts(
   const facts = new Map<string,CustomerFacts>();
   for (const c of calls) {
     const time = Date.parse(c.occurred_at);
-    if (!Number.isFinite(time) || time > now.getTime()) continue;
+    // Keep a recorded attempt out of "never called" even if the device
+    // clock runs ahead. Effective contact still requires an elapsed time.
     const f = factFor(facts,c.customer_id);
     if (c.channel === 'phone') f.called = true;
-    if (!effectiveContact(c)) continue;
+    if (!Number.isFinite(time) || time > now.getTime() || !effectiveContact(c)) continue;
     if (!f.lastContactAt || time > Date.parse(f.lastContactAt)) f.lastContactAt = new Date(time).toISOString();
     if (range && time >= (range.start ?? -Infinity) && time < (range.endExclusive ?? Infinity)) {
       f.contactedInRange = true;
@@ -112,6 +119,10 @@ export function byProfile(a: Profile,b: Profile) {
   return (b.total_premium ?? 0) - (a.total_premium ?? 0) ||
     a.name.localeCompare(b.name,'zh-CN') || a.id.localeCompare(b.id);
 }
-export function selectionKey(ids: string[]) {
-  return createHash('sha256').update(ids.join('\n')).digest('hex');
+/** A preview commits to every position, including customers on later pages.
+ *  Phone marks are keyed digests and stay server-side. */
+export function selectionKey(rows: Array<{id:string; version:number; phoneMark:string}>) {
+  const hash = createHash('sha256').update('screening-v2');
+  for (const {id,version,phoneMark} of rows) hash.update(JSON.stringify([id,version,phoneMark]));
+  return hash.digest('hex');
 }

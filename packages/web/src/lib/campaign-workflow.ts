@@ -71,13 +71,17 @@ export function nextTask(draft:FollowupDraft):NextStep {
   return {kind:'new', title:draft.title.trim(), action_type:draft.action_type, due_at:dueAt(draft.day,draft.time)};
 }
 
-export function invited(member:Member) {
+function currentInvitation(member:Member) {
   return Boolean(member.invite_reply || member.stage==='invited');
+}
+
+export function invited(member:Member) {
+  return currentInvitation(member) || member.ever_invited === true;
 }
 
 export function mayNeedNotice(member:Member) {
   if (member.invite_reply==='declined' || member.invite_reply==='withdrawn') return false;
-  return invited(member) || !!member.invite_result?.trim();
+  return currentInvitation(member) || !!member.invite_result?.trim();
 }
 
 export function groupMember(member:Member) {
@@ -85,7 +89,7 @@ export function groupMember(member:Member) {
   if (member.attendance?.outcome==='not_attended') return 'missed';
   if (member.invite_reply==='declined' || member.invite_reply==='withdrawn' || member.stage==='screened_out' || member.stage==='closed') return 'out';
   if (member.invite_reply==='accepted') return 'accepted';
-  if (invited(member)) return 'invited';
+  if (currentInvitation(member)) return 'invited';
   return 'candidate';
 }
 export const lanes = {

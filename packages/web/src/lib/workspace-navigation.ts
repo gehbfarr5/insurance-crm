@@ -68,7 +68,7 @@ export function workspaceBackLabel(route: WorkspaceRoute | undefined): string {
   }
 }
 
-export function useWorkspaceNavigation(initial: WorkspaceRoute) {
+export function useWorkspaceNavigation(initial: WorkspaceRoute, onLeave: () => void) {
   const [entry, setEntry] = useState<Entry>(() => ({
     id: entryId(), route: initial, parent: null, position: startPosition,
   }));
@@ -114,6 +114,7 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
       const target = found ?? root.current;
       if (!found) window.history.replaceState({ ...event.state, [historyKey]: target.id }, '');
       if (target.id === current.current.id) return;
+      onLeave();
       rememberPosition();
       current.current = target;
       restoringList.current = target.route.page === 'desk' && !target.route.customerId ? target.id : null;
@@ -124,7 +125,7 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
       window.removeEventListener('popstate', pop);
       window.history.scrollRestoration = previousRestoration;
     };
-  }, [rememberPosition]);
+  }, [rememberPosition, onLeave]);
 
   useLayoutEffect(() => {
     const { position, route } = current.current;
@@ -133,16 +134,29 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
 
   const replace = useCallback((route: WorkspaceRoute, expectedEntry?: string) => {
     if (expectedEntry !== undefined && expectedEntry !== current.current.id) return;
-    const updated = { ...current.current, route };
+    // replace() keeps the history ID even when the person, filters or batch change.
+    onLeave();
+    // When stepping through profiles, Back should show the page containing
+    // the current person. Never mutate a parent from another workspace/list.
+    const before = current.current;
+    const parent = before.parent && entries.current.get(before.parent);
+    if (parent && parent.route.page === 'desk' && !parent.route.customerId &&
+        before.route.page === 'desk' && before.route.customerId && route.page === 'desk' &&
+        parent.route.list === before.route.list && route.list !== before.route.list) {
+      parent.route = { ...parent.route, list: route.list };
+      parent.position = { ...parent.position, listTop: 0, windowTop: 0 };
+    }
+    const updated = { ...before, route };
     restoringList.current = null;
     entries.current.set(updated.id, updated);
     if (root.current.id === updated.id) root.current = updated;
     current.current = updated;
     setEntry(updated);
-  }, []);
+  }, [onLeave]);
 
   const open = useCallback((route: WorkspaceRoute) => {
     if (returning.current) return;
+    onLeave();
     const prior = current.current;
     rememberPosition();
     const keepTodayPosition = route.page === 'today' && route.location.detail &&
@@ -156,7 +170,7 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
     current.current = next;
     restoringList.current = showList ? next.id : null;
     setEntry(next);
-  }, [rememberPosition]);
+  }, [rememberPosition, onLeave]);
 
   const back = useCallback((fallback: WorkspaceRoute) => {
     if (returning.current) return;
@@ -164,9 +178,10 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute) {
       replace(fallback);
       return;
     }
+    onLeave();
     returning.current = true;
     window.history.back();
-  }, [replace]);
+  }, [replace, onLeave]);
 
   const previous = entry.parent ? entries.current.get(entry.parent)?.route : undefined;
   return { route: entry.route, entryId: entry.id, previous, list, onListReady, open, replace, back };

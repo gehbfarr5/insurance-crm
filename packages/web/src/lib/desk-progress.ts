@@ -29,10 +29,24 @@ export function rowState(c:DeskCustomer,progress:ProgressMap[string]|undefined,d
   const old=drafts.find(r=>r.person?.id===c.id);
   return old?(old.pending?'待核对':'待补录'):progress?.[c.id]??(phoneRestriction(c)?'不可拨':c.phone_review?'待核号':'');
 }
-export function nextRow(items:DeskCustomer[],afterId:string,progress:ProgressMap[string]|undefined,drafts:CallDraft[]){
+export function nextRow(
+  items:DeskCustomer[], afterId:string, progress:ProgressMap[string]|undefined,
+  drafts:CallDraft[], cursor?:CallDraft['cursor'],
+) {
+  const available=(c:DeskCustomer)=>c.id!==afterId && directDial(c) && !rowState(c,progress,drafts);
   const index=items.findIndex(c=>c.id===afterId);
-  if(index<0)return null;
-  return items.slice(index+1).find(c=>!phoneRestriction(c) && !rowState(c,progress,drafts))??null;
+  if(!cursor)return index<0 ? null : items.slice(index+1).find(available)??null;
+  const {originalPosition,nextId,previousId}=cursor;
+  if(originalPosition!==undefined){
+    return items.find(c=>(c.original_position??0)>originalPosition && available(c))??null;
+  }
+  // Live filters can drop the saved row, and sorting by calls can move it
+  // to the top. Resume from the old neighbours, never the new sort position.
+  const next=items.findIndex(c=>c.id===nextId);
+  if(next>=0)return items.slice(next).find(available)??null;
+  const previous=items.findIndex(c=>c.id===previousId);
+  const start=previous>=0 ? previous+1 : cursor.index+Number(index>=0 && index<=cursor.index);
+  return items.slice(start).find(available)??null;
 }
 export function rememberAnchor(location:DeskLocation,id:string,position?:number){
   saveOrigin(anchorStorageKey,{id,key:batchKey(location),offset:location.offset,position});

@@ -295,6 +295,8 @@ export const CampaignMemberSchema = z.object({
   stage: z.enum(CAMPAIGN_STAGES).default('imported'),
   call_attempts: z.number().int().default(0),
   last_call_at: z.string().nullable().default(null),
+  /** Read-only roster evidence for this event. Older servers may omit it. */
+  ever_invited: z.boolean().optional(),
   invite_reply: InviteReplySchema.nullable().optional(),
   notified_at: z.string().datetime({offset:true}).nullable().optional(),
   invite_result: z.string().nullable().default(null),

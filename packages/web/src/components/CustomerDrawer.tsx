@@ -642,7 +642,7 @@ export function CustomerDrawer({
                                     <span className="tnum text-[12px] text-[color:var(--muted-foreground)]">
                                       {fmtDateTime(it.occurred_at)}
                                     </span>
-                                    {it.outcome !== 'attended' && it.outcome !== 'not_attended' && it.record_kind !== 'member_review' && (
+                                    {it.outcome !== 'attended' && it.outcome !== 'not_attended' && it.record_kind !== 'member_review' && !detail?.call_links?.some(link=>link.interaction_id===it.id) && (
                                       <button
                                         type="button"
                                         onClick={() => handleDeleteInteraction(it)}
@@ -660,7 +660,7 @@ export function CustomerDrawer({
                                 <div className="mt-1 flex flex-wrap items-center gap-3">
                                   {detail?.call_links?.filter(l=>l.interaction_id===it.id).map(l=>
                                     <button className="crm-link text-[12px]" key={l.member_id} onClick={()=>onCampaign(l.campaign_id)}>
-                                      {campaigns.find(c=>c.id===l.campaign_id)?.name??'关联活动'} · {replies[l.reply as Reply]??l.reply}</button>)}
+                                      {campaigns.find(c=>c.id===l.campaign_id)?.name??'关联活动'} · 本次答复 · {replies[l.reply as Reply]??l.reply}</button>)}
                                   {detail?.followup_links?.filter(l=>l.interaction_id===it.id).map(l=>{
                                     const task=detail.followups.find(f=>f.id===l.followup_id);
                                     return task?<button key={l.followup_id} className="crm-link text-[12px]" onClick={()=>setDetailTab('tasks')}>{task.title} · {task.status==='done'?'已履约':task.status==='cancelled'?'已取消':'待跟进'}</button>:null;

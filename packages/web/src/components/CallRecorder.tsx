@@ -110,6 +110,7 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
       onChange(processing);
       let interactionId=original;
       let followupId:string|undefined;
+      let replayed=false;
       if(legacy && next.outcome){
         const result=await api.logInteraction(c.id,{crm_only:true,channel:'phone',source_call_id:next.id,
           occurred_at:next.occurred,outcome:next.outcome,summary:next.summary.trim()||callLabels[next.outcome]});
@@ -117,12 +118,13 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
         if(result.interaction.customer_id!==c.id)throw new Error('旧版通话与原客户不符，请核对。');
         interactionId=result.interaction.id;
       }else if(!original || attach){
-        const result=await req<{interaction:Interaction;followup?:Followup}>('api/v1/customers/'+c.id+'/call-results',{
+        const result=await req<{interaction:Interaction;followup?:Followup;replayed?:boolean}>('api/v1/customers/'+c.id+'/call-results',{
           method:'POST',body:JSON.stringify(followupRequest(processing))
         });
         accepted=true;
         interactionId=result.interaction.id;
         followupId=result.followup?.id;
+        replayed=result.replayed===true;
         if(result.interaction.customer_id!==c.id || (original&&interactionId!==original))throw new Error('回执与原客户或通话不符，请核对。');
       }
       if(!interactionId)throw new Error('未取得原通话编号。');
@@ -135,18 +137,30 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
       if(!row || (!original&&(row.outcome!==next.outcome || row.summary!==(next.summary.trim()||callLabels[next.outcome as CallOutcome]))))throw new Error('通话尚未核实，请保留本次编号。');
       if(append&&!detail.interaction_annotations?.some(a=>a.interaction_id===interactionId&&a.text===append&&a.id===processing.annotationId))
         throw new Error('尚未核对到原通话的补充内容。');
-      if(next.members?.some(m=>!detail.call_links?.some(l=>l.interaction_id===interactionId&&l.campaign_id===m.campaign_id&&l.reply===m.reply)))
-        throw new Error('通话已登记，待核对场次关联。');
+      let replyChanged=false;
+      for(const m of next.members??[]){
+        const link=detail.call_links?.find(l=>l.interaction_id===interactionId && l.campaign_id===m.campaign_id);
+        if(!link || (link.reply!==m.reply && !replayed))throw new Error('通话已登记，待核对场次关联。');
+        // An exact receipt replay verifies the old submission. A newer edit to
+        // this same call and event must survive the retry.
+        if(link.reply!==m.reply)replyChanged=true;
+      }
       if(next.next && (!followupId||!detail.followups.some(f=>f.id===followupId&&f.customer_id===c.id)
         || !detail.followup_links?.some(l=>l.interaction_id===interactionId&&l.followup_id===followupId)))throw new Error('通话已登记，待核对回电任务。');
       onSaved();
-      onClose({...processing,pending:false,verified:true,interactionId},nextPerson);
+      onClose({...processing,pending:false,verified:true,interactionId,...(replyChanged?{replyChanged}: {})},nextPerson);
     }catch(e){
-      if(!accepted && !d.pending && e instanceof ApiRequestError && [400,403,404,409,422].includes(e.status)){
+      // A generic 409 can mean a duplicate receipt. Only the call transaction
+      // can distinguish that from a rolled-back task or member selection.
+      const rejected = !accepted && processing.pending && e instanceof ApiRequestError &&
+        ((processing.requestId && e.writeState==='not_committed') ||
+          (!d.pending && [400,403,404,422].includes(e.status)));
+      if(rejected){
         onChange({...processing,pending:false,requestId:undefined,members:[],next:undefined});
+        setExpand(true);
         setReload(n=>n+1);
-      }
-      setError(message(e));
+        setError(message(e)+'。本次未写入，请重新选择场次和回电后保存。');
+      }else setError(message(e)+(processing.pending?'。待核对，请保留原编号。':''));
     }finally{lock.current=false;setBusy(false)}
   }
   const canSave=!!d.person && !!(d.interactionId?(d.annotation?.trim()||linked):d.outcome) && !busy;
@@ -229,7 +243,7 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
         {!locked&&<button className={btn} onClick={()=>onClose(d,false,true)}>{isOpen?'放弃补充':'未拨出／跳过'}</button>}
         <button className={btn} onClick={()=>onClose(d,!!d.person&&!locked)}>{d.pending?'稍后核对':'稍后补录'}</button>
         <button className={btn} disabled={!canSave} onClick={()=>void save()}>{busy?'核对中…':d.pending?'按原编号核对':isOpen?'保存补充':'保存'}</button>
-        {!d.pending && d.origin && <button className={btnPrimary} disabled={!canSave} onClick={()=>void save(true)}>保存并下一位</button>}
+        {d.origin && <button className={btnPrimary} disabled={!canSave} onClick={()=>void save(true)}>{d.pending?'按原编号核对并下一位':'保存并下一位'}</button>}
       </div>
     </div>
   </dialog>

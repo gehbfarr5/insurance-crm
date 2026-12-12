@@ -142,9 +142,92 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
 .crm-desk .ac-split-tabs{overflow-x:auto;gap:22px;white-space:nowrap}
 .crm-desk .ac-split-tabs>*{flex:none}
 .crm-desk .ac-split-topbar {height:auto;flex-wrap:wrap;padding-block:6px}
-.crm-desk .v2-card-scroll{overscroll-behavior:contain}
-.crm-desk .v2-desk-table{table-layout:fixed}
-.v2-desk-table tbody td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.crm-desk .v2-card-scroll { overscroll-behavior: contain; }
+.v2-card-scroll[aria-busy="true"] { opacity: .6; }
+.v2-list-row {
+  border-bottom: .5px solid var(--card-border);
+  font-size: 13px;
+}
+.v2-list-heading {
+  display: grid;
+  grid-template-columns: minmax(132px, 1fr) minmax(0, 1fr) auto auto 40px;
+  align-items: center;
+  gap: 8px;
+  min-height: 55px;
+  padding-inline: 12px;
+}
+.v2-list-heading .desk-customer-name {
+  min-width: 0;
+  text-align: start;
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.v2-list-address, .v2-list-heading small {
+  color: var(--muted-foreground);
+  font-weight: 400;
+  font-size: 12px;
+}
+.v2-list-heading > button { min-height: 40px; cursor: pointer; }
+.v2-list-heading > button:focus-visible { outline-offset: -2px; }
+.v2-list-heading > button.tnum { max-width: min(42vw, 220px); }
+.v2-desk-table button.tnum { max-width: 100%; }
+.v2-list-heading > button.tnum span, .v2-desk-table button.tnum span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 16px;
+}
+.v2-list-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+.v2-list-details:not([hidden]) {
+  display: grid;
+  padding: 4px 12px 12px;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.v2-list-details .call-summary-line { white-space: normal; overflow-wrap: anywhere; }
+@media (hover:hover) {
+  .v2-list-row:hover { background: var(--hover); }
+  .v2-list-heading .desk-customer-name:hover > span { text-decoration: underline; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .v2-list-toggle svg { transition: transform var(--motion-base) var(--ui-ease); }
+  .v2-list-row { transition: background-color var(--motion-fast) var(--ui-ease); }
+}
+@media (max-width: 900px) {
+  .v2-list-address { display: none; }
+  .v2-list-heading { grid-template-columns: minmax(0, 1fr) auto auto 40px; gap: 6px; padding-inline: 8px; }
+}
+@media (max-width: 526px) {
+  .v2-list-row[data-expanded=false] .v2-list-actions [data-outcome]:not([data-outcome="no_answer"]) { display: none; }
+  /* Keep the phone and 未接 targets fixed while revealing the other outcomes. */
+  .v2-list-actions, .v2-list-actions > div { display: contents; }
+  .v2-list-actions [data-outcome="rejected"] { grid-area: 2 / 1; }
+  .v2-list-actions [data-outcome="invited"] { grid-area: 2 / 2; }
+  .v2-list-actions [data-outcome]:not([data-outcome="no_answer"]) { margin-block-end: 4px; }
+  .v2-list-toggle { grid-area: 1 / 4; }
+  .v2-list-heading { grid-template-rows: minmax(55px, auto); }
+}
+@media (max-width: 359px) {
+  .v2-list-heading { gap: 4px; padding-inline: 6px; }
+  .v2-list-heading > .tnum { padding-inline: 3px; }
+}
+.crm-desk .v2-desk-table { table-layout: fixed; }
+.v2-desk-table tbody td {
+  padding-block: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v2-desk-table tbody td :is(.crm-control, .crm-field) { min-block-size: 28px; }
+.v2-desk-table tbody td :is(.desk-customer-name, button.tnum) { min-height: 32px; cursor: pointer; }
+@media (max-width: 767px), (pointer:coarse) {
+  .v2-desk-table tbody td :is(.crm-control, .crm-field, .desk-customer-name, button.tnum) {
+    min-block-size: 39px;
+    border-radius: var(--control-radius);
+  }
+  .v2-desk-table tbody td .desk-customer-name { min-inline-size: min(42px, 100%); }
+  .v2-desk-table .v2-table-bio { overflow: hidden; text-overflow: ellipsis; }
+}
 .v2-desk-table tr[data-current] td,.v2-card-scroll [data-current]{background:var(--kbd-bg)}
 .v2-desk-table tr[data-current] td:first-child,.v2-card-scroll [data-current]{box-shadow:inset 2px 0 var(--foreground)}
 .crm-desk [data-customer-id]{scroll-margin-top:48px}
@@ -192,7 +275,39 @@ dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow
 .v2-view-counts button[aria-pressed="true"]{box-shadow:inset 0 -2px var(--foreground)}
 .v2-view-counts strong{font-size:24px;line-height:1.25;letter-spacing:-.04em;font-weight:500;font-variant-numeric:tabular-nums;color:var(--foreground)}
 .v2-view-counts span{white-space:nowrap}
-@media(max-width:767px),(max-height:660px){
+.crm-desk-header { padding: 6px 8px; }
+.crm-desk-header > div:first-child { display: flex; align-items: center; gap: 8px; }
+.crm-desk .crm-screenings {
+  padding: 6px 12px;
+  border-block-end: .5px solid var(--card-border);
+  background: var(--background);
+  overflow-wrap: anywhere;
+}
+@media (max-width:767px) {
+  .v2-view-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 1px;
+    background: var(--card-border);
+  }
+  .v2-view-counts button { background: var(--background); }
+  .v2-view-counts button:nth-child(even) { border-inline-end: 0; }
+  .v2-view-counts strong { font-size: 20px; }
+  .crm-desk .crm-desk-header { padding: 1px 8px 2px; gap: 2px; }
+  .crm-desk-header .crm-segmented { padding: 0; border: 0; flex-wrap: nowrap; }
+  .crm-desk-header :is(.crm-choice,.crm-control), .crm-desk .crm-screenings .crm-control { padding-inline: 7px; }
+  .crm-desk .crm-desk-filter-toolbar { padding: 2px 8px; }
+  .crm-desk .crm-desk-filter-toolbar :is(input, select) { min-height: 40px; font-size: 16px; }
+  .crm-desk .crm-screenings { padding: 4px 8px; }
+  .crm-desk .crm-desk-filter-tools { min-width: 0; }
+}
+@media (min-width: 384px) and (max-width: 767px) {
+  .crm-desk .crm-desk-filter-toolbar:has(option[value="all"]:checked) {
+    display: grid;
+    grid-template-columns: minmax(96px, 26%) minmax(0, 1fr);
+  }
+  .crm-desk-filter-tools input::placeholder { font-size: 12px; }
+}
+@media(max-height:660px){
   .v2-view-counts button{height:60px;gap:3px;padding:5px 9px;font-size:12px}
   .v2-view-counts strong{font-size:18px}
 }

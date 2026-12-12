@@ -1,6 +1,6 @@
 import { phoneRestriction, type Customer, type DeskCustomer, RAPPORT_TAGS } from '@insurance-crm/shared';
 import { Phone, Star } from 'lucide-react';
-import { useState,type Ref } from 'react';
+import { useState, useSyncExternalStore, type Ref } from 'react';
 import {
   fmtDateTime,
   fmtMoney,
@@ -87,7 +87,7 @@ export function DialLink({
   }
   const verify = customer.phone_review === 'changed' ? '号码已变' : customer.phone_review ? '旧名单未记号码' : '';
   return (
-    <button type="button"
+    <button type="button" data-direct-dial={verify ? undefined : customer.id}
       onClick={(e) => {
         e.stopPropagation();
         if (verify && !window.confirm(verify+'。请核对「'+customer.name+'」的现用号码 '+customer.primary_phone+'，确认无误后拨号。')) return;
@@ -113,6 +113,17 @@ export function UnavailableRow({position,onContinue}:{position:number;onContinue
   </div>;
 }
 
+const mobileWidth = '(max-width: 767px)';
+function subscribeWidth(change: () => void) {
+  const query = window.matchMedia(mobileWidth);
+  query.addEventListener('change', change);
+  return () => query.removeEventListener('change', change);
+}
+
+export function useMobileDesk() {
+  return useSyncExternalStore(subscribeWidth, () => window.matchMedia(mobileWidth).matches, () => false);
+}
+
 export function DeskTable({
   items, anchor, states, hidden, unavailable, onContinue,
   loading,
@@ -131,6 +142,7 @@ export function DeskTable({
   onDial: (c: DeskCustomer) => boolean;
   onChangeStage: (c: DeskCustomer, tag: Customer['rapport_tag']) => void;
 }) {
+  const mobile = useMobileDesk();
   const [widths,setWidths]=useState<Record<string,number>>(()=>{
     try{return JSON.parse(localStorage.getItem('crm.v2.widths')||'{}')??{}}catch{return {}}
   });
@@ -142,11 +154,11 @@ export function DeskTable({
     });
   }
   const fields:[string,number,(c:DeskCustomer)=>React.ReactNode][]=[
-    ['客户',266,c=><div className="flex items-center gap-1.5">
+    ['客户',mobile ? 180 : 266,c=><div className="flex items-center gap-1.5">
       {c.original_position&&<small className="text-[color:var(--muted-foreground)]">{c.original_position}</small>}
       <button type="button" className="desk-customer-name truncate text-left hover:underline" onClick={e=>{e.stopPropagation();onOpen(c,e.detail>0)}}>{c.name}</button>
       {c.visit_priority==='high'&&<Star size={14} className="shrink-0 text-[color:var(--warning)]" aria-label="重点"/>}
-      <small>{[c.gender!=='未知'?c.gender:'',c.age!=null?c.age+'岁':''].filter(Boolean).join(' ')}</small>
+      <small className="v2-table-bio">{[c.gender!=='未知'?c.gender:'',c.age!=null?c.age+'岁':''].filter(Boolean).join(' ')}</small>
       {states.get(c.id)&&<small className="v2-progress">{states.get(c.id)}</small>}
     </div>],
     ['拨号',155,c=><DialLink customer={c} onDial={onDial} compact/>],

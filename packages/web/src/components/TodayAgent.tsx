@@ -36,7 +36,7 @@ import type {
 import { FOLLOWUP_VIEW_LABELS } from '@insurance-crm/shared/desk';
 import { api } from '../api.js';
 import { clock, dayKey, dayLabel, eventDay, eventKey, eventTime } from '../lib/today-date.js';
-import type { TodayQuery } from '../lib/useTodayQuery.js';
+import type { AttachedFile, TodayQuery } from '../lib/useTodayQuery.js';
 import { AgentSendButton } from './AgentSendButton.js';
 import { IntakePanel, intakeDraftSummaries, type IntakeStart } from './IntakePanel.js';
 import { composeText, looksLikeWriteIntent, TEXT_LIMIT } from '../lib/intake-draft.js';
@@ -50,7 +50,7 @@ const calls = {
   never_called: '从未外呼',
   exclude_7d: '排除近 7 天已外呼',
   exclude_rejected: '排除曾拒绝',
-  invited: '曾应邀',
+  invited: '已发出邀约',
 };
 
 const PROVIDER_OPTIONS: ReadonlyArray<{ id: Provider; label: string }> = [
@@ -88,30 +88,11 @@ function screeningLabels(f: TodayScreeningFilters) {
   return [f.view && FOLLOWUP_VIEW_LABELS[f.view], f.address_query && '住宅地址含「' + f.address_query + '」', f.gender, age, premium, f.call_filter && calls[f.call_filter]].filter(Boolean);
 }
 
-type AttachedFile = {
-  id: string;
-  name: string;
-  size: number;
-  kind: 'image' | 'text' | 'file';
-  thumbUrl?: string;
-  textExcerpt?: string;
-  reading?: boolean;
-  error?: string;
-};
-
-type MentionedCustomer = {
-  id: string;
-  name: string;
-  meta: string;
-  phone?: string;
-};
-
 type PopoverKind = null | 'plus' | 'mention' | 'skills' | 'model';
 
 type Props = {
   query: TodayQuery;
   disabled: boolean;
-  prefill?: { seq: number; text: string } | null;
   onEvent: (event: CalendarEntry, trigger: MouseEvent<HTMLButtonElement>) => void;
   onCustomer: (id: string) => void;
   onScreening: (filters: TodayScreeningFilters, selectionKey?: string) => void;
@@ -197,21 +178,21 @@ export function QueryContent({
   </>;
 }
 
-export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Props) {
+export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
   const heading = useId();
   const prompt = useId();
   const resultTitle = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const { state, text, setText, run, dismiss } = query;
+  const { state, text, setText, run, dismiss, mentions, setMentions, files, setFiles,
+    filesRef, clearComposer, focusComposer } = query;
 
   useEffect(() => {
-    if (!prefill || !prefill.text) return;
-    setText(prefill.text);
-    field.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (!focusComposer.current) return;
+    focusComposer.current = false;
     field.current?.focus({ preventScroll: true });
-  }, [prefill, setText]);
+  }, [focusComposer]);
 
   // Rotating placeholder example
   const [exIdx, setExIdx] = useState(0);
@@ -257,7 +238,6 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
   const [mentionQuery, setMentionQuery] = useState('');
   const [mentionResults, setMentionResults] = useState<Customer[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
-  const [mentions, setMentions] = useState<MentionedCustomer[]>([]);
   useEffect(() => {
     if (openPop !== 'mention' || disabled) return;
     let active = true;
@@ -295,15 +275,8 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
   },[openPop,mentionResults,mentionLoading]);
 
   // Attachments (drag/drop, paste, file picker)
-  const [files, setFiles] = useState<AttachedFile[]>([]);
   const [overflow,setOverflow]=useState(0);
   const [dragOver, setDragOver] = useState(false);
-  const filesRef = useRef(files);
-  filesRef.current = files;
-  useEffect(() => () => {
-    for (const f of filesRef.current) if (f.thumbUrl) URL.revokeObjectURL(f.thumbUrl);
-  }, []);
-
   const addFileList = useCallback((list: FileList | File[]) => {
     const incoming = Array.from(list).slice(0, Math.max(0,6-filesRef.current.length));
     setOverflow(list.length-incoming.length);
@@ -327,7 +300,7 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
         setFiles((prev) => [...prev, { id, name: file.name, size: file.size, kind: 'file' }]);
       }
     }
-  }, []);
+  }, [filesRef, setFiles]);
 
   const removeFile = (id: string) => {
     setFiles((prev) => {
@@ -404,17 +377,15 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
   const hasBinary=files.some(f=>f.kind!=='text');
   const reading=files.some(f=>f.reading);
   const fileError=files.some(f=>f.error);
+  const occupied=!!text || !!mentions.length || !!files.length;
   const hasText=Boolean(text.trim() || files.some(f=>f.textExcerpt));
   const payload=composeText(text,files,mentions.map(m=>m.name));
   const queryLimit=!files.some(f=>f.textExcerpt) && !looksLikeWriteIntent(text) && payload.length>600;
   const canSend=!queryLimit && !disabled && !dictating && !editor.busy && hasText && !reading && !fileError && payload.length<=TEXT_LIMIT;
   function resetContext() {
-    setText('');
-    setMentions([]);
+    clearComposer();
     setMentionResults([]);
     setMentionQuery('');
-    for(const file of filesRef.current) if(file.thumbUrl) URL.revokeObjectURL(file.thumbUrl);
-    setFiles([]);
     setOverflow(0);
   }
   function runWritePreview(manual=false) {
@@ -546,7 +517,7 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
               if (pastedFiles.length > 0) addFileList(pastedFiles);
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Tab' && !event.shiftKey && !text && !event.nativeEvent.isComposing) {
+              if (event.key === 'Tab' && !event.shiftKey && !occupied && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 setText(ROTATING_EXAMPLES[exIdx].replace(/…$/, ''));
                 return;
@@ -627,6 +598,7 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
                       type="button"
                       className="today-pop-item"
                       role="menuitem"
+                      disabled={occupied}
                       onClick={() => {
                         setOpenPop(null);
                         setText('查一下这周还有哪些已约日程');
@@ -639,6 +611,7 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
                       type="button"
                       className="today-pop-item"
                       role="menuitem"
+                      disabled={occupied}
                       onClick={() => {
                         setOpenPop(null);
                         setText('筛保费 5 万以上、近 7 天没外呼的客户');
@@ -727,6 +700,7 @@ export function TodayAgent({ query, disabled, prefill, onSaved, ...actions }: Pr
                         type="button"
                         className="today-pop-item"
                         role="menuitem"
+                        disabled={occupied}
                         onClick={() => {
                           setOpenPop(null);
                           setText(tpl.prompt);

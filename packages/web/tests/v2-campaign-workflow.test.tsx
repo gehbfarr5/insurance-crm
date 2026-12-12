@@ -60,6 +60,16 @@ describe('CRM 2.0 场次、追踪和待办',()=>{
     expect(matchMember(arrived,'review')).toBe(true);
     expect(matchMember({...arrived,reviews:[{interaction_id:'r',followup_id:null,quote:'保留原话',judgment:null,created_at:stamp}]},'review')).toBe(false);
   });
+  it('历史发出邀约不推断答应、待回复或需要通知，单独出席不推断发出邀约',()=>{
+    const attendee:Member={...member,stage:'attended',invite_reply:null,attendance:{id:'at',outcome:'attended',occurred_at:stamp}};
+    expect(matchMember(attendee,'invited')).toBe(false);
+    const historical={...attendee,ever_invited:true};
+    expect(matchMember(historical,'invited')).toBe(true);
+    expect(matchMember(historical,'accepted')).toBe(false);
+    expect(matchMember(historical,'pending')).toBe(false);
+    expect(groupMember(historical)).toBe('attended');
+    expect(groupMember({...historical,stage:'nurture',attendance:undefined})).toBe('candidate');
+  });
   it('同名日程用原日历、事件与实例共同确认',()=>{
     const event={id:'e',calendar_id:'work',uid:'u',etag:'v1',title:'演示约见',description:'',start:stamp,end:stamp,
       all_day:false,location:'',status:'confirmed',recurrence_id:'20261212',editable:false};

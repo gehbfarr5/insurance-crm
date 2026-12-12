@@ -21,6 +21,7 @@ import { TaskCheck } from './TaskCheck.js';
 import { RecentWorkPanel } from './RecentWorkPanel.js';
 
 import { TodayDetail } from './TodayDetail.js';
+import type { CareRecipient } from '../lib/useTodayQuery.js';
 import type { IntakeStart } from './IntakePanel.js';
 import './today-workspace.css';
 
@@ -99,7 +100,7 @@ export function TodayPage({
   onCustomer: (id: string) => void;
   onSource: (source: TodayResult | null) => void;
   onQueryScreening: (filters: TodayScreeningFilters, selectionKey?: string) => void;
-  onAgent: (text:string)=>void;
+  onAgent: (text:string, person:CareRecipient)=>void;
   revision: number;
   readOnly?: boolean;
   active: boolean;
@@ -144,10 +145,6 @@ export function TodayPage({
 
   const detailOrigin = useRef<{ detail: Detail; trigger: HTMLElement; pointer: boolean } | null>(null);
   const afterClose = useRef<IntakeStart | null>(null);
-
-  const sendToAgent = (promptText: string) => {
-    onAgent(promptText);
-  };
 
   useEffect(() => {
     if (view !== 'home' || !active || readOnly) return;
@@ -611,9 +608,11 @@ export function TodayPage({
                       ? (m.kind === 'birthday' ? '今天生日' : '今天周年')
                       : `${m.days_until} 天后${m.kind === 'birthday' ? '生日' : '周年'}`;
                     const actionLabel = m.kind === 'birthday' ? '记祝福' : '约检视';
+                    const recipientPhrase = m.kind === 'birthday'
+                      ? `给${m.customer_name}发生日祝福` : `联系${m.customer_name}核实保单信息`;
                     const promptText = m.kind === 'birthday'
-                      ? `帮我记 ${m.date} 上午 9 点提醒给${m.customer_name}发生日祝福，顺便问候近期保障情况`
-                      : `帮我记 ${m.date} 前提醒联系${m.customer_name}核实保单信息并预约保单检视（${m.detail}）`;
+                      ? `帮我记 ${m.date} 上午 9 点提醒${recipientPhrase}，顺便问候近期保障情况`
+                      : `帮我记 ${m.date} 前提醒${recipientPhrase}并预约保单检视（${m.detail}）`;
                     return (
                       <li key={`${m.kind}-${m.customer_id}-${idx}`} className="today-care-row">
                         <button
@@ -637,7 +636,7 @@ export function TodayPage({
                           <button
                             type="button"
                             className="today-row-act"
-                            onClick={() => sendToAgent(promptText)}
+                            onClick={() => onAgent(promptText, { id: m.customer_id, name: m.customer_name, recipientPhrase })}
                           >
                             {actionLabel}
                           </button>

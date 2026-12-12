@@ -37,8 +37,8 @@ export interface DeskQuery {
 }
 
 export type DeskCandidate = Pick<Customer,
-  'id' | 'name' | 'primary_phone' | 'address' | 'manual_summary' | 'gender' |
-  'birthday' | 'tags' | 'rapport_tag' | 'age_override' | 'total_premium' | 'visit_priority' | 'next_followup_at'>;
+  'id' | 'version' | 'name' | 'primary_phone' | 'address' | 'manual_summary' | 'gender' |
+  'birthday' | 'tags' | 'rapport_tag' | 'age_override' | 'total_premium' | 'visit_priority' | 'next_followup_at'> & {rowRevision:string};
 
 /** All reads for one result (including page details) use the same database snapshot. */
 export interface DeskReader {
@@ -196,11 +196,18 @@ export async function campaignSelection(
   return { page, selected };
 }
 
+function screeningRows(reader: DeskReader, rows: Array<{customer:DeskCandidate}>) {
+  return rows.map(({customer}) => ({
+    id:customer.id, version:customer.version, phoneMark:reader.phoneMark(customer),
+  }));
+}
+
 export async function deskSelection(store: CrmStore, query: DeskQuery) {
   return store.withDeskSnapshot(async reader => {
     const { rows } = await matchingRows(reader, query, new Date(), true);
-    const ids = rows.map(row => row.customer.id);
-    return { ids, key: selectionKey(ids), phoneMarks: rows.map(row => reader.phoneMark(row.customer)) };
+    const selected = screeningRows(reader, rows);
+    return { ids:selected.map(c=>c.id), key:selectionKey(selected), phoneMarks:selected.map(c=>c.phoneMark),
+      rowRevisions:rows.map(row=>row.customer.rowRevision) };
   });
 }
 
@@ -225,9 +232,9 @@ export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResp
   const offset = Math.max(Number.isFinite(q.offset) ? Math.trunc(q.offset!) : 0, 0);
   return store.withDeskSnapshot(async reader => {
     const now = new Date();
-    const { rows, view_counts, stats, facts } = await matchingRows(reader, q, now);
+    const { rows, view_counts, stats, facts } = await matchingRows(reader, q, now, true);
     const ids = rows.map(row => row.customer.id);
-    return { ...await renderPage(reader, ids, offset, limit, now, stats,facts), as_of:now.toISOString(), view_counts, selection_key: selectionKey(ids) };
+    return { ...await renderPage(reader, ids, offset, limit, now, stats,facts), as_of:now.toISOString(), view_counts, selection_key: selectionKey(screeningRows(reader, rows)) };
   });
 }
 

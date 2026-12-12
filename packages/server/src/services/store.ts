@@ -66,9 +66,10 @@ import {
   syncConflicts,
 } from '../db/schema.js';
 import { campaignSelection, type DeskReader, type DeskQuery } from './desk.js';
-import { byProfile, memberships, memoryFacts, nextAction, selectionKey, windows, type CustomerFacts } from './desk-facts.js';
-import { postgresDeskReader, postgresFacts } from './desk-postgres.js';
+import { byProfile, includeInvitations, memberships, memoryFacts, nextAction, selectionKey, windows, type CustomerFacts } from './desk-facts.js';
+import { memberInvited, postgresDeskReader, postgresFacts } from './desk-postgres.js';
 import { buildDemoSeed } from './seed-demo.js';
+import { guardLinkedReply, projectCampaignReply, type ReplyChange } from './campaign-replies.js';
 import {newDelivery,type AppleDeliveryJournal} from './apple-deliveries.js';
 import {contactChange, contactDecision} from './contact-delivery.js';
 
@@ -379,6 +380,8 @@ function upcomingAnnualOccurrence(
 function computeTodayInsights(
   activeCustomers: Array<{
     id: string;
+    version: number;
+    primary_phone: string | null;
     name: string;
     birthday: string | null;
     visit_priority: string | null;
@@ -394,6 +397,7 @@ function computeTodayInsights(
   }>,
   facts: Map<string, CustomerFacts>,
   now: Date,
+  vault: IdVault,
 ): TodayInsights {
   const todayKey = shanghaiDayKey(now);
   const w = windows(now);
@@ -436,16 +440,17 @@ function computeTodayInsights(
   careMoments.sort((a, b) => a.days_until - b.days_until || (b.annual_premium ?? 0) - (a.annual_premium ?? 0));
 
   const ordered = [...activeCustomers].sort(byProfile).map(c => ({
-    id:c.id, flags:memberships(c,facts.get(c.id),w), called:facts.get(c.id)?.called ?? false,
+    id:c.id, version:c.version, phoneMark:vault.screeningPhoneMark(c),
+    flags:memberships(c,facts.get(c.id),w), called:facts.get(c.id)?.called ?? false,
   }));
   const bucket = (
     key: TodayInsights['funnel'][number]['key'], label: string,
     filters: TodayInsights['funnel'][number]['filters'],
   ) => {
-    const ids = ordered.filter(r => filters.view ? r.flags[filters.view] : !r.called).map(c => c.id);
-    return {key, label, filters, count:ids.length, selection_key:selectionKey(ids)};
+    const selected = ordered.filter(r => filters.view ? r.flags[filters.view] : !r.called);
+    return {key, label, filters, count:selected.length, selection_key:selectionKey(selected)};
   };
-  const vip = ordered.filter(c => c.flags.vip_dormant).map(c => c.id);
+  const vip = ordered.filter(c => c.flags.vip_dormant);
   return {
     generated_at: now.toISOString(),
     upcoming_anniversaries_30d: careMoments.length - birthdayCount,
@@ -758,13 +763,16 @@ function campaignMemberChanges(member: CampaignMember, patch: CampaignMemberPatc
   return {
     stage: patch.stage ?? member.stage,
     invite_reply: patch.invite_reply === undefined ? member.invite_reply : patch.invite_reply,
-    notified_at: patch.notified_at === undefined ? member.notified_at : patch.notified_at,
+    notified_at: patch.notified_at === undefined ? member.notified_at : interactionDate(patch.notified_at),
     invite_result: patch.invite_result === undefined ? member.invite_result : patch.invite_result,
     round2_notes: patch.round2_notes === undefined ? member.round2_notes : patch.round2_notes,
   };
 }
 
-function shouldWriteCampaignMember(previous: CampaignMember | undefined, patch: CampaignMemberPatch) {
+function shouldWriteCampaignMember(status: string, previous: CampaignMember | undefined, patch: CampaignMemberPatch) {
+  if (!previous && (status === 'cancelled' || status === 'archived')) {
+    throw new ConflictError(status === 'cancelled' ? '平台会已取消，不能再加入新成员' : '平台会已归档，不能再加入新成员');
+  }
   if (patch.stage === 'attended' && previous?.stage !== 'attended') throw new ValidationError('请通过专用出席入口登记到场');
   if (previous) {
     const changes = campaignMemberChanges(previous, patch);
@@ -779,13 +787,16 @@ function shouldWriteCampaignMember(previous: CampaignMember | undefined, patch: 
   return true;
 }
 
-function campaignMemberAudit(member: CampaignMember, actor: ActorContext, previous?: CampaignMember) {
+function campaignMemberAudit(member: CampaignMember, actor: ActorContext, previous?: CampaignMember, change?: ReplyChange) {
+  const reply = change ?? ((member.invite_reply ?? null) !== (previous?.invite_reply ?? null)
+    ? {reply_source:{at:nowIso(), interaction_id:null}} : undefined);
   return {
     actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'campaign_member', entity_id: member.id,
     action: previous ? '更新平台会成员' : '添加平台会成员',
     before_state: previous ? campaignMemberChanges(previous, {}) : null,
     after_state: campaignMemberChanges(member, {}),
-    metadata: { campaign_id: member.campaign_id, customer_id: member.customer_id },
+    metadata: { campaign_id: member.campaign_id, customer_id: member.customer_id,
+      ...(reply ? {...reply, member_version:member.updated_at} : {}) },
   };
 }
 
@@ -1098,21 +1109,41 @@ export class InMemoryDemoStore implements CrmStore {
     this.auditLogs = seed.auditLogs;
   }
 
+  private invitedMemberIds() {
+    const ids = new Set(this.linkedCalls.map(l => l.member_id));
+    const legacy = new Set(this.interactions.filter(i => i.campaign_id && !i.record_kind && i.outcome==='invited')
+      .map(i => i.campaign_id+'/'+i.customer_id));
+    for (const m of this.campaignMembers) {
+      if (m.invite_reply || m.stage==='invited' || legacy.has(m.campaign_id+'/'+m.customer_id)) ids.add(m.id);
+    }
+    for (const a of this.auditLogs) {
+      if (a.entity_type==='campaign_member' && a.entity_id && a.before_state?.stage==='invited' &&
+          ['attended','round2_qualified','nurture','closed'].includes(String(a.after_state?.stage))) ids.add(a.entity_id);
+    }
+    return ids;
+  }
+
   async withDeskSnapshot<T>(read: (reader: DeskReader) => Promise<T>): Promise<T> {
     const active = new Map(this.customers.filter(c => c.status === 'active' && !c.deleted_at).map(c => [c.id, { ...c }]));
     const sealedIds = new Map(this.idVaultMap);
     const snapshot = this.interactions.map(i => ({...i}));
     const calls = snapshot.filter(i => i.channel === 'phone');
+    const invitedMembers = this.invitedMemberIds();
+    const invited = new Set(snapshot.filter(i => !i.record_kind && i.outcome === 'invited').map(i => i.customer_id));
+    for (const m of this.campaignMembers) {
+      if (invitedMembers.has(m.id)) invited.add(m.customer_id);
+    }
     const policyFlags = this.policies.map(p => ({customer_id:p.customer_id,is_orphan_policy:p.is_orphan_policy}));
     const tasks = this.followups.map(f => ({customer_id:f.customer_id,action_type:f.action_type,status:f.status,due_at:f.due_at}));
     return read({
       facts:async (_ids,now,range) => memoryFacts(snapshot,policyFlags,tasks,now,range),
-      candidates: async () => [...active.values()],
+      candidates: async () => [...active.values()].map(c=>({...c,rowRevision:String(c.version)})),
       phoneMark: customer => this.vault.screeningPhoneMark(customer),
       activeIds: async ids => ids.filter(id => active.has(id)),
       callStats: async ids => {
         const members = new Set(ids);
-        return aggregateCallStats(calls.filter(i => members.has(i.customer_id)));
+        return includeInvitations(aggregateCallStats(calls.filter(i => members.has(i.customer_id))),
+          ids.filter(id => invited.has(id)));
       },
       customersById: async ids => {
         const documents = await this.getDecryptedIdMap(ids, sealedIds);
@@ -1482,7 +1513,16 @@ export class InMemoryDemoStore implements CrmStore {
     const plans = input.members.map(item => {
       const previous = this.campaignMembers.find(m => m.customer_id === customerId && m.campaign_id === item.campaign_id);
       const event = this.campaigns.find(c => c.id === item.campaign_id);
-      return { previous, item, member: prepareMember(event, previous, interaction, item) };
+      const plan = prepareMember(event, previous, interaction, item);
+      const source = this.auditLogs.find(a => a.entity_type==='campaign_member' && a.entity_id===plan.id &&
+        a.metadata.reply_source !== undefined)?.metadata.reply_source;
+      const links = this.linkedCalls.filter(l => l.member_id===plan.id &&
+        (source===undefined || l.interaction_id===interaction.id)).map(l => {
+        const row = this.interactions.find(i => i.id===l.interaction_id)!;
+        return {...l, occurred_at:row.occurred_at, created_at:row.created_at};
+      }).sort((a,b) => Date.parse(b.occurred_at)-Date.parse(a.occurred_at) ||
+        Date.parse(b.created_at)-Date.parse(a.created_at) || b.interaction_id.localeCompare(a.interaction_id));
+      return {previous, item, ...projectCampaignReply(plan, previous, interaction, item.reply, source, links)};
     });
     const followup = !next ? undefined : next.kind === 'existing'
       ? ensureExisting(this.followups.find(t => t.id === next.id), customerId, next.expected_version)
@@ -1495,13 +1535,13 @@ export class InMemoryDemoStore implements CrmStore {
       this.callReceipts.set(receipt.source_call_id, receipt);
       this.auditLogs.unshift({ ...sourceCallAudit(interaction, actor), id: crypto.randomUUID(), created_at: nowIso() });
     }
-    for (const { previous, member, item } of plans) {
+    for (const { previous, member, item, change } of plans) {
       if (previous) this.campaignMembers[this.campaignMembers.indexOf(previous)] = member;
       else this.campaignMembers.push(member);
       const old = this.linkedCalls.find(x => x.member_id === member.id && x.interaction_id === interaction.id);
       if (old) old.reply = item.reply;
       else this.linkedCalls.push({ member_id: member.id, campaign_id: item.campaign_id, interaction_id: interaction.id, reply: item.reply });
-      this.auditLogs.unshift({ ...campaignMemberAudit(member, actor, previous), id: crypto.randomUUID(), created_at: nowIso() });
+      this.auditLogs.unshift({ ...campaignMemberAudit(member, actor, previous, change), id: crypto.randomUUID(), created_at: nowIso() });
     }
     if (followup) {
       if (next?.kind === 'new') this.followups.unshift(followup);
@@ -1573,10 +1613,10 @@ export class InMemoryDemoStore implements CrmStore {
     if (idx === -1) throw new NotFoundError(`Interaction ${interactionId} not found`);
     const target = this.interactions[idx]!;
     guardGenericAttendance(target.channel, target.outcome);
+    guardLinkedReply(this.linkedCalls.some(l => l.interaction_id===target.id));
     if (this.reviews.has(target.id)) throw new ValidationError('会后判断须在原活动追加更正');
     const [removed] = this.interactions.splice(idx, 1);
     this.memos.delete(target.id);
-    this.linkedCalls = this.linkedCalls.filter(l => l.interaction_id !== target.id);
     this.linkedTasks = this.linkedTasks.filter(l => l.interaction_id !== target.id);
     for (const item of this.annotations.values()) if (item.interaction_id === target.id) this.annotations.delete(item.id);
     for (const f of this.followups) {
@@ -1704,12 +1744,13 @@ export class InMemoryDemoStore implements CrmStore {
   async listCampaigns() {
     const attendance = latestAttendanceMap(this.interactions);
     const history = attendanceHistory(this.interactions, this.auditLogs);
+    const invitedMembers = this.invitedMemberIds();
     return this.campaigns.map((camp) => ({
       ...camp,
       members: this.campaignMembers
         .filter((m) => m.campaign_id === camp.id)
         .map((m) => ({
-          ...m, ...this.callStatsFor(m),
+          ...m, ...this.callStatsFor(m), ever_invited:invitedMembers.has(m.id),
           customer_phone_last4: this.customers.find(c => c.id === m.customer_id)?.primary_phone?.slice(-4) ?? null,
           customer_name: this.customers.find((c) => c.id === m.customer_id)?.name ?? '-',
           attendance: attendance.get(`${camp.id}/${m.customer_id}`),
@@ -1862,7 +1903,8 @@ export class InMemoryDemoStore implements CrmStore {
 
   async filterCandidates(params: FilterCandidatesParams) {
     const profiles = new Map(this.customers.map(c => [c.id,{...c}]));
-    const members = this.campaignMembers.map(m => ({...m}));
+    const invitedMembers = this.invitedMemberIds();
+    const members = this.campaignMembers.map(m => ({...m,ever_invited:invitedMembers.has(m.id)}));
     return this.withDeskSnapshot(async reader => {
       const { page, selected } = await campaignSelection(reader,params,members);
       return page.map(id => ({customer:profiles.get(id)!, member:selected.get(id)}));
@@ -1875,7 +1917,8 @@ export class InMemoryDemoStore implements CrmStore {
     patch: CampaignMemberPatch,
     actor: ActorContext,
   ): Promise<CampaignMember> {
-    if (!this.campaigns.some((campaign) => campaign.id === campaignId)) throw new NotFoundError('未找到指定平台会');
+    const campaign = this.campaigns.find(c => c.id === campaignId);
+    if (!campaign) throw new NotFoundError('未找到指定平台会');
     if (!this.customers.some((customer) => customer.id === customerId && !customer.deleted_at)) {
       throw new NotFoundError('未找到有效的客户档案');
     }
@@ -1884,7 +1927,7 @@ export class InMemoryDemoStore implements CrmStore {
       (m) => m.campaign_id === campaignId && m.customer_id === customerId,
     );
     const existing = this.campaignMembers[idx];
-    if (!shouldWriteCampaignMember(existing, patch)) return existing!;
+    if (!shouldWriteCampaignMember(campaign.status, existing, patch)) return existing!;
     if (!existing) {
       const created: CampaignMember = {
         id: crypto.randomUUID(),
@@ -1894,7 +1937,7 @@ export class InMemoryDemoStore implements CrmStore {
         call_attempts: 0,
         last_call_at: null,
         invite_result: patch.invite_result ?? null,
-        invite_reply: patch.invite_reply, notified_at: patch.notified_at,
+        invite_reply: patch.invite_reply ?? null, notified_at: interactionDate(patch.notified_at),
         round2_notes: patch.round2_notes ?? null,
         created_at: ts,
         updated_at: ts,
@@ -2357,7 +2400,7 @@ export class InMemoryDemoStore implements CrmStore {
   async getTodayInsights(): Promise<TodayInsights> {
     const active = this.customers.filter(c => c.status === 'active' && !c.deleted_at);
     const now = new Date();
-    return computeTodayInsights(active,this.policies,memoryFacts(this.interactions,this.policies,this.followups,now),now);
+    return computeTodayInsights(active,this.policies,memoryFacts(this.interactions,this.policies,this.followups,now),now,this.vault);
   }
 }
 
@@ -2977,14 +3020,27 @@ export class PostgresStore implements CrmStore {
         const previous = existing && mapCampaignMemberRow(existing);
         const event = events.find(e => e.id === item.campaign_id);
         const plan = prepareMember(event && mapCampaignRow(event), previous, interaction, item);
-        const values = { stage: plan.stage, invite_reply: item.reply, updated_at: new Date(plan.updated_at) };
+        // Read provenance only after acquiring the member lock. Use the member
+        // version, not transaction start time, when queued writers commit.
+        const [audit] = previous ? await tx.select({metadata:auditLogs.metadata}).from(auditLogs)
+          .where(and(eq(auditLogs.entity_type,'campaign_member'),eq(auditLogs.entity_id,previous.id),
+            sql`${auditLogs.metadata} ? 'reply_source'`))
+          .orderBy(sql`${auditLogs.metadata}->>'member_version' DESC`).limit(1) : [];
+        const links = previous ? await tx.select({interaction_id:callMembers.interaction_id,reply:callMembers.reply,
+          occurred_at:interactions.occurred_at}).from(callMembers)
+          .innerJoin(interactions,eq(interactions.id,callMembers.interaction_id))
+          .where(and(eq(callMembers.member_id,previous.id),audit ? eq(callMembers.interaction_id,interaction.id) : undefined))
+          .orderBy(desc(interactions.occurred_at),desc(interactions.created_at),desc(interactions.id)) : [];
+        const {member: projected, change} = projectCampaignReply(plan,previous,interaction,item.reply,
+          audit?.metadata.reply_source, links.map(l => ({...l,occurred_at:l.occurred_at.toISOString()})));
+        const values = { stage:projected.stage, invite_reply:projected.invite_reply, updated_at:new Date(plan.updated_at) };
         const [row] = previous
           ? await tx.update(campaignMembers).set(values).where(eq(campaignMembers.id, previous.id)).returning()
           : await tx.insert(campaignMembers).values({ ...values, id: plan.id, customer_id: customerId, campaign_id: item.campaign_id }).returning();
         const member = mapCampaignMemberRow(row!);
         await tx.insert(callMembers).values({ interaction_id: interaction.id, member_id: member.id, reply: item.reply })
           .onConflictDoUpdate({ target: [callMembers.interaction_id, callMembers.member_id], set: { reply: item.reply } });
-        await tx.insert(auditLogs).values(campaignMemberAudit(member, actor, previous));
+        await tx.insert(auditLogs).values(campaignMemberAudit(member, actor, previous, change));
         updated.push(member);
       }
       let followup: Followup | undefined;
@@ -3074,6 +3130,9 @@ export class PostgresStore implements CrmStore {
       const [removed] = await tx.select().from(interactions).where(eq(interactions.id, interactionId)).for('update');
       if (!removed) throw new NotFoundError(`Interaction ${interactionId} not found`);
       guardGenericAttendance(removed.channel, removed.outcome);
+      const [link] = await tx.select({id:callMembers.member_id}).from(callMembers)
+        .where(eq(callMembers.interaction_id,interactionId)).limit(1);
+      guardLinkedReply(!!link);
       const [review] = await tx.select({ id: memberReviews.interaction_id }).from(memberReviews)
         .where(eq(memberReviews.interaction_id, interactionId));
       if (review) throw new ValidationError('会后判断须在原活动追加更正');
@@ -3325,7 +3384,7 @@ export class PostgresStore implements CrmStore {
     return this.db.transaction(async (tx) => {
       const campaignRows = await tx.select().from(campaigns);
       const memberRows = await tx.select({
-        row: campaignMembers, customer_name: customers.name,
+        row: campaignMembers, ever_invited:memberInvited, customer_name: customers.name,
         customer_phone_last4: sql<string | null>`right(${customers.primary_phone}, 4)`,
       }).from(campaignMembers).innerJoin(customers, eq(customers.id, campaignMembers.customer_id));
       const counts = await callStatsByMember(tx, memberRows.map(({ row }) => mapCampaignMemberRow(row)));
@@ -3343,8 +3402,8 @@ export class PostgresStore implements CrmStore {
         .orderBy(desc(memberReviews.created_at), desc(memberReviews.interaction_id));
       return campaignRows.map((campaign) => ({
         ...mapCampaignRow(campaign),
-        members: memberRows.filter(({ row }) => row.campaign_id === campaign.id).map(({ row, customer_name, customer_phone_last4 }) => ({
-          ...projected.get(row.id)!, customer_name, customer_phone_last4, attendance: attendance.get(`${row.campaign_id}/${row.customer_id}`),
+        members: memberRows.filter(({ row }) => row.campaign_id === campaign.id).map(({ row, ever_invited, customer_name, customer_phone_last4 }) => ({
+          ...projected.get(row.id)!, ever_invited, customer_name, customer_phone_last4, attendance: attendance.get(`${row.campaign_id}/${row.customer_id}`),
           attendance_history: history.get(`${row.campaign_id}/${row.customer_id}`) ?? [],
           reviews: reviews.filter(r => r.link.member_id === row.id).map(({ link, summary, judgment }) => ({
             interaction_id: link.interaction_id, followup_id: link.followup_id,
@@ -3421,11 +3480,12 @@ export class PostgresStore implements CrmStore {
 
   async filterCandidates(params: FilterCandidatesParams) {
     return this.db.transaction(async tx => {
-      const query = tx.select().from(campaignMembers);
+      const query = tx.select({row:campaignMembers,ever_invited:memberInvited}).from(campaignMembers);
       const members = params.campaign_id
         ? await query.where(eq(campaignMembers.campaign_id,params.campaign_id)) : await query;
       const reader = postgresDeskReader(tx, row => ({...mapCustomerRow(row),id_no:null}), this.vault);
-      const {page,selected} = await campaignSelection(reader,params,members.map(mapCampaignMemberRow));
+      const {page,selected} = await campaignSelection(reader,params,
+        members.map(({row,ever_invited})=>({...mapCampaignMemberRow(row),ever_invited})));
       if (!page.length) return [];
       const rows = await tx.select().from(customers).where(inArray(customers.id,page));
       const profiles = new Map(rows.map(row => [row.id,mapCustomerRow(row)]));
@@ -3437,7 +3497,7 @@ export class PostgresStore implements CrmStore {
     campaignId: string, customerId: string, patch: CampaignMemberPatch, actor: ActorContext,
   ): Promise<CampaignMember> {
     return this.db.transaction(async (tx) => {
-      const [campaign] = await tx.select({ id: campaigns.id }).from(campaigns)
+      const [campaign] = await tx.select({ status: campaigns.status }).from(campaigns)
         .where(eq(campaigns.id, campaignId)).for('update');
       if (!campaign) throw new NotFoundError('未找到指定平台会');
       const [customer] = await tx.select({ id: customers.id }).from(customers)
@@ -3446,7 +3506,7 @@ export class PostgresStore implements CrmStore {
       const [existing] = await tx.select().from(campaignMembers)
         .where(and(eq(campaignMembers.campaign_id, campaignId), eq(campaignMembers.customer_id, customerId)));
       const previous = existing ? mapCampaignMemberRow(existing) : undefined;
-      if (!shouldWriteCampaignMember(previous, patch)) return previous!;
+      if (!shouldWriteCampaignMember(campaign.status, previous, patch)) return previous!;
       const [row] = previous
         ? await tx.update(campaignMembers).set({
             ...campaignMemberChanges(previous, patch), updated_at: new Date(nextWriteTime(previous.updated_at)),
@@ -3454,7 +3514,7 @@ export class PostgresStore implements CrmStore {
         : await tx.insert(campaignMembers).values({
             campaign_id: campaignId, customer_id: customerId, stage: patch.stage ?? 'imported',
             invite_result: patch.invite_result, round2_notes: patch.round2_notes,
-            invite_reply: patch.invite_reply, notified_at: patch.notified_at,
+            invite_reply: patch.invite_reply ?? null, notified_at: interactionDate(patch.notified_at),
           }).returning();
       const member = mapCampaignMemberRow(row!);
       await tx.insert(auditLogs).values(campaignMemberAudit(member, actor, previous));
@@ -4129,6 +4189,7 @@ export class PostgresStore implements CrmStore {
       const now = new Date();
       const active = await tx.select({
         id:customers.id,name:customers.name,birthday:customers.birthday,
+        primary_phone:customers.primary_phone,version:customers.version,
         visit_priority:customers.visit_priority,total_premium:customers.total_premium,
       }).from(customers).where(and(eq(customers.status,'active'),isNull(customers.deleted_at)));
       const allPolicies = await tx.select({
@@ -4137,7 +4198,7 @@ export class PostgresStore implements CrmStore {
       }).from(policies).where(isNotNull(policies.effective_date));
       const facts = await postgresFacts(tx,active.map(c => c.id),now);
       return computeTodayInsights(active.map(c => ({...c,total_premium:toNum(c.total_premium)})),
-        allPolicies.map(p => ({...p,annual_premium:toNum(p.annual_premium)})),facts,now);
+        allPolicies.map(p => ({...p,annual_premium:toNum(p.annual_premium)})),facts,now,this.vault);
     }, {isolationLevel:'repeatable read',accessMode:'read only'});
   }
 }

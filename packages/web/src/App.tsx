@@ -103,10 +103,10 @@ export function App() {
 
 function Workspace({initialMessage}: {initialMessage: string}) {
   const [auth, setAuth] = useState<'checking' | 'cached' | 'ok' | 'required'>('checking');
-  const { call, callDrafts, progress:callProgress, resumeCall, startCall, dial, saveCall, closeCall, showCall } = useCallQueue();
+  const { call, callDrafts, progress:callProgress, consumeProgress, resumeCall, startCall, dial, cancelDial, saveCall, closeCall, showCall } = useCallQueue();
   const [initialDesk] = useState<DeskLocation>(() => call?.origin ?? readLastDesk());
   const { route, entryId, list, previous, onListReady, open, replace, back } = useWorkspaceNavigation(
-    call ? { page: 'desk', list: initialDesk, customerId: null } : assistant,
+    call ? { page: 'desk', list: initialDesk, customerId: null } : assistant, cancelDial,
   );
   const { page } = route;
   const cachedOnly = auth === 'cached';
@@ -116,7 +116,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [deskVisited, setDeskVisited] = useState(page==='desk');
   const [taskOpen, setTaskOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [prefill,setPrefill]=useState<{seq:number;text:string}|null>(null);
   useEffect(()=>{if(page==='desk')setDeskVisited(true)},[page]);
   const lastToday = useRef<TodayLocation>(todayHome.location);
   const todayQuery = useTodayQuery();
@@ -185,6 +184,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   },[sidebarOpen,mobile]);
   const [aiOpen, setAiOpen] = useState(false);
   const [chatVisited,setChatVisited]=useState(false);
+  useLayoutEffect(()=>{
+    if(auth!=='ok'||aiOpen||searchOpen||taskOpen||intake)cancelDial();
+  },[auth,aiOpen,searchOpen,taskOpen,intake,cancelDial]);
   useEffect(()=>{if(aiOpen)setChatVisited(true)},[aiOpen]);
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
@@ -449,7 +451,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       ],
     },
   ];
-  const hasDrafts = () => Boolean(callDrafts.length || todayQuery.text.trim() ||
+  const hasDrafts = () => Boolean(callDrafts.length || todayQuery.text.trim() || todayQuery.mentions.length || todayQuery.files.length ||
     ['crm.v1.composer', 'crm.v2.task-drafts', 'crm.classic.pendingCall', 'crm.classic.composer']
       .some(key => sessionStorage.getItem(key)));
   const sq = settingsSearch.trim().toLowerCase();
@@ -593,7 +595,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           <div className="ac-sidebar-body">
             <div className="ac-sidebar-groups">
               <button type="button" className="ac-sidebar-item" aria-label="全局搜索" aria-keyshortcuts="Meta+k Control+k"
-                disabled={cachedOnly} onClick={()=>{closeMobileSidebar();setSearchOpen(true)}}>
+                disabled={cachedOnly} onClick={e=>{e.currentTarget.focus({preventScroll:true});closeMobileSidebar();setSearchOpen(true)}}>
                 <Search size={16}/><span className="ac-sidebar-label">搜索</span>
                 <kbd className="v2-hint">⌘ K</kbd><span className="ac-rail-tip" role="tooltip">搜索　⌘ K</span>
               </button>
@@ -679,13 +681,13 @@ function Workspace({initialMessage}: {initialMessage: string}) {
 
             <div className="crm-bar-tools">
               <button type="button" aria-label="搜索" title="搜索 (⌘K)" className="ac-bar-icon-btn" disabled={cachedOnly}
-                onClick={()=>setSearchOpen(true)}><Search size={16}/></button>
+                onClick={e=>{e.currentTarget.focus({preventScroll:true});setSearchOpen(true)}}><Search size={16}/></button>
               <button
                 type="button"
                 className="ac-ai-trigger" aria-label="快捷聊天"
                 disabled={cachedOnly}
                 aria-expanded={aiOpen}
-                onClick={() => setAiOpen((v) => !v)}
+                onClick={e=>{e.currentTarget.focus({preventScroll:true});setAiOpen(v=>!v)}}
               >
                 <Asterisk size={14} strokeWidth={2} aria-hidden="true" />
                 <span>快捷聊天</span>
@@ -698,7 +700,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       </div>}
       <main className="crm-content" data-workspace={workspace}>
         {currentPage==='assistant'&&<div className="today-workspace v2-assistant">
-          <TodayAgent query={todayQuery} disabled={cachedOnly} prefill={prefill}
+          <TodayAgent query={todayQuery} disabled={cachedOnly}
             onEvent={(event)=>open({page:'today',location:{view:'home',detail:{kind:'event',event}}})}
             onCustomer={customer} onCalendar={date=>open({page:'today',location:{view:'calendar',date}})}
             onScreening={(filters,selectionKey)=>open({page:'desk',customerId:null,
@@ -722,7 +724,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               page: 'desk', customerId: null,
               list: { filters: todayScreeningToDeskFilters(filters), offset: 0, screening: null, fromTodayQuery: { selectionKey } },
             })}
-            onAgent={text=>{setPrefill(prev=>({seq:(prev?.seq??0)+1,text}));navigateTo('assistant')}}
+            onAgent={(text,person)=>{
+              if(!todayQuery.prefill(text,person)) toast('已保留助手草稿，请先处理后再添加新内容');
+              navigateTo('assistant');
+            }}
             active={todayActive}
             readOnly={cachedOnly}
             onIntake={v => { if (!cachedOnly) setIntake(v); }}
@@ -759,10 +764,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onOpenMemo={(person) => setIntake({ person })}
             onCalendar={openCalendar}
             onCampaign={activity}
-            callDrafts={callDrafts} onResume={resumeCall} progress={callProgress}
+            callDrafts={callDrafts} onResume={resumeCall} progress={callProgress} onProgressHandled={consumeProgress}
             onStepCustomer={id=>{if(route.page==='desk') replace({...route,customerId:id});}}
-            onCall={(c,o)=>startCall(c,o,listLocation)}
-            onDial={c=>dial(c,listLocation)}
+            onCall={(c,o,cursor)=>startCall(c,o,listLocation,cursor)}
+            onDial={(c,cursor)=>dial(c,listLocation,cursor)} onCancelDial={cancelDial}
             syncStatus={syncStatus}
             kjgxState={kjgx.state}
             onToast={toast}
@@ -783,7 +788,12 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       </main>
       {!cachedOnly && taskOpen && <TaskPanel onClose={()=>setTaskOpen(false)}
         onSaved={msg=>{changed();toast(msg)}} onStandalone={(text,item)=>{setTaskOpen(false);setIntake({text,item,provider:"manual"})}}/>}
-      {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={closeCall} onSaved={changed} />}
+      {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={(draft,next,skipped)=>{
+        if(!closeCall(draft,next,skipped) || !next || !draft.origin || !draft.person)return;
+        if(route.page!=='desk' || route.list!==draft.origin || (route.customerId && route.customerId!==draft.person.id)){
+          open({page:'desk',list:draft.origin,customerId:null});
+        }
+      }} onSaved={changed} />}
       {!cachedOnly && intake && (
         <IntakePanel
           start={intake}

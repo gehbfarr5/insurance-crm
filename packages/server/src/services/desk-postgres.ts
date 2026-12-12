@@ -4,14 +4,16 @@ import type { DbClient } from '../db/client.js';
 import type { IdVault } from '../crypto/id-vault.js';
 import { customers } from '../db/schema.js';
 import type { DeskReader } from './desk.js';
-import { factFor, type ContactRange, type CustomerFacts } from './desk-facts.js';
+import { factFor, includeInvitations, type ContactRange, type CustomerFacts } from './desk-facts.js';
 
 /** Aggregate at source. No customer notes or full interaction histories are read. */
 export async function postgresFacts(db: Pick<DbClient, 'execute'>, ids: string[], now: Date, range?: ContactRange) {
   const facts = new Map<string, CustomerFacts>();
   if (!ids.length) return facts;
   const members = sql.param(ids);
-  const effective = sql`record_kind IS NULL AND channel IN ('phone','wechat','in_person_visit','policy_review')
+  // Bound contacts by occurrence time, but count every logged phone attempt.
+  const effective = sql`occurred_at <= ${now.toISOString()}::timestamptz
+    AND record_kind IS NULL AND channel IN ('phone','wechat','in_person_visit','policy_review')
     AND (outcome IN ('connected','rejected','followed_up') OR (outcome='invited' AND channel <> 'wechat'))`;
   const inRange = range ? sql`bool_or(${effective}
     ${range.start == null ? sql.empty() : sql`AND occurred_at >= ${new Date(range.start).toISOString()}::timestamptz`}
@@ -19,7 +21,7 @@ export async function postgresFacts(db: Pick<DbClient, 'execute'>, ids: string[]
   const { rows: contacts } = await db.execute<{customer_id:string; called:boolean; contact_at:Date|string|null; in_range:boolean}>(sql`
     SELECT customer_id, bool_or(channel = 'phone') AS called,
       max(occurred_at) FILTER (WHERE ${effective}) AS contact_at, ${inRange} AS in_range
-    FROM interactions WHERE customer_id = ANY(${members}::uuid[]) AND occurred_at <= ${now.toISOString()}::timestamptz
+    FROM interactions WHERE customer_id = ANY(${members}::uuid[])
     GROUP BY customer_id`);
   for (const row of contacts) {
     const f = factFor(facts,row.customer_id);
@@ -50,6 +52,25 @@ function textCandidate(field: SQL, needle: string) {
   if (anchor) return sql`strpos(${field}, ${anchor}) > 0`;
   return sql`(strpos(lower(${field} COLLATE "C"), ${needle}) > 0 OR octet_length(${field}) <> char_length(${field}))`;
 }
+
+// A 1.x stage-only invitation can be superseded by a check-in or review.
+// The transition must have evidence on this exact member. A guest checking
+// in from screened_in, or an invitation corrected back to it, is insufficient.
+export const memberInvited = sql<boolean>`(
+  campaign_members.stage='invited' OR campaign_members.invite_reply IS NOT NULL
+  OR EXISTS (SELECT 1 FROM crm_call_members l WHERE l.member_id=campaign_members.id)
+  OR EXISTS (SELECT 1 FROM interactions i WHERE i.customer_id=campaign_members.customer_id
+    AND i.campaign_id=campaign_members.campaign_id AND i.record_kind IS NULL AND i.outcome='invited')
+  OR EXISTS (SELECT 1 FROM audit_logs a WHERE a.entity_type='campaign_member' AND a.entity_id=campaign_members.id
+    AND a.before_state->>'stage'='invited' AND a.after_state->>'stage' IN ('attended','round2_qualified','nurture','closed'))
+)`;
+
+// The shortlist and page projection must agree. Keep this relation separate from
+// phone aggregation so that two events linked to one call never multiply the count.
+const invitationCustomers = sql`
+  SELECT customer_id FROM interactions WHERE record_kind IS NULL AND outcome='invited'
+  UNION ALL
+  SELECT customer_id FROM campaign_members WHERE ${memberInvited}`;
 
 type PhoneStatsRow = Omit<CallStats, 'last_call_at'> & { customer_id: string; last_call_at: string };
 
@@ -89,7 +110,7 @@ export function postgresDeskReader(
       const phone = sql`SELECT 1 FROM interactions i WHERE i.customer_id = ${customers.id} AND i.channel = 'phone'`;
       switch (q.call_filter) {
         case 'never_called': where.push(sql`NOT EXISTS (${phone})`); break;
-        case 'invited': where.push(sql`EXISTS (${phone} AND i.outcome = 'invited')`); break;
+        case 'invited': where.push(sql`${customers.id} IN (${invitationCustomers})`); break;
         case 'exclude_rejected': where.push(sql`NOT EXISTS (${phone} AND i.outcome = 'rejected')`); break;
         case 'exclude_7d': {
           const cutoff = new Date(now.getTime() - 7 * 86_400_000).toISOString();
@@ -99,7 +120,8 @@ export function postgresDeskReader(
       }
 
       const rows = await db.select({
-        id: customers.id, name: customers.name, gender: customers.gender, birthday: customers.birthday,
+        id: customers.id, version: customers.version, rowRevision:sql<string>`xmin::text`,
+        name: customers.name, gender: customers.gender, birthday: customers.birthday,
         tags: customers.tags, rapport_tag: customers.rapport_tag,
         age_override: customers.age_override, total_premium: customers.total_premium,
         next_followup_at: customers.next_followup_at, visit_priority: customers.visit_priority,
@@ -132,7 +154,10 @@ export function postgresDeskReader(
       for (const {customer_id, ...row} of rows) {
         stats.set(customer_id, { ...row, last_call_at: new Date(row.last_call_at).toISOString() });
       }
-      return stats;
+      const {rows: invited} = await db.execute<{customer_id:string}>(sql`
+        SELECT DISTINCT customer_id FROM (${invitationCustomers}) evidence
+        WHERE customer_id=ANY(${sql.param(ids)}::uuid[])`);
+      return includeInvitations(stats, invited.map(row => row.customer_id));
     },
     async customersById(ids) {
       if (!ids.length) return new Map();

@@ -116,6 +116,29 @@ describe.each(stores)('CRM 2.0 %s · call and service confirmations', storage =>
       next:{kind:'existing',id,expected_version:2} })).statusCode).toBe(409);
   });
 
+  it('distinguishes rolled back choices from duplicate receipts after reconnection',async()=>{
+    const c=await customer(), path='/customers/'+c.id+'/call-results';
+    const task=await h.store.upsertFollowup({customer_id:c.id,title:'回电',crm_only:true},actor);
+    const payload={request_id:randomUUID(),call:call(),members:[],
+      next:{kind:'existing',id:task.id,expected_version:task.version}};
+    await h.store.upsertFollowup({id:task.id,customer_id:c.id,status:'done',expected_version:task.version},actor);
+    for(let i=0;i<2;i++){
+      const failed=await post(path,payload);
+      expect(failed.statusCode).toBe(409);
+      expect(failed.json().write_state).toBe('not_committed');
+    }
+    expect((await h.store.getCustomer360(c.id)).interactions).toHaveLength(0);
+    const fixed={...payload,request_id:randomUUID(),next:undefined};
+    expect((await post(path,fixed)).statusCode).toBe(201);
+    expect((await post(path,fixed)).json().replayed).toBe(true);
+    for(const conflict of [payload,{...payload,request_id:fixed.request_id}]){
+      const unknown=await post(path,conflict);
+      expect(unknown.statusCode).toBe(409);
+      expect(unknown.json().write_state).toBeUndefined();
+    }
+    expect((await h.store.getCustomer360(c.id)).interactions).toHaveLength(1);
+  });
+
   it('links a reviewed member to a subsequent event, existing calendar occurrence or a new CRM-only task', async () => {
     const c = await customer(), a = await event(), b = await event();
     const m = await h.store.updateCampaignMember(a.id,c.id,{stage:'screened_in'},actor);

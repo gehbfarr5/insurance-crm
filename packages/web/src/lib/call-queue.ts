@@ -24,6 +24,8 @@ export interface CallDraft {
   members?:MemberChoice[];
   next?:NextChoice;
   origin?:DeskLocation;
+  cursor?:{index:number;previousId?:string;nextId?:string;originalPosition?:number};
+  replyChanged?:boolean;
 }
 export const callStorageKey='crm.v1.pendingCall';
 export const deskStorageKey='crm.v2.lastDesk';

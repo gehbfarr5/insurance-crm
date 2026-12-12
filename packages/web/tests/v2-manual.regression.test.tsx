@@ -8,6 +8,7 @@ import {intakePreviewInput} from '@insurance-crm/shared';
 import {TodayAgent} from '../src/components/TodayAgent.js';
 import {QuickAgentOverlay} from '../src/components/QuickAgentOverlay.js';
 import {req} from '../src/api.js';
+import {useTodayQuery} from '../src/lib/useTodayQuery.js';
 
 vi.mock('../src/api.js',async (original) => ({
   ...await original<typeof import('../src/api.js')>(),
@@ -29,9 +30,9 @@ for(const entry of ['首页','快捷入口']) {
     const noop=()=>{};
     const editor=vi.fn();
     const query={state:{status:'idle' as const},text:'记一笔跟进',setText:noop,run:vi.fn(async()=>{}),dismiss:noop};
-    const shared={query,disabled:false,onEvent:noop,onCustomer:noop,onScreening:noop,onCalendar:noop};
     let submit:FormProps['onSubmit'];
     function Probe(){
+      const shared={query:{...useTodayQuery(),...query},disabled:false,onEvent:noop,onCustomer:noop,onScreening:noop,onCalendar:noop};
       const tree=entry==='首页'?TodayAgent(shared):QuickAgentOverlay({...shared,open:true,
         onClose:noop,onNavigate:noop,onQuickCall:noop,onOpenIntake:editor,onSaved:noop});
       submit=findForm(tree);

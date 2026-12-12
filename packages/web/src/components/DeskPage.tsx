@@ -17,21 +17,22 @@ import type { PersonRef } from './CustomerPicker.js';
 import { btn } from '../lib/ui.js';
 import { CustomerDrawer } from './CustomerDrawer.js';
 import { DeskCardList } from './DeskCardList.js';
-import { DeskTable, type QuickOutcome } from './DeskTable.js';
+import { DeskTable, useMobileDesk, type QuickOutcome } from './DeskTable.js';
 import { SavedScreenings } from './SavedScreenings.js';
 import { FilterBar } from './FilterBar.js';
 
 const PAGE_SIZE = 50;
 export function DeskPage({
-  syncStatus, kjgxState, callDrafts, onResume, progress, onStepCustomer,
+  syncStatus, kjgxState, callDrafts, onResume, progress, onProgressHandled, onStepCustomer,
   location, listRef, onListReady, customerId, onCustomer, onCloseCustomer, onListChange, onScreening,
   canReturn, onReturn, backLabel,
   onToast,
-  onUnauthorized, active, onOpenMemo, onCalendar, onCampaign, onCall, onDial, revision,
+  onUnauthorized, active, onOpenMemo, onCalendar, onCampaign, onCall, onDial, onCancelDial, revision,
 }: {
   callDrafts: CallDraft[];
   onResume: (d:CallDraft)=>void;
   progress: CallProgress|null;
+  onProgressHandled:(progress:CallProgress)=>void;
   onStepCustomer:(id:string|null)=>void;
   location: DeskLocation;
   listRef: RefObject<HTMLDivElement | null>;
@@ -46,14 +47,16 @@ export function DeskPage({
   backLabel: string;
   active:boolean; revision:number;
   onOpenMemo:(person:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
-  onCall:(c:PersonRef | null,outcome?:QuickOutcome)=>void; onDial:(c:PersonRef)=>boolean;
+  onCancelDial:()=>void;
+  onCall:(c:PersonRef | null,outcome?:QuickOutcome,cursor?:CallDraft['cursor'])=>void;
+  onDial:(c:PersonRef,cursor?:CallDraft['cursor'])=>boolean;
   syncStatus: SyncStatusResponse | null;
   kjgxState: KjgxState;
   onToast: (msg: string) => void;
   onUnauthorized: () => void;
 }) {
   const {filters,offset,screening:snapshot,fromTodayQuery} = location;
-  const [loaded, setLoaded] = useState<{ location: DeskLocation; key?: string } | null>(null);
+  const [loaded, setLoaded] = useState<{ location: DeskLocation; revision: number; key?: string } | null>(null);
   const [items, setItems] = useState<DeskCustomer[]>([]);
   const [total, setTotal] = useState(0);
   const [viewCounts, setViewCounts] = useState<Record<FollowupView, number> | undefined>(undefined);
@@ -67,6 +70,7 @@ export function DeskPage({
   const wasOpenRef = useRef(false);
 
   const reqRef = useRef(0);
+  const lastFilters = useRef(filters);
   const [participants,setParticipants]=useState<DeskCustomer[]|null>(null);
   const [newCustomer,setNewCustomer]=useState(false);
   const [presentation,setPresentation]=useState<'table'|'list'>(()=>window.matchMedia('(max-width:767px)').matches?'list':'table');
@@ -82,7 +86,9 @@ export function DeskPage({
   const [history,setHistory]=useState(readProgress);
   const [hide,setHide]=useState<Set<string>>(()=>new Set());
   const handled=useRef<CallProgress|null>(null);
-  const nextPage=useRef(false);
+  const pageStep=useRef<{
+    destination:DeskLocation; direction:1|-1; eligibleOnly:boolean; customerId:string|null;
+  }|null>(null);
   const wantedFocus=useRef<string|null>(anchor);
   const batch=batchKey(location);
   const states=new Map(items.map(c=>[c.id,rowState(c,history[batch],callDrafts)]));
@@ -91,15 +97,23 @@ export function DeskPage({
     rememberAnchor(location,c.id,c.original_position);
     setAnchor(c.id);
   }
+  useLayoutEffect(()=>onCancelDial,[onCancelDial,active,customerId,location,items,revision,reloadKey,presentation,newCustomer,participants]);
+  function cursorFor(c:DeskCustomer):CallDraft['cursor']{
+    const index=visible.findIndex(row=>row.id===c.id);
+    if(index<0)return;
+    return {index,previousId:visible[index-1]?.id,originalPosition:c.original_position,nextId:nextRow(visible,c.id,history[batch],callDrafts)?.id};
+  }
   const onDialCustomer=(c:DeskCustomer)=>{
-    if(snapshot && (loading || error || loaded?.location!==location || !items.includes(c))){
+    if(!active || loading || error || loaded?.location!==location || (customerId && customerId!==c.id)
+      || ((snapshot || !customerId) && !items.includes(c)) || phoneRestriction(c)){
+      onCancelDial();
       onToast('请先刷新名单，重新核对号码。');
       return false;
     }
-    selectRow(c);return onDial(c);
+    selectRow(c);return onDial(c,cursorFor(c));
   };
   const onQuickCall=(c:DeskCustomer,o?:QuickOutcome)=>{
-    selectRow(c);onCall(c,o);
+    selectRow(c);onCall(c,o,cursorFor(c));
   };
   useEffect(()=>{
     if(!active)return;
@@ -119,6 +133,10 @@ export function DeskPage({
     const reqId = ++reqRef.current;
     if (!active) return;
     setLoading(true);
+    // Debounce filter edits only. Refreshes after a verified call and page
+    // changes must not pay a typing delay before the next row is usable.
+    const delay = !snapshot && lastFilters.current!==filters ? 180 : 0;
+    lastFilters.current=filters;
     const t = window.setTimeout(async () => {
       try {
         const res = snapshot ? await req<DeskResponse>('api/v1/screenings/'+snapshot.id+'/customers?positions=original&offset='+offset+'&limit='+PAGE_SIZE)
@@ -126,7 +144,7 @@ export function DeskPage({
         if (reqId !== reqRef.current) return;
         const fixed=snapshot && res.original_page;
         setItems(snapshot && !fixed ? res.items.map(c=>({...c,phone_review:'unknown' as const})) : res.items);
-        setLoaded({location,key:res.selection_key});
+        setLoaded({location,revision,key:res.selection_key});
         setTotal(fixed ? res.original_total??res.total : res.total);
         setOriginal(snapshot?{count:res.original_total??res.total,active:res.total,
           unavailable:fixed?(res.unavailable_positions??[]).filter(n=>n>offset && n<=offset+PAGE_SIZE):[]}:null);
@@ -142,11 +160,18 @@ export function DeskPage({
       } finally {
         if (reqId === reqRef.current) setLoading(false);
       }
-    }, 180);
+    }, delay);
     return () => window.clearTimeout(t);
   }, [active, location, filters, snapshot, offset, reloadKey, onUnauthorized, revision]);
 
   const listReady = loaded?.location===location;
+  const ready = listReady && !loading && !error && loaded.revision===revision;
+  const visible=listReady?items.filter(c=>!hide.has(c.id)):[];
+  function movePage(direction:1|-1,eligibleOnly:boolean){
+    const destination={...location,offset:offset+direction*PAGE_SIZE};
+    pageStep.current={destination,direction,eligibleOnly,customerId};
+    onListChange(destination);
+  }
   const detailOpen = Boolean(customerId && active);
   useLayoutEffect(()=>{
     if (active && !detailOpen && listReady) onListReady();
@@ -164,34 +189,54 @@ export function DeskPage({
 
   useEffect(()=>{
     if(!progress || progress===handled.current)return;
+    const origin=progress.draft.origin;
+    const matching=active && origin && batchKey(origin)===batch && origin.offset===offset;
+    // A restored draft can arrive in the same render as the list request.
+    // Wait for that exact page (including a retry), then acknowledge it once.
+    if(matching && progress.next && !ready)return;
     handled.current=progress;
+    onProgressHandled(progress);
     const {draft,skipped,next}=progress;
     if(!draft.person || !draft.origin)return;
     const marked=markProgress(history,draft,skipped);
     setHistory(marked);saveOrigin('crm.v2.progress',marked);
-    if(!active || batchKey(draft.origin)!==batch || draft.origin.offset!==offset || !listReady)return;
+    if(!matching || !ready)return;
     const id=draft.person.id;
     if(customerId && customerId!==id)return;
-    const target=next?nextRow(items,id,marked[batch],callDrafts):items.find(c=>c.id===id);
+    const current=visible.find(c=>c.id===id);
+    const target=next ? nextRow(visible,id,marked[batch],callDrafts,draft.cursor) : current;
     if(target){
       selectRow(target);
       wantedFocus.current=target.id;
       if(customerId && next)onStepCustomer(target.id);
-    }else if(next && items.some(c=>c.id===id)){
-      if(offset+PAGE_SIZE<total){
-        nextPage.current=true;
-        onListChange({...location,offset:offset+PAGE_SIZE});
-      }else onToast('已到本批末尾，可核对待补录或返回名单。');
+    }else if(next){
+      if(!current && !draft.cursor)onToast('这位客户已离开当前筛选结果，请核对后继续。');
+      else if(offset+PAGE_SIZE<total)movePage(1,true);
+      else onToast('已到本批末尾，可核对待补录或返回名单。');
     }
-  },[progress,active,location,history,batch,items,callDrafts,listReady,customerId,offset,total,onListChange,onStepCustomer,onToast]);
+  },[progress,active,location,history,batch,visible,callDrafts,ready,customerId,offset,total,onProgressHandled,onListChange,onStepCustomer,onToast]);
   useLayoutEffect(()=>{
-    if(!active || !listReady || loading || error)return;
-    if(nextPage.current){
-      nextPage.current=false;
-      const first=items.find(c=>!phoneRestriction(c)&&!states.get(c.id));
-      if(!first){onStepCustomer(null);onToast('本页没有可继续拨打的客户。');return;}
-      selectRow(first);wantedFocus.current=first.id;
-      if(customerId)onStepCustomer(first.id);
+    const step=pageStep.current;
+    if(step && (!active || step.destination!==location || step.customerId!==customerId)){
+      pageStep.current=null;
+      return;
+    }
+    if(!active || !ready)return;
+    if(step){
+      pageStep.current=null;
+      const target=step.eligibleOnly ? visible.find(c=>directDial(c)&&!states.get(c.id))
+        : step.direction===1 ? visible[0] : visible.at(-1);
+      if(!target){
+        if(step.direction===1 ? offset+PAGE_SIZE<total : offset>0)movePage(step.direction,step.eligibleOnly);
+        else {
+          if(customerId)onStepCustomer(null);
+          onToast(step.eligibleOnly?'没有可继续拨打的客户。':'本页没有在档客户。');
+        }
+        return;
+      }
+      selectRow(target);
+      wantedFocus.current=target.id;
+      if(customerId)onStepCustomer(target.id);
     }
     if(!wantedFocus.current || detailOpen)return;
     const id=wantedFocus.current;
@@ -271,7 +316,6 @@ export function DeskPage({
         },
       });
     },[onCloseCustomer,onToast]);
-  const visible=listReady?items.filter(c=>!hide.has(c.id)):[];
   const unavailable=snapshot && listReady && original ? original.unavailable : [];
   function continueAfter(position:number) {
     const target=visible.find(c=>(c.original_position??0)>position && directDial(c) && !states.get(c.id));
@@ -279,14 +323,20 @@ export function DeskPage({
       selectRow(target);
       wantedFocus.current=target.id;
     }else if(offset+PAGE_SIZE<total){
-      nextPage.current=true;
-      onListChange({...location,offset:offset+PAGE_SIZE});
+      movePage(1,true);
     }else onToast('已到本批末尾，可核对待补录或返回名单。');
   }
   const currentIndex=visible.findIndex(c=>c.id===customerId);
-  function step(amount:number){
+  function step(amount:1|-1){
+    if(!ready || pageStep.current || currentIndex<0)return;
     const target=visible[currentIndex+amount];
-    if(target){selectRow(target);onStepCustomer(target.id)}
+    if(target){
+      lastTriggerRef.current=null;
+      selectRow(target);wantedFocus.current=target.id;onStepCustomer(target.id);
+    }else if(amount===1 ? offset+PAGE_SIZE<total : offset>0){
+      lastTriggerRef.current=null;
+      movePage(amount,false);
+    }
   }
   const from = !listReady || total===0 ? 0 : offset+1;
   const to = listReady ? Math.min(offset+PAGE_SIZE,total) : 0;
@@ -303,7 +353,24 @@ export function DeskPage({
     ...location, filters: {...filters,...patch}, offset: 0, fromTodayQuery: fromTodayQuery && {},
   });
 
-  const showDetail = Boolean(drawerCustomer && active);
+  const showDetail = Boolean(drawerCustomer && active && !(pageStep.current && error));
+
+  // Keep the tab order in sync with the visual order without remounting the filter editor.
+  const mobile = useMobileDesk();
+  const counts = <div key="counts" className="v2-view-counts" aria-label="客户工作概览">
+    {([['all','符合条件'],['overdue','已逾期'],['today','今日跟进'],['next_week','下周联系']] as const).map(([key,label])=>
+      <button key={key} type="button" aria-pressed={filters.view===key} onClick={()=>patchFilters({view:key})}>
+        <span>{label}</span><strong>{listReady && !error && viewCounts?viewCounts[key]??'—':'—'}</strong>
+      </button>)}
+  </div>;
+  const filterBar = <FilterBar key="filters"
+    active={active && !showDetail}
+    filters={filters}
+    total={listReady ? total : 0}
+    viewCounts={listReady ? viewCounts : undefined}
+    onChange={patchFilters}
+    onReset={() => patchFilters({ ...DEFAULT_FILTERS })}
+  />;
 
   return (
     <div ref={scopeRef} className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)]">
@@ -336,20 +403,7 @@ export function DeskPage({
             {d.person?.name??'待选客户'} · {new Date(d.occurred).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}{d.pending?' · 待核对':''}
           </button>)}
         </div>}
-        {!snapshot && <div className="v2-view-counts" aria-label="客户工作概览">
-          {([['all','符合条件'],['overdue','已逾期'],['today','今日跟进'],['next_week','下周联系']] as const).map(([key,label])=>
-            <button key={key} type="button" aria-pressed={filters.view===key} onClick={()=>patchFilters({view:key})}>
-              <span>{label}</span><strong>{listReady && !error && viewCounts?viewCounts[key]??'—':'—'}</strong>
-            </button>)}
-        </div>}
-        {!snapshot && <FilterBar
-          active={active && !showDetail}
-          filters={filters}
-          total={listReady ? total : 0}
-          viewCounts={listReady ? viewCounts : undefined}
-          onChange={patchFilters}
-          onReset={() => patchFilters({ ...DEFAULT_FILTERS })}
-        />}
+        {!snapshot && (mobile ? [filterBar, counts] : [counts, filterBar])}
         <SavedScreenings current={snapshot} filters={filters} total={listReady ? total : 0}
           selectionKey={listReady && !loading && !error && !snapshot ? loaded?.key ?? null : null}
           onConditions={value=>onListChange({...location,filters:value,offset:0,fromTodayQuery:undefined})}
@@ -384,7 +438,7 @@ export function DeskPage({
               onDial={onDialCustomer}
               onChangeStage={handleChangeStage}
             />
-            :<DeskCardList items={visible} unavailable={unavailable} onContinue={continueAfter} anchor={anchor} states={states} loading={loading} onOpen={openDrawer} onQuick={onQuickCall} onDial={onDialCustomer} />}
+            :<DeskCardList scrollRef={listRef} items={visible} unavailable={unavailable} onContinue={continueAfter} anchor={anchor} states={states} loading={loading} onOpen={openDrawer} onQuick={onQuickCall} onDial={onDialCustomer} />}
           </>
         )}
         <footer className="mt-auto flex h-[44px] shrink-0 items-center justify-between border-t border-[var(--card-border)] bg-[var(--background)] px-4 text-[12px] text-[color:var(--muted-foreground)] md:px-6">
@@ -417,8 +471,8 @@ export function DeskPage({
       {participants&&active&&<DeskBatch rows={participants} onClose={()=>setParticipants(null)} onSaved={msg=>{onToast(msg);setReloadKey(k=>k+1)}}/>}
       {newCustomer&&active&&<NewCustomer onClose={()=>setNewCustomer(false)} onOpen={id=>{setNewCustomer(false);onCustomer(id)}} onSaved={()=>setReloadKey(k=>k+1)}/>}
       <CustomerDrawer key={customerId??'empty'}
-        previous={currentIndex>0?()=>step(-1):undefined}
-        next={currentIndex>=0&&currentIndex+1<visible.length?()=>step(1):undefined}
+        previous={ready&&currentIndex>=0&&(currentIndex>0||offset>0)?()=>step(-1):undefined}
+        next={ready&&currentIndex>=0&&(currentIndex+1<visible.length||offset+PAGE_SIZE<total)?()=>step(1):undefined}
         customer={drawerCustomer}
         open={showDetail}
         pointer={customerId !== null && pointerEntry === customerId}

@@ -1,80 +1,78 @@
 import type { DeskCustomer } from '@insurance-crm/shared';
-import { Star } from 'lucide-react';
-import { fmtMoney } from '../lib/format.js';
+import { ChevronDown, Star } from 'lucide-react';
+import { useId, useState, type Ref } from 'react';
+import { fmtMoney, fmtShortDate } from '../lib/format.js';
 import { deskRows } from '../lib/desk-progress.js';
+import { btnGhost } from '../lib/ui.js';
 import { CallSummary, DialLink, FollowupStageCell, QuickActions, UnavailableRow, type QuickOutcome } from './DeskTable.js';
 
-export function DeskCardList({
-  items, anchor, states, unavailable, onContinue,
-  loading,
-  onOpen,
-  onQuick,
-  onDial,
-}: {
-  items: DeskCustomer[]; anchor:string|null;states:Map<string,string>;
-  unavailable:number[];onContinue:(position:number)=>void;
-  loading: boolean;
+interface ListActions {
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
+}
+
+function CustomerRow({ customer: c, current, status, onOpen, onQuick, onDial }: ListActions & {
+  customer: DeskCustomer;
+  current: boolean;
+  status?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const details = useId();
+  const bio = [c.gender !== '未知' ? c.gender : '', c.age != null ? c.age + '岁' : ''].filter(Boolean).join(' · ');
+  const next = c.next_action_at && '跟进 ' + fmtShortDate(c.next_action_at);
+  return (
+    <article data-customer-id={c.id} data-current={current || undefined} className="v2-list-row"
+      data-expanded={expanded}>
+      <div className="v2-list-heading">
+        <button type="button" className="desk-customer-name" aria-label={c.name} title={c.name}
+          aria-describedby={details + '-status'}
+          onClick={event => onOpen(c, event.detail > 0)}>
+          <span className="flex items-center gap-1">
+            <span className="truncate">{c.original_position ? c.original_position + ' · ' : ''}{c.name}</span>
+            {c.visit_priority === 'high' && <Star size={13} className="shrink-0 text-[color:var(--warning)]" aria-label="重点跟进" />}
+          </span>
+          <small id={details + '-status'} className="block truncate">{[status, next].filter(Boolean).join(' · ') || bio || c.address || '地址待补'}</small>
+        </button>
+        <span className="v2-list-address truncate">{c.address || '地址待补'}</span>
+        <DialLink customer={c} onDial={onDial} compact />
+        <div className="v2-list-actions"><QuickActions onQuick={o => onQuick(c, o)} /></div>
+        <button type="button" className={btnGhost + ' v2-list-toggle'} aria-expanded={expanded}
+          aria-controls={details} aria-label={(expanded ? '收起' : '展开') + c.name + '的资料和登记操作'}
+          onClick={() => setExpanded(value => !value)}>
+          <ChevronDown size={16} aria-hidden="true" />
+        </button>
+      </div>
+      <div hidden={!expanded} className="v2-list-details" id={details}>
+        <p>{[bio, c.address || '地址待补', '总保费 ' + fmtMoney(c.total_premium), c.policy_total > 0 && c.policy_total + ' 张保单'].filter(Boolean).join(' · ')}</p>
+        <FollowupStageCell c={c} />
+        <CallSummary c={c} />
+      </div>
+    </article>
+  );
+}
+
+export function DeskCardList({
+  items, anchor, states, unavailable, onContinue, loading, scrollRef, onOpen, onQuick, onDial,
+}: ListActions & {
+  items: DeskCustomer[];
+  anchor: string | null;
+  states: Map<string, string>;
+  unavailable: number[];
+  onContinue: (position: number) => void;
+  loading: boolean;
+  scrollRef?: Ref<HTMLDivElement>;
 }) {
   return (
-    <div
-      className={`v2-card-scroll space-y-2.5 px-3.5 py-3 min-h-0 flex-1 overflow-y-auto ${loading ? 'opacity-60 transition-opacity duration-120' : 'transition-opacity duration-120'}`}
-      aria-busy={loading}
-    >
-      {deskRows(items,unavailable).map((c) => {
-        if(typeof c==='number')return <article key={'gap-'+c} data-unavailable-position={c}
-          className="rounded-lg border border-[var(--card-border)] p-3.5">
-          <UnavailableRow position={c} onContinue={onContinue}/>
-        </article>;
-        const bio = [c.gender !== '未知' ? c.gender : '', c.age != null ? `${c.age}岁` : ''].filter(Boolean).join(' · ');
-        return (
-          <article
-            key={c.id} data-customer-id={c.id} data-current={anchor===c.id||undefined}
-            onClick={event => onOpen(c, event.detail > 0)}
-            className="cursor-pointer space-y-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3.5 transition-colors duration-120 active:bg-[var(--hover)]"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <button type="button" className="desk-customer-name truncate text-start text-[16px] font-semibold"
-                    onClick={event => { event.stopPropagation(); onOpen(c, event.detail > 0); }}>{c.original_position?c.original_position+" · ":""}{c.name}</button>
-                  {states.get(c.id)&&<small>{states.get(c.id)}</small>}
-                  {c.visit_priority === 'high' && (
-                    <Star
-                      aria-label="重点跟进"
-                      className="size-3.5 shrink-0 fill-[var(--warning)] text-[color:var(--warning)]"
-                    />
-                  )}
-                  {bio && <span className="tnum shrink-0 text-[13px] text-[color:var(--muted-foreground)]">{bio}</span>}
-                </div>
-                <p className="mt-0.5 truncate text-[13px] text-[color:var(--muted-foreground)]">
-                  {c.address || '地址待补'}
-                </p>
-              </div>
-              <div className="shrink-0 text-right">
-                <div className="tnum text-[14px] font-semibold text-[color:var(--foreground)]">
-                  {fmtMoney(c.total_premium)}
-                </div>
-                {c.policy_total > 0 && (
-                  <div className="tnum text-[13px] text-[color:var(--muted-foreground)]">{c.policy_total} 张保单</div>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
-              <FollowupStageCell c={c} />
-              <CallSummary c={c} />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--card-border)] pt-2.5">
-              <DialLink customer={c} onDial={onDial} />
-              <QuickActions onQuick={(o) => onQuick(c, o)} />
-            </div>
-          </article>
-        );
-      })}
+    <div ref={scrollRef} role="region" aria-label="客户列表" tabIndex={0}
+      className="v2-card-scroll min-h-0 flex-1 overflow-y-auto" aria-busy={loading}>
+      {deskRows(items, unavailable).map(c => typeof c === 'number' ?
+        <article key={'gap-' + c} data-unavailable-position={c} className="v2-list-row p-3">
+          <UnavailableRow position={c} onContinue={onContinue} />
+        </article> :
+        <CustomerRow key={c.id} customer={c} current={anchor === c.id} status={states.get(c.id)}
+          onOpen={onOpen} onQuick={onQuick} onDial={onDial} />
+      )}
       {items.length === 0 && !unavailable.length && !loading && (
         <div className="py-16 text-center text-[color:var(--muted-foreground)]">没有符合条件的客户，试试切换视图或放宽筛选</div>
       )}

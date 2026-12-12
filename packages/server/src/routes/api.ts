@@ -1,3 +1,4 @@
+import { InvalidCallChoice, MissingCallChoice, StaleCallChoice } from '../services/call-workflows.js';
 import type {Pool} from 'pg';
 import type {IntakeJournal} from '../services/intake-journal.js';
 import type {AppleDeliveryJournal} from '../services/apple-deliveries.js';
@@ -261,6 +262,10 @@ export function registerApiRoutes(
         const result = await store.confirmCallResult(id, CallResultInputSchema.parse(req.body), actor);
         return reply.code(result.replayed ? 200 : 201).send(result);
       } catch (err) {
+        if (err instanceof StaleCallChoice || err instanceof InvalidCallChoice || err instanceof MissingCallChoice) {
+          const status = err instanceof StaleCallChoice ? 409 : err instanceof MissingCallChoice ? 404 : 400;
+          return reply.code(status).send({ error: err.code, message: err.message, write_state: 'not_committed' });
+        }
         return handleRouteError(err, reply);
       }
     });

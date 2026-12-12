@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { phoneRestriction } from '@insurance-crm/shared/desk';
 import { api } from '../api.js';
 import type { PersonRef } from '../components/CustomerPicker.js';
-import { pushToast } from './toast-bus.js';
+import { dismissToast, pushToast } from './toast-bus.js';
 import type { DeskLocation } from './workspace-navigation.js';
 import { callStorageKey, type CallDraft, type CallOutcome, newCall, readQueue, updateQueue } from './call-queue.js';
 
@@ -18,25 +18,43 @@ export function useCallQueue(){
   const selected=useRef(call?.id);
   const active=useRef(true);
   const pendingDial=useRef('');
-  const checking=useRef(0);
-  const revision=useRef(0);
-  useEffect(()=>{
+  const checking=useRef<{id:string;phone?:string;controller:AbortController}|null>(null);
+  const cancelDial=useCallback(()=>{
+    checking.current?.controller.abort();
+    checking.current=null;
+  },[]);
+  useLayoutEffect(()=>{
     active.current=true;
     const returned=()=>{
-      if(document.visibilityState==='visible' && pendingDial.current && pendingDial.current===selected.current){
+      if(document.visibilityState!=='visible'){cancelDial();return}
+      if(pendingDial.current && pendingDial.current===selected.current){
         pendingDial.current='';setShow(true);
       }
     };
+    // Invalidate before a second confirmation dialog, a jump over an
+    // archived row, an overlay or a preference change, even without routing.
+    const otherAction=(event:Event)=>{
+      if(!checking.current)return;
+      const button=event.target instanceof Element && event.target.closest('[data-direct-dial]');
+      if(!button || button.getAttribute('data-direct-dial')!==checking.current.id)cancelDial();
+    };
+    document.addEventListener('click',otherAction,true);
+    document.addEventListener('input',cancelDial,true);
     document.addEventListener('visibilitychange',returned);
+    window.addEventListener('pagehide',cancelDial);
     window.addEventListener('focus',returned);
     window.addEventListener('pageshow',returned);
     return ()=>{
       active.current=false;
+      cancelDial();
+      window.removeEventListener('pagehide',cancelDial);
+      document.removeEventListener('click',otherAction,true);
+      document.removeEventListener('input',cancelDial,true);
       document.removeEventListener('visibilitychange',returned);
       window.removeEventListener('focus',returned);
       window.removeEventListener('pageshow',returned);
     };
-  },[]);
+  },[cancelDial]);
   function write(id:string,next?:CallDraft){
     if(!active.current) return;
     const list=updateQueue(state.current,id,next);
@@ -52,7 +70,10 @@ export function useCallQueue(){
     if(state.current.some(r=>r.id===next.id))write(next.id,next);
   }
   function select(d:CallDraft,show=true){
-    revision.current++;
+    cancelDial();
+    // A prior success message must not cover actions in the next dialog.
+    // Undo prompts and unconfirmed receipts have their own IDs.
+    dismissToast('call-result');
     selected.current=d.id;
     pendingDial.current=show?'':d.id;
     write(d.id,d);
@@ -62,13 +83,13 @@ export function useCallQueue(){
     const current=state.current.find(c=>c.id===d.id);
     if(current)select(current);
   }
-  function startCall(c:PersonRef|null,outcome:CallOutcome|''='',origin?:DeskLocation){
+  function startCall(c:PersonRef|null,outcome:CallOutcome|''='',origin?:DeskLocation,cursor?:CallDraft['cursor']){
     const prior=state.current.find(r=>c && r.person?.id===c.id && !r.verified);
     if(prior){notify('前一通仍待登记，请核实客户及时间。');select(prior);return}
-    select(newCall(c,outcome,origin));
+    select({...newCall(c,outcome,origin),cursor});
   }
   function closeCall(d:CallDraft,next=false,skipped=false) {
-    if(!active.current) return;
+    if(!active.current) return false;
     const selectedNow=selected.current===d.id;
     if(selectedNow){
       selected.current=undefined;
@@ -76,35 +97,47 @@ export function useCallQueue(){
       setShow(false);
       setCall(null);
     }
-    if(!d.person&&!d.pending&&!d.summary.trim()&&!d.outcome){write(d.id);return}
+    if(!d.person&&!d.pending&&!d.summary.trim()&&!d.outcome){write(d.id);return false}
     if(d.pending || (!skipped && !d.verified)){
       write(d.id,d);
     }else write(d.id);
     if(selectedNow && d.person && d.origin)setProgress({draft:d,next,skipped});
-    if(d.verified && !d.pending) notify('已核实 · '+(d.person?.name??'')+' · '+(d.members?.length?d.members.length+' 场答复':'通话记录')+(d.next?' · 已关联待办':''));
+    if(d.verified && !d.pending)pushToast({
+      id:'call-result',
+      text:d.replyChanged ? (d.person?.name??'')+' · 原通话已核实，场次答复已有更正，已保留最新记录。'
+        : '已核实 · '+(d.person?.name??'')+' · '+(d.members?.length?d.members.length+' 场答复':'通话记录')+(d.next?' · 已关联待办':''),
+      durationMs:3500,
+    });
     else if(!skipped)notify(d.pending?'待核对，已保留原编号':'已留在待补录，未写入通话');
+    return selectedNow;
   }
-  function dial(c:PersonRef,origin?:DeskLocation){
-    if(checking.current) return false;
+  const consumeProgress=useCallback((done:CallProgress)=>{
+    setProgress(current=>current===done?null:current);
+  },[]);
+  function dial(c:PersonRef,origin?:DeskLocation,cursor?:CallDraft['cursor']){
+    const original=c.phone??(c as {primary_phone?:string}).primary_phone;
+    if(checking.current?.id===c.id && checking.current.phone===original)return false;
+    cancelDial();
+    if(!active.current || document.visibilityState!=='visible')return false;
     const old=state.current.find(r=>r.person?.id===c.id && !r.verified);
     if(old){select(old);notify('此人已有待补通话，请先核对。');return false}
-    const original=c.phone??(c as {primary_phone?:string}).primary_phone;
-    const epoch=++revision.current;
-    checking.current=epoch;
+    const controller=new AbortController();
+    checking.current={id:c.id,phone:original,controller};
     const path=window.history.state?.crmWorkspaceEntry;
-    void api.getCustomer360(c.id).then(({customer})=>{
-      if(!active.current || revision.current!==epoch || document.visibilityState!=='visible' || window.history.state?.crmWorkspaceEntry!==path)return;
+    void api.getCustomer360(c.id,undefined,controller.signal).then(({customer})=>{
+      if(!active.current || checking.current?.controller!==controller || document.visibilityState!=='visible' || window.history.state?.crmWorkspaceEntry!==path)return;
       if(customer.id!==c.id || original!==customer.primary_phone || c.name!==customer.name) throw new Error('客户或号码已变更，请刷新名单并重新核实。');
       const reason=phoneRestriction(customer);
       if(reason)throw new Error(reason);
       const safe=original?.replace(/[\s()-]/g,'');
       if(!safe || !/^\+?\d{3,18}$/.test(safe))throw new Error('请先核对电话号码。');
       const draft=newCall({id:c.id,name:c.name,phone:original},'',origin);
-      select(draft,false);
+      checking.current=null;
+      select({...draft,cursor},false);
       window.location.href='tel:'+safe;
-    }).catch(e=>{if(active.current)notify(e instanceof Error?e.message:'无法核查号码，请稍后再试。')})
-      .finally(()=>{if(checking.current===epoch)checking.current=0});
+    }).catch(e=>{if(active.current && !controller.signal.aborted)notify(e instanceof Error?e.message:'无法核查号码，请稍后再试。')})
+      .finally(()=>{if(checking.current?.controller===controller)checking.current=null});
     return false;
   }
-  return {call,callDrafts,progress,resumeCall,startCall,dial,saveCall,closeCall,showCall};
+  return {call,callDrafts,progress,consumeProgress,resumeCall,startCall,dial,cancelDial,saveCall,closeCall,showCall};
 }
