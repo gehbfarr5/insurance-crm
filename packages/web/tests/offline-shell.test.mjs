@@ -5,14 +5,14 @@ import { describe, expect, it, vi } from 'vitest';
 const scope = 'https://crm.example.test/crm/';
 const source = readFileSync(new URL('../offline-shell.mjs', import.meta.url), 'utf8');
 
-function worker(fetch) {
+function worker(fetch, caches) {
   const handlers = {};
   runInNewContext(source, {
     self: { registration: { scope }, addEventListener: (type, listener) => { handlers[type] = listener; } },
     __CRM_ASSETS__: ['assets/main-A123.js'],
     __CRM_HTML__: '<title>CRM</title>',
     __CRM_VERSION__: 'fixture',
-    URL, Response, AbortController, clearTimeout, setTimeout, fetch,
+    URL, Response, AbortController, clearTimeout, setTimeout, fetch, caches,
   });
   return (suffix = '', options = {}) => {
     let response;
@@ -25,6 +25,32 @@ function worker(fetch) {
 }
 
 describe('offline CRM shell', () => {
+  it('loads precached build assets when an offline reload adds an Origin header', async () => {
+    const network = vi.fn(async () => { throw new TypeError('offline'); });
+    const preloaded = new Response('bootstrap', { headers: { Vary: 'Origin' } });
+    const match = vi.fn(async (request, opts) => {
+      // The precache request had no Origin. Module scripts and styles can send one.
+      if (!opts?.ignoreVary && request.headers.has('Origin')) return undefined;
+      return preloaded;
+    });
+    const dispatch = worker(network, { open: async () => ({ match }) });
+    const request = { mode: 'cors', headers: new Headers({ Origin: new URL(scope).origin }) };
+    expect(await dispatch('assets/main-A123.js', request)).toBe(preloaded);
+    expect(dispatch('assets/another.js', request)).toBeUndefined();
+    expect(dispatch('assets/main-A123.js?query=1', request)).toBeUndefined();
+    expect(dispatch('api/v1/workspace/stats', request)).toBeUndefined();
+    expect(match).toHaveBeenCalledTimes(1);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the original network request after eviction of an asset', async () => {
+    const live = new Response('network');
+    const network = vi.fn(async () => live);
+    const dispatch = worker(network, { open: async () => ({ match: async () => undefined }) });
+    expect(await dispatch('assets/main-A123.js', { mode: 'cors' })).toBe(live);
+    expect(network.mock.calls[0][0].url).toBe(scope + 'assets/main-A123.js');
+  });
+
   it('preserves successful and denied navigation responses, including during a rollback', async () => {
     for (const status of [200, 401, 403, 404]) {
       const live = new Response('live', { status });

@@ -42,7 +42,9 @@ self.addEventListener('fetch', event => {
   if (url.origin !== root.origin) return;
   if (assets.includes(url.href)) {
     event.respondWith((async () => {
-      const cached = await (await caches.open(cacheName)).match(request);
+      // Only exact same-origin build assets enter this cache. Module and CSS
+      // requests on reload may carry Origin, unlike the install-time requests.
+      const cached = await (await caches.open(cacheName)).match(request, { ignoreVary: true });
       return cached || fetch(request);
     })());
     return;
