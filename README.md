@@ -1,7 +1,7 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **当前版本**：`v1.8.2`（详见 [CHANGELOG.md](./CHANGELOG.md)）
+> **当前版本**：`v2.0.0`（详见 [CHANGELOG.md](./CHANGELOG.md)）
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
@@ -9,7 +9,11 @@
 
 ---
 
-## Today 与客户
+## CRM 2.0 工作区
+
+冷启动打开助手，待补录通话可在当前会话恢复。⌘K 或 Ctrl K 查找客户、名单、平台会和待办。今日查看日程与回电，客户页可继续原名单。平台会按场次记录答复，签到与更正独立处理。待核对页集中查看待审导入、冲突与未核实回执。
+
+## 今日与客户
 
 Today 的「近期工作」按北京时间显示近七日汇报，可点选四周内任一天查看业务记录。客户页可把一次筛客的确切名单保存为快照。顾问既可当场写入 iCloud，也可确认后交给首尔。每笔操作从 Today 的写入日志查看目标、实际读回和处理经过。[后台规则、核对和回退](docs/icloud-delivery.md)
 

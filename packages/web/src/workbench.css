@@ -1,10 +1,10 @@
 :root {
   --crm-bar-height: 44px;
   --ac-sidebar-w: 204px;
-  --ac-sidebar-rail-w: 52px;
+  --ac-sidebar-rail-w: 64px;
 }
 
-/* Accordee Modern Shell: 204px Collapsible Left Sidebar -> 52px Icon Rail on Desktop */
+/* Accordee Modern Shell: 204px Collapsible Left Sidebar -> 64px Icon Rail on Desktop */
 .ac-app-frame {
   min-block-size: 100dvh;
   background: var(--sidebar-bg);
@@ -29,7 +29,7 @@
   user-select: none;
 }
 
-/* Desktop Collapsed Icon Rail (52px, mathematically 0px X/Y icon shift matching Accordee) */
+/* Desktop Collapsed Icon Rail (64px, mathematically 0px X/Y icon shift matching Accordee) */
 @media (min-width: 768px) {
   .ac-sidebar[data-collapsed='true'] {
     width: var(--ac-sidebar-rail-w);
@@ -387,7 +387,7 @@
     inset-block: 0;
     inset-inline-start: 0;
     z-index: 60;
-    width: 240px;
+    width: min(300px, calc(100vw - 28px));
     padding: 8px 6px calc(12px + env(safe-area-inset-bottom));
     border-inline-end: 0.5px solid var(--border);
     box-shadow: 12px 0 40px -12px rgb(0 0 0 / 0.25);
@@ -395,7 +395,7 @@
     transition: transform var(--motion-panel) var(--ui-ease), opacity var(--motion-base) var(--ui-ease);
   }
   .ac-sidebar[data-collapsed='true'] {
-    width: 240px;
+    width: min(300px, calc(100vw - 28px));
     padding: 8px 6px;
     transform: translateX(-100%);
     opacity: 0;
@@ -1037,3 +1037,56 @@
   input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px; }
   .ac-quick-chat { right: 12px; bottom: 12px; }
 }
+
+/* CRM 2.0 workspace */
+.v2-loading { min-height: 70dvh; display:grid; place-items:center; color:var(--muted-foreground); font-size:14px }
+.v2-hint {margin-inline-start:auto;line-height:18px;color:var(--muted-foreground);font-size:12px}
+.ac-sidebar-item {font-size:14px;line-height:21px}
+.ac-sidebar-label {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ac-sidebar[data-collapsed=true] .v2-hint {display:none}
+.ac-app-frame .today-workspace.v2-assistant {max-inline-size:100%;padding:0;align-items:center}
+.v2-appearance,.v2-today-tools,.v2-search-head,.v2-command-foot {display:flex;align-items:center;gap:10px}
+.v2-appearance {justify-content:space-between;font-size:14px;border-block-end:1px solid var(--border);padding:12px 0}
+.v2-appearance select {border:1px solid var(--border);border-radius:6px;padding:5px 9px;background:var(--card)}
+.v2-today-tools {margin-bottom:16px;min-height:32px;flex-wrap:wrap}
+.v2-today-tools h1 {font-size:21px;font-weight:540}
+.v2-today-tools > span {margin-right:auto;font-size:13px;color:var(--muted-foreground)}
+.crm-bar-tools {flex:none}
+.ac-sidebar-item svg {flex:none}
+.ac-app-frame[data-workspace="assistant"] .crm-bar {border-bottom-color:transparent}
+dialog.v2-command {position:fixed;inset:10dvh 0 auto;margin:0 auto;inline-size:min(700px, calc(100vw - 28px));max-inline-size:none;
+  border-radius:16px;box-shadow:0 24px 80px -16px rgb(0 0 0 / .35);max-block-size:80dvh;overflow:hidden}
+.v2-command>div {display:flex;flex-direction:column;max-height:80dvh}
+.v2-search-head {flex:none;height:56px;padding-inline:20px;gap:12px;border-block-end:1px solid var(--border);color:var(--muted-foreground)}
+.v2-search-head input {min-inline-size:0;flex:1;background:none;border:0;font-size:16px;color:var(--foreground);outline:none}
+.v2-search-head button {display:grid;place-items:center;border-radius:6px;height:28px;width:28px}
+.v2-search-scroll {padding:8px;overflow:auto;overscroll-behavior:contain;min-height:0}
+.v2-search-scroll:empty {padding:0}
+.v2-search-scroll button {width:100%;height:60px;border-radius:12px;display:flex;align-items:center;gap:12px;padding:0 14px;text-align:left}
+.v2-search-scroll button>svg {flex:none;color:var(--muted-foreground)}
+.v2-search-scroll button>span {flex:1;min-width:0}
+.v2-search-scroll :is(strong,small) {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v2-search-scroll strong {font-weight:500;font-size:14px}
+.v2-command-foot,.v2-search-scroll small {font-size:12px;color:var(--muted-foreground)}
+.v2-search-scroll [aria-selected="true"],.v2-search-head button:hover {background:var(--surface-subtle)}
+.v2-command-foot {padding:8px 16px;min-height:40px;flex:none;border-block-start:1px solid var(--border)}
+.v2-command-foot span {margin-inline-start:auto}
+@media(min-width:768px) {
+  .ac-sidebar[data-collapsed=true] :is(.ac-sidebar-head,.ac-sidebar-body){padding-inline:14px}
+  .ac-sidebar[data-collapsed=true] .ac-sidebar-collapse {flex:none}
+  .ac-sidebar[data-collapsed=true] .ac-sidebar-workspace {display:none}
+  .ac-sidebar[data-collapsed=true] .ac-sidebar-group-label {overflow:hidden;white-space:nowrap}
+  .ac-sidebar[data-collapsed=true] .ac-sidebar-item {flex-shrink:0}
+  .ac-sidebar[data-collapsed=true] .ac-sidebar-item>svg {width:16px;height:16px}
+}
+@media(max-width:767px) {
+  .ac-sidebar-item {min-height:38px}
+  .ac-sidebar-item .v2-hint,.v2-command-foot span {display:none}
+  .ac-settings-search-input {font-size:16px}
+  .ac-sidebar[data-collapsed='true'] {visibility:hidden;transition:transform 300ms var(--ui-ease),opacity 200ms var(--ui-ease),visibility 0s 300ms}
+  .ac-sidebar[data-collapsed='false'] {visibility:visible}
+  .v2-command>div {max-height:min(80dvh, var(--usable-search-height,80dvh))}
+  .crm-bar-tools .ac-ai-trigger {width:auto;gap:4px;display:flex}
+}
+@media(max-width:470px){.crm-bar-tools .ac-ai-trigger>span{display:none}.v2-today-tools{gap:6px}.v2-today-tools>span{font-size:12px}}
+@media(prefers-reduced-motion:reduce){.ac-app-frame *,.ac-settings-shell *,dialog.v2-command,dialog.v2-command::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

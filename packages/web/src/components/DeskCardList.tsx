@@ -4,13 +4,13 @@ import { fmtMoney } from '../lib/format.js';
 import { CallSummary, DialLink, FollowupStageCell, QuickActions, type QuickOutcome } from './DeskTable.js';
 
 export function DeskCardList({
-  items,
+  items, anchor, states,
   loading,
   onOpen,
   onQuick,
   onDial,
 }: {
-  items: DeskCustomer[];
+  items: DeskCustomer[]; anchor:string|null;states:Map<string,string>;
   loading: boolean;
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
@@ -18,22 +18,23 @@ export function DeskCardList({
 }) {
   return (
     <div
-      className={`space-y-2.5 px-3.5 py-3 md:hidden ${loading ? 'opacity-60 transition-opacity duration-120' : 'transition-opacity duration-120'}`}
+      className={`v2-card-scroll space-y-2.5 px-3.5 py-3 min-h-0 flex-1 overflow-y-auto ${loading ? 'opacity-60 transition-opacity duration-120' : 'transition-opacity duration-120'}`}
       aria-busy={loading}
     >
       {items.map((c) => {
         const bio = [c.gender !== '未知' ? c.gender : '', c.age != null ? `${c.age}岁` : ''].filter(Boolean).join(' · ');
         return (
           <article
-            key={c.id}
+            key={c.id} data-customer-id={c.id} data-current={anchor===c.id||undefined}
             onClick={event => onOpen(c, event.detail > 0)}
             className="cursor-pointer space-y-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-3.5 transition-colors duration-120 active:bg-[var(--hover)]"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <button type="button" className="truncate text-start text-[16px] font-semibold"
-                    onClick={event => { event.stopPropagation(); onOpen(c, event.detail > 0); }}>{c.name}</button>
+                  <button type="button" className="desk-customer-name truncate text-start text-[16px] font-semibold"
+                    onClick={event => { event.stopPropagation(); onOpen(c, event.detail > 0); }}>{c.original_position?c.original_position+" · ":""}{c.name}</button>
+                  {states.get(c.id)&&<small>{states.get(c.id)}</small>}
                   {c.visit_priority === 'high' && (
                     <Star
                       aria-label="重点跟进"

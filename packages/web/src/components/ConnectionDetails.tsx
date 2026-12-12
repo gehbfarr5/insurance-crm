@@ -84,7 +84,11 @@ export function ConnectionDetails({
             {Object.entries(google.write_gates).map(([key, enabled]) => (
               <div key={key} className="crm-settings-row crm-settings-status">
                 <dt>{{ contacts: '联系人', calendar: '日历', tasks: '待办' }[key]}</dt>
-                <dd>{enabled ? '写入开关开启，按已批准范围执行' : '写入关闭'}</dd>
+                <dd>{google.write_guard?.[key]?.status === 'HALTED_UNKNOWN'
+                  ? '已停写，待核对原件 ' + (google.write_guard[key]?.operationId ?? '')
+                  : snapshot.failed ? '读取失败，当前开关待核对'
+                  : !google.enabled || !google.configured || !enabled ? '写入关闭'
+                  : google.write_guard?.[key]?.status === 'READY' ? '写入开关开启，按已批准范围执行' : '写入状态待核对'}</dd>
               </div>
             ))}
           </dl>}

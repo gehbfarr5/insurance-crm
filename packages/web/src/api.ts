@@ -70,6 +70,8 @@ export interface Customer360Response {
   policies: Policy[];
   interactions: Interaction[];
   followups: Followup[];
+  call_links?: Array<{interaction_id:string;campaign_id:string;member_id:string;reply:string}>;
+  followup_links?: Array<{interaction_id:string;followup_id:string}>;
   campaign_review_links?: Array<{campaign_id:string;member_id:string;interaction_id:string;followup_id:string|null}>;
   interaction_annotations?: Array<{ id: string; interaction_id: string; text: string; created_at: string; recorded_by_actor: string }>;
   external_links: ExternalLink[];
@@ -86,6 +88,8 @@ export interface DeskQueryParams {
   max_premium?: number;
   address_query?: string;
   call_filter?: string;
+  contact_from?: string;
+  contact_through?: string;
   view?: string;
   sort_by?: string;
   sort_dir?: string;
@@ -284,7 +288,7 @@ export const api = {
     const q = sp.toString();
     return req<{ customers: Customer[]; total: number; truncated: boolean }>(`api/v1/customers${q ? `?${q}` : ''}`);
   },
-  getCustomer360: (id: string) => req<Customer360Response>(`api/v1/customers/${id}`),
+  getCustomer360: (id: string, includeInteractionId?:string) => req<Customer360Response>(`api/v1/customers/${id}`+(includeInteractionId?'?include_interaction_id='+encodeURIComponent(includeInteractionId):'')),
   getDeskCustomers: (p: DeskQueryParams) => {
     const sp = new URLSearchParams();
     for (const [k, v] of Object.entries(p)) {
@@ -306,6 +310,7 @@ export const api = {
     id: string,
     body: {
       expected_version: number;
+      tags?:string[];
       primary_phone?: string | null;
       address?: string | null;
       birthday?: string | null;
@@ -332,8 +337,8 @@ export const api = {
       crm_only?: boolean;
     },
   ) => req<{ interaction: Interaction }>(`api/v1/customers/${id}/interactions`, { method: 'POST', body: JSON.stringify(body) }),
-  annotateCall: (id: string, request_id: string, text: string) =>
-    req<{ id: string; interaction_id: string; text: string }>(`api/v1/interactions/${id}/annotations`, { method: 'POST', body: JSON.stringify({ request_id, text }) }),
+  annotateCall: (id: string, request_id: string, text: string, customer_id?:string) =>
+    req<{ id: string; interaction_id: string; text: string }>(`api/v1/interactions/${id}/annotations`, { method: 'POST', body: JSON.stringify({ request_id, text, customer_id }) }),
   reviewMember: (id: string, customerId: string, body: {request_id: string; expected_updated_at: string; quote?: string; judgment?: string; followup_id?: string; stage?:'round2_qualified'|'nurture'|'closed'}) =>
     req<{ interaction_id: string; followup_id: string | null; member: CampaignMember }>(`api/v1/campaigns/${id}/members/${customerId}/reviews`, { method: 'POST', body: JSON.stringify(body) }),
   toggleFollowup: (id: string, status: Followup['status'], expected_version: number) =>

@@ -19,7 +19,7 @@ export function useTodayQuery() {
   }, []);
 
   async function run(request: TodayQueryRequest) {
-    const key = request.text.trim();
+    const key = (request.provider??'') + ':' + request.text.trim();
     if (pending.current?.key === key) return;
     pending.current?.controller.abort();
     const controller = new AbortController();

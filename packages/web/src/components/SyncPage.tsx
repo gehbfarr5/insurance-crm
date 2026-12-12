@@ -1,6 +1,7 @@
 import type { KjgxWritebackJob } from '@insurance-crm/shared';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ContactPreview, previewKey, reminderSummary } from '../lib/contact-preview.js';
 import { type IcloudPreviewItem, type SyncStatusResponse, api } from '../api.js';
 import { btn, btnPrimary, chipCls, inputCls } from '../lib/ui.js';
 
@@ -210,6 +211,12 @@ const PRESETS: ReadonlyArray<{ value: Preset; label: string }> = [
   { value: 'all', label: '全部' },
 ];
 const PREVIEW_PAGE = 10;
+const fields: Record<string,string> = { fullName:'姓名',phones:'电话',address:'地址',birthday:'生日',company:'单位' };
+const linkLabels: Record<string,string> = { linked:'已关联',unlinked:'未关联',matched_by_phone:'按号码匹配',pending_push:'待写入',conflict:'待核对',error:'连接异常' };
+function showField(value: unknown) {
+  if (Array.isArray(value)) return value.join(' / ') || '空';
+  return value == null || value === '' ? '空' : String(value);
+}
 
 function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; onToast: (m: string) => void }) {
   const [preset, setPreset] = useState<Preset>('hnw');
@@ -218,12 +225,29 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
   const [items, setItems] = useState<IcloudPreviewItem[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [writing, setWriting] = useState('');
-  const enabled = Boolean(sync?.contacts?.contacts_write_enabled);
+  const [preview] = useState(() => new ContactPreview());
+  const [selected, select] = useState<string[]>([]);
+  const [feedback, setFeedback] = useState('');
+  const submitting = useRef(false);
+  const enabled = Boolean(sync?.contacts?.contacts_write_enabled && sync.contacts.transport_mode !== 'dry_snapshot');
+  useEffect(() => {
+    preview.start();
+    setItems(null);
+    select([]);
+    setLoading(false);
+    return () => { preview.start(); };
+  }, [preview, enabled]);
 
   const load = async (next?: { offset?: number; preset?: Preset }) => {
+    if (submitting.current) return;
     const p = next?.preset ?? preset;
     const o = next?.offset ?? offset;
+    const request = preview.start();
     setLoading(true);
+    setItems(null);
+    setFeedback('');
+    select([]);
+    setOffset(o);
     try {
       const res = await api.previewIcloudSync({
         query: query.trim() || undefined,
@@ -233,26 +257,44 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
         limit: PREVIEW_PAGE,
         offset: o,
       });
-      setItems(res);
-      setOffset(o);
+      if (preview.accept(request, previewKey(p,query,o), res)) setItems(res);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+      if (preview.current(request)) setFeedback(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (preview.current(request)) setLoading(false);
     }
   };
 
   const write = async (ids: string[], label: string) => {
+    if (!enabled || submitting.current || loading) return;
+    const approved = preview.consume(previewKey(preset, query, offset),ids);
+    if (!approved) {
+      setFeedback('名单已变化，请重新预览。');
+      return;
+    }
+    submitting.current = true;
     setWriting(label);
+    setFeedback('');
     try {
       const res = await api.applyIcloudSync({ customer_ids: ids, create_missing: true, limit: ids.length,
-        approved_previews:Object.fromEntries((items ?? []).filter(i=>ids.includes(i.customer_id)).map(i=>[i.customer_id,i.approval_hash])) });
-      onToast(`已写入通讯录：新建 ${res.created_customers?.length ?? 0}，更新 ${res.pushed_customers.length}，冲突 ${res.created_conflicts.length}`);
-      await load();
+        approved_previews:approved });
+      const missing = (res as typeof res & {unlinked_customers?:string[]}).unlinked_customers?.length ?? 0;
+      const held = (res.skipped_unmatched?.length ?? 0) + missing;
+      const conflicts = Math.max(res.created_conflicts.length,
+        (items ?? []).filter(i=>ids.includes(i.customer_id)).reduce((n,i)=>n+i.diff.conflicts.length,0));
+      const info = res.mode === 'dry_snapshot' ? '仅预览，未执行通讯录写入。'
+        : `新建 ${res.created_customers?.length ?? 0}，更新 ${res.pushed_customers.length}，回拉 ${res.pulled_customers.length}。待核对字段 ${conflicts}，跳过或失联 ${held}。`;
+      setFeedback(info);
+      onToast(info);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err));
+      const info = '提交未全部核实，请检查原件和写入日志，勿直接重发。' + (err instanceof Error ? err.message : String(err));
+      setFeedback(info);
+      onToast(info);
     } finally {
+      setItems(null);
+      select([]);
       setWriting('');
+      submitting.current = false;
     }
   };
 
@@ -275,7 +317,16 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
         <input
           aria-label="按姓名、手机或地址筛选"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          disabled={Boolean(writing)}
+          onChange={(e) => {
+            preview.start();
+            setItems(null);
+            select([]);
+            setOffset(0);
+            setLoading(false);
+            setFeedback('');
+            setQuery(e.target.value);
+          }}
           placeholder="姓名 / 手机 / 地址"
           className={`${inputCls} w-56`}
         />
@@ -283,6 +334,7 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
           <button
             key={p.value}
             type="button"
+            disabled={Boolean(writing)}
             aria-pressed={preset === p.value}
             className={chipCls(preset === p.value)}
             onClick={() => {
@@ -293,27 +345,23 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
             {p.label}
           </button>
         ))}
-        <button type="submit" className={btnPrimary} disabled={loading}>
+        <button type="submit" className={btnPrimary} disabled={loading || Boolean(writing)}>
           {loading ? '生成中…' : '生成预览'}
         </button>
         {enabled && items && items.length > 0 && (
           <button
             type="button"
             className={btn}
-            disabled={Boolean(writing)}
-            onClick={() =>
-              void write(
-                items.map((i) => i.customer_id),
-                'batch',
-              )
-            }
+            disabled={loading || Boolean(writing) || !selected.length}
+            onClick={() => void write(selected, 'batch')}
           >
-            写入当前页 {items.length} 位
+            {writing === 'batch' ? '正在核对…' : `确认写入选中 ${selected.length} 位`}
           </button>
         )}
       </form>
 
-      {items === null && <p className="text-[color:var(--muted-foreground)]">选择筛选条件后生成预览，确认后再写入。</p>}
+      {feedback && <p role="status" className="mb-2 break-words">{feedback}</p>}
+      {!feedback && !loading && !writing && items === null && <p className="text-[color:var(--muted-foreground)]">选择筛选条件后生成预览，确认后再写入。</p>}
       {items && items.length === 0 && <p className="text-[color:var(--muted-foreground)]">没有匹配的客户</p>}
       <ul className="grid gap-3 md:grid-cols-2">
         {items?.map((it) => {
@@ -322,9 +370,14 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
           return (
             <li key={it.customer_id} className="space-y-2 rounded-lg border border-[var(--card-border)] p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-medium">{it.customer_name}</span>
+                <label className="flex items-center gap-2 font-medium">
+                  {enabled && <input type="checkbox" checked={selected.includes(it.customer_id)}
+                    disabled={Boolean(writing) || loading || it.write_gate_status !== 'enabled'}
+                    onChange={e => select(e.target.checked ? [...selected,it.customer_id] : selected.filter(id => id !== it.customer_id))}/>}
+                  {it.customer_name}
+                </label>
                 <span className="text-[12px] text-[color:var(--muted-foreground)]">
-                  {it.contact_link_status} · 差异 {diff}
+                  {linkLabels[it.contact_link_status] ?? it.contact_link_status} · 差异 {diff}
                 </span>
               </div>
               <div className="tnum space-y-0.5 text-[12.5px] text-[color:var(--muted-foreground)]">
@@ -332,6 +385,15 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
                 <div>地址：{it.sanitized_payload.address ?? '—'}</div>
 
               </div>
+              {diff > 0 && <details className="break-words text-[12.5px]">
+                <summary className="cursor-pointer">{it.diff.conflicts.length ? '双方均有改动，先核对冲突' : '查看写入方向和内容'}</summary>
+                {it.diff.conflicts.map(c => <p key={c.field}>{fields[c.field] ?? c.field}　原值 {showField(c.baseValue)}，
+                  CRM {showField(c.crmValue)}，手机 {showField(c.remoteValue)}</p>)}
+                {Object.entries(it.diff.toPushToRemote).map(([field,value]) =>
+                  <p key={field}>CRM → 手机 · {fields[field] ?? field}　{showField(value)}</p>)}
+                {Object.entries(it.diff.toPullToCrm).map(([field,value]) =>
+                  <p key={field}>手机 → CRM · {fields[field] ?? field}　{showField(value)}</p>)}
+              </details>}
               {it.planned_followup_note && (
                 <details>
                   <summary className="cursor-pointer text-[12px] text-[color:var(--muted-foreground)]">将写入的备注</summary>
@@ -344,10 +406,10 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
                 <button
                   type="button"
                   className={btn}
-                  disabled={Boolean(writing)}
+                  disabled={Boolean(writing) || loading || it.write_gate_status !== 'enabled'}
                   onClick={() => void write([it.customer_id], it.customer_id)}
                 >
-                  {writing === it.customer_id ? '写入中…' : '写入此客户'}
+                  {writing === it.customer_id ? '核对中…' : it.diff.conflicts.length ? '登记冲突，暂不写入' : '写入此客户'}
                 </button>
               )}
             </li>
@@ -360,7 +422,7 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
             type="button"
             className={`${btn} w-8 px-0`}
             aria-label="上一页"
-            disabled={loading || offset === 0}
+            disabled={loading || Boolean(writing) || offset === 0}
             onClick={() => void load({ offset: Math.max(0, offset - PREVIEW_PAGE) })}
           >
             <ChevronLeft className="size-4" />
@@ -369,7 +431,7 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
             type="button"
             className={`${btn} w-8 px-0`}
             aria-label="下一页"
-            disabled={loading || items.length < PREVIEW_PAGE}
+            disabled={loading || Boolean(writing) || items.length < PREVIEW_PAGE}
             onClick={() => void load({ offset: offset + PREVIEW_PAGE })}
           >
             <ChevronRight className="size-4" />
@@ -383,6 +445,8 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
 function RemindersSection({ sync, onToast }: { sync: SyncStatusResponse | null; onToast: (m: string) => void }) {
   const [busy, setBusy] = useState(false);
   const auto = sync?.auto_sync;
+  const [message, setMessage] = useState('');
+  const working = useRef(false);
   return (
     <Section
       title="iPhone 提醒事项"
@@ -390,15 +454,22 @@ function RemindersSection({ sync, onToast }: { sync: SyncStatusResponse | null; 
         <button
           type="button"
           className={btn}
-          disabled={busy || !sync?.bridge?.write_enabled}
+          disabled={busy || !sync?.bridge?.write_enabled || !sync.write_enabled || !sync.bridge.authenticated}
           onClick={async () => {
+            if (working.current) return;
+            working.current = true;
             setBusy(true);
+            setMessage('');
             try {
               const r = await api.syncRemindersNow();
-              onToast(`提醒同步完成：新增 ${r.pushed}，更新 ${r.updated}，回拉完成 ${r.pulled_completed}`);
+              setMessage(reminderSummary(r));
+              onToast(reminderSummary(r));
             } catch (err) {
-              onToast(err instanceof Error ? err.message : String(err));
+              const info = '提醒同步未核实。' + (err instanceof Error ? err.message : String(err));
+              setMessage(info);
+              onToast(info);
             } finally {
+              working.current = false;
               setBusy(false);
             }
           }}
@@ -413,6 +484,11 @@ function RemindersSection({ sync, onToast }: { sync: SyncStatusResponse | null; 
         {auto?.enabled && `，每 ${Math.max(1, Math.round(auto.interval_sec / 60))} 分钟自动双向同步`}
         {auto?.last_run_at && `（上次 ${auto.last_run_at.slice(11, 16)} UTC）`}
       </p>
+      {message && <p role="status" className="mt-2 break-words">{message}</p>}
+      {Boolean(auto?.last_result?.errors?.length) && <details className="mt-2">
+        <summary>上次自动同步有 {auto?.last_result?.errors.length} 项待核对</summary>
+        {auto?.last_result?.errors.map((error,i) => <p className="break-words" key={i}>{error}</p>)}
+      </details>}
     </Section>
   );
 }

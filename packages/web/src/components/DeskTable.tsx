@@ -1,6 +1,6 @@
-import { type Customer, type DeskCustomer, RAPPORT_TAGS } from '@insurance-crm/shared';
+import { phoneRestriction, type Customer, type DeskCustomer, RAPPORT_TAGS } from '@insurance-crm/shared';
 import { Phone, Star } from 'lucide-react';
-import type { Ref } from 'react';
+import { useState,type Ref } from 'react';
 import {
   fmtDateTime,
   fmtMoney,
@@ -12,46 +12,11 @@ import {
   RAPPORT_TONE,
   relTime,
 } from '../lib/format.js';
-import { badgeCls, btn, btnSoft, selectCls } from '../lib/ui.js';
+import { badgeCls, selectCls } from '../lib/ui.js';
 import { RollingNumber } from './Motion.js';
 
-export type QuickOutcome = 'no_answer' | 'rejected' | 'invited';
-
-function QuickButton({
-  label,
-  tone,
-  onClick,
-}: {
-  label: string;
-  tone: 'ghost' | 'danger' | 'primary';
-  onClick: () => void;
-}) {
-  const cls = tone === 'primary' ? btnSoft : tone === 'danger'
-    ? `${btn} hover:border-[var(--error-border)] hover:bg-[var(--error-bg)] hover:text-[color:var(--error)]`
-    : btn;
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        onClick();
-      }}
-      className={`${cls} h-7 shrink-0 px-2`}
-    >
-      {label}
-    </button>
-  );
-}
-
-export function QuickActions({ onQuick }: { onQuick: (o: QuickOutcome) => void }) {
-  return (
-    <div className="flex items-center gap-1">
-      <QuickButton label="未接" tone="ghost" onClick={() => onQuick('no_answer')} />
-      <QuickButton label="拒绝" tone="danger" onClick={() => onQuick('rejected')} />
-      <QuickButton label="已邀约" tone="primary" onClick={() => onQuick('invited')} />
-    </div>
-  );
-}
+import { QuickActions, type QuickOutcome } from './QuickActions.js';
+export { QuickActions, type QuickOutcome } from './QuickActions.js';
 
 export function CallSummary({ c }: { c: DeskCustomer }) {
   return (
@@ -83,8 +48,8 @@ export function CallSummary({ c }: { c: DeskCustomer }) {
 }
 
 export function FollowupStageCell({ c }: { c: DeskCustomer }) {
-  const urgency = followupUrgency(c.next_followup_at);
-  const dateText = fmtShortDate(c.next_followup_at);
+  const urgency = followupUrgency(c.next_action_at);
+  const dateText = fmtShortDate(c.next_action_at);
   const dateCls =
     urgency === 'overdue'
       ? 'text-[color:var(--error)] font-medium'
@@ -115,8 +80,9 @@ export function DialLink({
   onDial: (c: DeskCustomer) => boolean;
   compact?: boolean;
 }) {
-  if (!customer.primary_phone) {
-    return <span className="text-[color:var(--muted-foreground)]">电话待补</span>;
+  const reason=phoneRestriction(customer);
+  if (reason || !customer.primary_phone) {
+    return <span className="text-[color:var(--muted-foreground)]" title={reason??undefined}>{customer.primary_phone?"已暂停电话":"电话待补"}</span>;
   }
   return (
     <a
@@ -139,7 +105,7 @@ export function DialLink({
 }
 
 export function DeskTable({
-  items,
+  items, anchor, states, hidden,
   loading,
   scrollRef,
   onOpen,
@@ -147,7 +113,7 @@ export function DeskTable({
   onDial,
   onChangeStage,
 }: {
-  items: DeskCustomer[];
+  items: DeskCustomer[]; anchor:string|null; states:Map<string,string>;hidden:string[];
   loading: boolean;
   scrollRef: Ref<HTMLDivElement>;
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
@@ -155,104 +121,55 @@ export function DeskTable({
   onDial: (c: DeskCustomer) => boolean;
   onChangeStage: (c: DeskCustomer, tag: Customer['rapport_tag']) => void;
 }) {
-  return (
-    <div
-      ref={scrollRef}
-      tabIndex={0}
-      role="region"
-      aria-label="客户列表"
-      className="desk-scroll hidden min-h-0 flex-1 outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] md:block"
-      aria-busy={loading}
-    >
-      <table className="desk-table">
-        <caption className="sr-only">客户筛选与跟进列表</caption>
-        <thead>
-          <tr>
-            <th scope="col">客户</th>
-            <th scope="col">阶段 / 下次跟进</th>
-            <th scope="col" className="text-right">
-              总保费
-            </th>
-            <th scope="col">居住地址</th>
-            <th scope="col">拨号</th>
-            <th scope="col">外呼记录</th>
-            <th scope="col">快捷操作</th>
-          </tr>
-        </thead>
-        <tbody className={loading ? 'opacity-60 transition-opacity duration-120' : 'transition-opacity duration-120'}>
-          {items.map((c) => (
-            <tr key={c.id} onClick={event => onOpen(c, event.detail > 0)} className="cursor-pointer">
-              <td>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpen(c, e.detail > 0);
-                    }}
-                    className="desk-customer-name cursor-pointer text-left font-medium hover:underline"
-                  >
-                    {c.name}
-                  </button>
-                  {c.visit_priority === 'high' && (
-                    <Star
-                      aria-label="重点跟进"
-                      className="size-3.5 shrink-0 fill-[var(--warning)] text-[color:var(--warning)]"
-                    />
-                  )}
-                </div>
-                <div className="tnum text-[13px] text-[color:var(--muted-foreground)]">
-                  {[c.gender !== '未知' ? c.gender : '', c.age != null ? `${c.age}岁` : ''].filter(Boolean).join(' · ') || '—'}
-                </div>
-              </td>
-              <td>
-                <FollowupStageCell c={c} />
-              </td>
-              <td className="text-right">
-                <div className="tnum font-medium">{fmtMoney(c.total_premium)}</div>
-                {c.policy_total > 0 && (
-                  <div className="tnum text-[13px] text-[color:var(--muted-foreground)]">{c.policy_total} 张保单</div>
-                )}
-              </td>
-              <td className="max-w-[16rem]">
-                <div className="truncate" title={c.address ?? undefined}>
-                  {c.address ?? <span className="text-[color:var(--muted-foreground)]">地址待补</span>}
-                </div>
-              </td>
-              <td>
-                <DialLink customer={c} onDial={onDial} compact />
-              </td>
-              <td>
-                <CallSummary c={c} />
-              </td>
-              <td>
-                <div className="inline-flex items-center gap-1.5">
-                  <select
-                    aria-label={`修改 ${c.name} 阶段`}
-                    value={c.rapport_tag}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      onChangeStage(c, e.target.value as Customer['rapport_tag']);
-                    }}
-                    className={`${selectCls} h-7 w-[4.5rem] px-1.5`}
-                  >
-                    {RAPPORT_TAGS.map((tag) => (
-                      <option key={tag} value={tag}>
-                        {RAPPORT_LABEL[tag]}
-                      </option>
-                    ))}
-                  </select>
-                  <QuickActions onQuick={(o) => onQuick(c, o)} />
-                </div>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {items.length === 0 && !loading && (
-        <div className="py-20 text-center text-[color:var(--muted-foreground)]">没有符合条件的客户，试试切换视图或放宽筛选</div>
-      )}
-    </div>
-  );
+  const [widths,setWidths]=useState<Record<string,number>>(()=>{
+    try{return JSON.parse(localStorage.getItem('crm.v2.widths')||'{}')??{}}catch{return {}}
+  });
+  function resize(column:string,width:number){
+    setWidths(old=>{
+      const next={...old,[column]:Math.max(88,Math.min(Math.round(width),540))};
+      try{localStorage.setItem('crm.v2.widths',JSON.stringify(next))}catch{/* current view still resizes */}
+      return next;
+    });
+  }
+  const fields:[string,number,(c:DeskCustomer)=>React.ReactNode][]=[
+    ['客户',266,c=><div className="flex items-center gap-1.5">
+      {c.original_position&&<small className="text-[color:var(--muted-foreground)]">{c.original_position}</small>}
+      <button type="button" className="desk-customer-name truncate text-left hover:underline" onClick={e=>{e.stopPropagation();onOpen(c,e.detail>0)}}>{c.name}</button>
+      {c.visit_priority==='high'&&<Star size={14} className="shrink-0 text-[color:var(--warning)]" aria-label="重点"/>}
+      <small>{[c.gender!=='未知'?c.gender:'',c.age!=null?c.age+'岁':''].filter(Boolean).join(' ')}</small>
+      {states.get(c.id)&&<small className="v2-progress">{states.get(c.id)}</small>}
+    </div>],
+    ['拨号',155,c=><DialLink customer={c} onDial={onDial} compact/>],
+    ['居住地区',150,c=><span title={c.address??''}>{c.address||'地址待补'}</span>],
+    ['上次结果与备注',215,c=><span title={c.last_call_summary||c.manual_summary||''}>
+      {c.last_call_outcome?(OUTCOME_LABEL[c.last_call_outcome]??c.last_call_outcome)+' · ':''}{c.last_call_summary||c.manual_summary||'—'}</span>],
+    ['下次行动',130,c=>c.next_action_at?fmtShortDate(c.next_action_at):'—'],
+    ['有效联络',116,c=>c.last_contact_at?relTime(c.last_contact_at):'暂无'],
+    ['快捷登记',232,c=><QuickActions onQuick={o=>onQuick(c,o)}/>],
+    ['沟通感受',122,c=><select className={selectCls+' h-7'} value={c.rapport_tag} aria-label={'修改'+c.name+'沟通感受'}
+      onClick={e=>e.stopPropagation()} onChange={e=>onChangeStage(c,e.target.value as Customer['rapport_tag'])}>
+      {RAPPORT_TAGS.map(t=><option key={t} value={t}>{RAPPORT_LABEL[t]}</option>)}
+    </select>],
+    ['总保费',116,c=>c.total_premium==null?'待核实':fmtMoney(c.total_premium)],
+  ];
+  const shown=fields.filter(([label])=>!hidden.includes(label));
+  return <div ref={scrollRef} tabIndex={0} role="region" aria-label="客户列表" className="desk-scroll min-h-0 flex-1" aria-busy={loading}>
+    <table className="desk-table v2-desk-table" style={{minWidth:shown.reduce((w,[label,defaultWidth])=>w+(widths[label]??defaultWidth),0)}}>
+      <caption className="sr-only">客户筛选与跟进列表</caption>
+      <colgroup>{shown.map(([label,size])=><col key={label} style={{width:widths[label]??size}}/>)}</colgroup>
+      <thead><tr>{shown.map(([label,size])=><th key={label} scope="col">{label}
+        <span className="v2-col-grip" tabIndex={0} role="separator" aria-orientation="vertical" aria-label={'调整'+label+'列宽'}
+          aria-valuemin={88} aria-valuemax={540} aria-valuenow={widths[label]??size}
+          onKeyDown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();resize(label,(widths[label]??size)+(e.key==='ArrowLeft'?-12:12))}}}
+          onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);e.currentTarget.dataset.start=String(e.clientX-(widths[label]??size))}}
+          onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))resize(label,e.clientX-Number(e.currentTarget.dataset.start))}}/>
+      </th>)}</tr></thead>
+      <tbody aria-busy={loading}>
+        {items.map(c=><tr key={c.id} className="cursor-pointer" data-customer-id={c.id} data-current={anchor===c.id||undefined} onClick={e=>onOpen(c,e.detail>0)}>
+          {shown.map(([label,,render])=><td key={label}>{render(c)}</td>)}
+        </tr>)}
+      </tbody>
+    </table>
+    {!items.length&&!loading&&<p className="py-20 text-center">没有符合条件的客户，试试放宽筛选。</p>}
+  </div>
 }

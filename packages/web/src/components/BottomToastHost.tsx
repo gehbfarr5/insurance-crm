@@ -13,7 +13,7 @@ import {
   undoToast,
 } from '../lib/toast-bus.js';
 import { TOP_LAYER_EVENT, useTopLayerPopover } from '../lib/top-layer.js';
-import { QuickActions } from './DeskTable.js';
+import { QuickActions } from './QuickActions.js';
 
 function resolveTopLayerTarget(): HTMLElement {
   const modals = document.querySelectorAll('dialog:modal');

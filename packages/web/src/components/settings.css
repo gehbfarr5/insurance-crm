@@ -6,7 +6,7 @@
 }
 
 .ac-settings-sidebar {
-  width: 240px;
+  width: 272px;
   flex: none;
   position: sticky;
   top: 0;
@@ -178,10 +178,10 @@
 }
 
 .crm-settings {
-  max-inline-size: 760px;
+  max-inline-size: 820px;
   inline-size: 100%;
   margin-inline: auto;
-  padding: 40px clamp(20px, 4vw, 48px) 64px;
+  padding: 48px 32px 96px;
 }
 .crm-settings-head {
   padding: 0 0 24px;
@@ -196,7 +196,7 @@
 .crm-settings-head h1 {
   margin: 0;
   color: var(--foreground);
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 440;
   line-height: 1.25;
   letter-spacing: -0.015em;
@@ -262,7 +262,6 @@
     padding: 12px 14px 8px;
     gap: 8px;
   }
-  .ac-settings-search-wrap,
   .ac-settings-nav-label {
     display: none;
   }
@@ -282,7 +281,7 @@
     padding: 0 10px;
   }
   .ac-settings-sidebar-footer {
-    display: none;
+    display: flex; position:absolute; top:6px; right:8px; padding:0; border:0;
   }
   .crm-settings {
     padding: 20px 16px 48px;

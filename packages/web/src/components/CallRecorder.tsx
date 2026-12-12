@@ -1,227 +1,222 @@
+import type { CampaignListItem, Followup, Interaction, TodayResult } from '@insurance-crm/shared';
+import { ArrowRight, CalendarDays, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { api, req } from '../api.js';
+import { api, ApiRequestError, req } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
+import { callLabels, changeCall, followupRequest, fortnight, replies, type CallDraft, type CallOutcome, type Reply } from '../lib/call-queue.js';
 import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
 
-export type CallOutcome = 'connected' | 'no_answer' | 'rejected' | 'invited';
-export interface CallDraft {
-  id: string;
-  occurred: string;
-  person: PersonRef | null;
-  outcome: CallOutcome | '';
-  summary: string;
-  pending?: boolean;
-  interactionId?: string;
-  annotation?: string;
-  annotationId?: string;
-  annotated?: boolean;
+type Candidate = Pick<Interaction,'id'|'occurred_at'|'outcome'>;
+type Preview = {status:'ready'|'already_recorded'|'needs_review';customer?:PersonRef;interaction?:Candidate;candidates?:Candidate[]};
+const format=(s:string, dateOnly=false)=>new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',...(dateOnly?{}:{hour:'2-digit',minute:'2-digit'})});
+const message=(e:unknown)=>e instanceof Error?e.message:String(e);
+const campaignTitle=(c:CampaignListItem)=>c.name+' · '+(c.event_date?format(c.event_date):'时间待定');
+
+function Dates(){
+  const [range]=useState(()=>fortnight());
+  const [result,setResult]=useState<TodayResult['calendar']>();
+  const [error,setError]=useState('');
+  useEffect(()=>{
+    const controller=new AbortController();
+    req<TodayResult>('api/v1/today?'+new URLSearchParams(range),{signal:controller.signal})
+      .then(r=>setResult(r.calendar)).catch(e=>{if(!controller.signal.aborted)setError(message(e))});
+    return ()=>controller.abort();
+  },[range]);
+  return <section className="v2-call-days">
+    <strong>{format(range.from,true)} – {format(new Date(Date.parse(range.to)-1).toISOString(),true)} · 北京时间</strong>
+    {error || result?.status==='unavailable'? <p role="alert">日历未读全，空档未知。{error||result?.message}</p>
+      : !result ? <p role="status">正在核对工作日历…</p> :
+      result.items.length ? <ol>{result.items.slice().sort((a,b)=>a.start.localeCompare(b.start)).map(e=><li key={e.id}>
+        <time>{format(e.start,e.all_day)}{e.all_day?' 全天':' – '+format(e.end).split(' ').pop()}</time>
+        <span>{e.title}{e.status.toLowerCase()==='cancelled'?' · 已取消':''}{e.location?' · '+e.location:''}</span>
+      </li>)}</ol>:<p>工作日历这两周暂无已登记的安排。</p>}
+  </section>;
 }
-export const callStorageKey = 'crm.v1.pendingCall';
-export function newCall(person: PersonRef | null, outcome: CallOutcome | '' = ''): CallDraft {
-  const phone = person?.phone ?? (person as (PersonRef & { primary_phone?: string }) | null)?.primary_phone;
-  return {
-    id: crypto.randomUUID(),
-    occurred: new Date().toISOString(),
-    person: person && { id: person.id, name: person.name, phone },
-    outcome,
-    summary: '',
-  };
-}
-export function readCall(): CallDraft | null {
-  const raw = sessionStorage.getItem(callStorageKey);
-  if (!raw) return null;
-  try {
-    const d = JSON.parse(raw) as CallDraft;
-    return typeof d.id === 'string' && !Number.isNaN(Date.parse(d.occurred)) ? d : null;
-  } catch {
-    return null;
+
+export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
+  draft:CallDraft;onChange:(d:CallDraft)=>void;
+  onClose:(d:CallDraft,next?:boolean,skip?:boolean)=>void;
+  onSaved:()=>void;
+}){
+  const {ref}=useDialogControl(true,()=>onClose(d));
+  const [error,setError]=useState('');
+  const [candidates,setCandidates]=useState<Candidate[]>([]);
+  const [dates,setDates]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [expand,setExpand]=useState(Boolean(d.members?.length || d.next || d.interactionId));
+  const [choices,setChoices]=useState<{id:string;campaigns:CampaignListItem[];tasks:Followup[]}>();
+  const [choiceError,setChoiceError]=useState('');
+  const [reload,setReload]=useState(0);
+  const lock=useRef(false);
+  const alive=useRef(true);
+  const personId=d.person?.id;
+  const linked=!!d.members?.length || !!d.next;
+  const locked=busy || !!d.pending;
+  useEffect(()=>{alive.current=true;return ()=>{alive.current=false}},[]);
+  useEffect(()=>{
+    setChoices(undefined);setChoiceError('');
+    if(!expand || !personId)return;
+    let current=true;
+    Promise.all([api.getCampaigns(),api.getCustomer360(personId)]).then(([campaigns,detail])=>{
+      if(current && detail.customer.id===personId)setChoices({
+        id:personId,campaigns:campaigns.filter(c=>c.status==='active'),
+        tasks:detail.followups.filter(f=>f.status==='open' && f.customer_id===personId)
+      });
+    }).catch(e=>{if(current)setChoiceError(message(e))});
+    return ()=>{current=false};
+  },[expand,personId,reload]);
+
+  function patch(value:Partial<CallDraft>){
+    if(locked)return;
+    setCandidates([]);setError('');
+    onChange(changeCall(d,value));
   }
-}
-const labels = { connected: '已接通', no_answer: '未接', rejected: '拒绝本次', invited: '已发出邀约' };
-export function CallRecorder({
-  draft,
-  onChange,
-  onClose,
-  onSaved,
-}: {
-  draft: CallDraft;
-  onChange: (d: CallDraft) => void;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const { ref } = useDialogControl(true, onClose);
-  const [error, setError] = useState('');
-  const [candidates, setCandidates] = useState<Array<{ id: string; occurred_at: string; outcome: string }>>([]);
-  const [busy, setBusy] = useState(false);
-  const lock = useRef(false);
-  const patch = (value: Partial<CallDraft>) => onChange({ ...draft, ...value });
-  useEffect(() => setError(''), [draft.id]);
-  async function save() {
-    if (lock.current || !draft.person || !draft.outcome) return;
-    lock.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      if (draft.interactionId) {
-        if (!draft.annotation?.trim()) return;
-        const id = draft.annotationId ?? crypto.randomUUID();
-        patch({ annotationId: id, pending: true });
-        await api.annotateCall(draft.interactionId, id, draft.annotation.trim());
-        const readback = await api.getCustomer360(draft.person.id);
-        if (
-          !readback.interaction_annotations?.some(
-            (a) => a.interaction_id === draft.interactionId && a.text === draft.annotation?.trim(),
-          )
-        )
-          throw new Error('补充内容尚未读回，请核对原通话。');
-        patch({ annotationId: id, pending: false, annotated: true });
-        onSaved();
-      } else {
-        const summary = draft.summary.trim() || labels[draft.outcome];
-        if (!draft.pending && draft.person.phone) {
-          const pre = await req<{
-            status: 'ready' | 'already_recorded' | 'needs_review';
-            customer?: PersonRef;
-            interaction?: { id: string };
-            candidates?: Array<{ id: string; occurred_at: string; outcome: string }>;
-          }>('api/v1/interactions/call-intake/preview', {
-            method: 'POST',
-            body: JSON.stringify({
-              phone: draft.person.phone,
-              occurred_at: draft.occurred,
-              time_precision: 'minute',
-              source_call_id: draft.id,
-            }),
-          });
-          if (pre.customer?.id !== draft.person.id || pre.status === 'needs_review') {
-            setCandidates(pre.customer?.id === draft.person.id ? (pre.candidates ?? []) : []);
-            throw new Error('号码或时间与既有记录需要核对。请选原通话补充，或更正本次客户和时间。');
-          }
-          if (pre.status === 'already_recorded' && pre.interaction) {
-            patch({ interactionId: pre.interaction.id, annotation: draft.summary });
-            onSaved();
-            return;
-          }
+  async function save(nextPerson=false,quickMiss=false){
+    if(lock.current||!d.person)return;
+    const c=d.person;
+    const next:CallDraft=quickMiss?{...d,outcome:'no_answer',summary:'',members:[],next:undefined}:d;
+    if(!next.outcome&&!next.interactionId)return;
+    if(next.next?.kind==='new'&&!next.next.title.trim()){setError('请写下回电内容。');return}
+    lock.current=true;
+    setBusy(true);setError('');setCandidates([]);
+    let processing=next;
+    let accepted=false;
+    try{
+      if(!next.pending && !next.interactionId && c.phone){
+        const pre=await req<Preview>('api/v1/interactions/call-intake/preview',{method:'POST',body:JSON.stringify({
+          phone:c.phone,occurred_at:next.occurred,time_precision:'minute',source_call_id:next.id
+        })});
+        if(!alive.current)return;
+        if(pre.customer?.id!==c.id)throw new Error('号码与档案不唯一，请核实客户和号码后再登记。');
+        if(pre.status!=='ready'){
+          setCandidates(pre.interaction?[pre.interaction]:(pre.candidates??[]));
+          throw new Error('请核对同一时段的原通话，选择原记录或更正通话时间。');
         }
-        patch({ pending: true });
-        const result = await api.logInteraction(draft.person.id, {
-          crm_only: true,
-          source_call_id: draft.id,
-          occurred_at: draft.occurred,
-          channel: 'phone',
-          outcome: draft.outcome,
-          summary,
-        });
-        const readback = await api.getCustomer360(draft.person.id);
-        if (!readback.interactions.some((i) => i.id === result.interaction.id && i.summary === summary))
-          throw new Error('提交后尚未核对到原记录，请沿用本次编号重试。');
-        patch({ pending: false, interactionId: result.interaction.id });
-        onSaved();
       }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      lock.current = false;
-      setBusy(false);
-    }
+      if(!alive.current)return;
+      const original=next.interactionId;
+      const append=original && next.annotation?.trim();
+      const attach=!!next.members?.length || !!next.next;
+      if(original&&!append&&!attach)throw new Error('请填写补充内容、选择场次或下一步。');
+      processing={...next,pending:true,requestId:next.requestId??crypto.randomUUID(),annotationId:append?next.annotationId??crypto.randomUUID():undefined};
+      onChange(processing);
+      let interactionId=original;
+      let followupId:string|undefined;
+      if(!original || attach){
+        const result=await req<{interaction:Interaction;followup?:Followup}>('api/v1/customers/'+c.id+'/call-results',{
+          method:'POST',body:JSON.stringify(followupRequest(processing))
+        });
+        accepted=true;
+        interactionId=result.interaction.id;
+        followupId=result.followup?.id;
+        if(result.interaction.customer_id!==c.id || (original&&interactionId!==original))throw new Error('回执与原客户或通话不符，请核对。');
+      }
+      if(!interactionId)throw new Error('未取得原通话编号。');
+      if(append && processing.annotationId){
+        await api.annotateCall(interactionId,processing.annotationId,append,c.id);
+        accepted=true;
+      }
+      const detail=await api.getCustomer360(c.id,interactionId);
+      const row=detail.interactions.find(i=>i.id===interactionId && i.customer_id===c.id && i.channel==='phone');
+      if(!row || (!original&&(row.outcome!==next.outcome || row.summary!==(next.summary.trim()||callLabels[next.outcome as CallOutcome]))))throw new Error('通话尚未核实，请保留本次编号。');
+      if(append&&!detail.interaction_annotations?.some(a=>a.interaction_id===interactionId&&a.text===append&&a.id===processing.annotationId))
+        throw new Error('尚未核对到原通话的补充内容。');
+      if(next.members?.some(m=>!detail.call_links?.some(l=>l.interaction_id===interactionId&&l.campaign_id===m.campaign_id&&l.reply===m.reply)))
+        throw new Error('通话已登记，待核对场次关联。');
+      if(next.next && (!followupId||!detail.followups.some(f=>f.id===followupId&&f.customer_id===c.id)
+        || !detail.followup_links?.some(l=>l.interaction_id===interactionId&&l.followup_id===followupId)))throw new Error('通话已登记，待核对回电任务。');
+      onSaved();
+      onClose({...processing,pending:false,verified:true,interactionId},nextPerson);
+    }catch(e){
+      if(!accepted && !d.pending && e instanceof ApiRequestError && [400,403,404,409,422].includes(e.status)){
+        onChange({...processing,pending:false,requestId:undefined,members:[],next:undefined});
+        setReload(n=>n+1);
+      }
+      setError(message(e));
+    }finally{lock.current=false;setBusy(false)}
   }
-  return (
-    <dialog ref={ref} className="crm-modal" aria-label="记录通话">
-      <div className="crm-modal-inner">
-        <h2>{draft.interactionId ? '已记录这通电话' : '记录通话'}</h2>
-        {candidates.map((c) => (
-          <button
-            key={c.id}
-            className={btn}
-            onClick={() => {
-              setCandidates([]);
-              setError('');
-              patch({ interactionId: c.id, annotation: draft.summary });
-            }}
-          >
-            补充现有通话 · {new Date(c.occurred_at).toLocaleTimeString('zh-CN')} ·{' '}
-            {labels[c.outcome as CallOutcome] ?? c.outcome}
-          </button>
-        ))}
-        <fieldset disabled={busy || draft.pending || Boolean(draft.interactionId)} className="crm-fields">
-          <label>客户</label>
-          <CustomerPicker person={draft.person} onChange={(person) => patch({ person })} />
-          <label>
-            实际通话时间
-            <input
-              type="datetime-local"
-              step="1"
-              className={inputCls}
-              value={new Date(Date.parse(draft.occurred) - new Date(draft.occurred).getTimezoneOffset() * 60000)
-                .toISOString()
-                .slice(0, 19)}
-              onChange={(e) => {
-                if (e.target.value) patch({ occurred: new Date(e.target.value).toISOString() });
-              }}
-            />
-          </label>
-          <label>
-            通话结果
-            <select
-              className={inputCls}
-              value={draft.outcome}
-              onChange={(e) => patch({ outcome: e.target.value as CallOutcome })}
-            >
-              <option value="">请选择实际结果</option>
-              {Object.entries(labels).map(([id, v]) => (
-                <option key={id} value={id}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            沟通摘要
-            <textarea
-              className={inputCls}
-              rows={3}
-              value={draft.summary}
-              placeholder="可选，记录客户原话或本次邀约。"
-              onChange={(e) => patch({ summary: e.target.value })}
-            />
-          </label>
-        </fieldset>
-        {draft.interactionId && (
-          <label>
-            补充同一次通话
-            <textarea
-              className={inputCls}
-              rows={2}
-              disabled={draft.pending || draft.annotated}
-              value={draft.annotation ?? ''}
-              onChange={(e) => patch({ annotation: e.target.value })}
-            />
-          </label>
-        )}
-        {draft.annotated && <p role="status">补充已在原记录读回。</p>}
-        {error && (
-          <p className="crm-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="crm-actions">
-          <button className={btn} disabled={busy || draft.pending} onClick={onClose}>
-            {draft.interactionId ? '完成' : '未拨出／跳过'}
-          </button>
-          {!draft.annotated && (
-            <button
-              className={btnPrimary}
-              disabled={
-                busy || !draft.person || !draft.outcome || Boolean(draft.interactionId && !draft.annotation?.trim())
-              }
-              onClick={() => void save()}
-            >
-              {busy ? '正在核对…' : draft.pending ? '用原编号重试' : draft.interactionId ? '保存补充' : '确认记录'}
-            </button>
-          )}
-        </div>
+  const canSave=!!d.person && !!(d.interactionId?(d.annotation?.trim()||linked):d.outcome) && !busy;
+  const selected=d.members??[];
+  const memberOptions=choices?.id===personId?choices?.campaigns:[];
+  const isOpen=!!d.interactionId;
+  return <dialog ref={ref} className="crm-modal v2-call" aria-label="登记通话">
+    <div className="crm-modal-inner">
+      <div className="flex items-center justify-between gap-3">
+        <h2>{isOpen?'补充原通话':'登记通话'}</h2>
+        <button type="button" className={btn} aria-label="收起并稍后补录" onClick={()=>onClose(d)}><X size={15}/></button>
       </div>
-    </dialog>
-  );
+      <fieldset disabled={locked} className="crm-fields">
+        {isOpen?<strong>{d.person?.name} · 已选原通话</strong>:<CustomerPicker person={d.person} onChange={person=>patch({person})}/>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <small>{d.person?.phone?'尾号 '+d.person.phone.slice(-4):'请核对客户'}</small>
+          <button className={btn} aria-expanded={dates} onClick={()=>setDates(v=>!v)}><CalendarDays size={14}/>{dates?'返回本次通话':'查两周排期'}</button>
+        </div>
+        {dates && <Dates/>}
+        {d.person && !isOpen && !d.outcome && !d.summary && !linked && <div className="v2-call-fast">
+          <button className={btnPrimary} onClick={()=>void save(true,true)}>未接并下一位 <ArrowRight size={14}/></button>
+          <button className={btn} onClick={()=>patch({outcome:'connected'})}>接通登记</button>
+        </div>}
+        {!isOpen && <><label>实际通话时间 · 设备本地
+          <input type="datetime-local" step="1" className={inputCls} value={new Date(Date.parse(d.occurred)-new Date(d.occurred).getTimezoneOffset()*60000).toISOString().slice(0,19)}
+            onChange={e=>{if(e.target.value)patch({occurred:new Date(e.target.value).toISOString()})}}/>
+        </label>
+        <label>通话结果
+          <select className={inputCls} value={d.outcome} onChange={e=>{const value=e.target.value as CallOutcome;patch({outcome:value,...(value==='no_answer'?{members:[]}: {})})}}>
+            <option value="">请按实际情况选择</option>
+            {Object.entries(callLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+          </select>
+        </label></>}
+        <label>{isOpen?'补充同一通话':'沟通摘要'}
+          <textarea className={inputCls} rows={2} placeholder="可选，客户原话或沟通结果" value={isOpen?d.annotation??'':d.summary}
+            onChange={e=>patch(isOpen?{annotation:e.target.value}:{summary:e.target.value})}/>
+        </label>
+        {candidates.map(c=><button key={c.id} className={btn} onClick={()=>{setExpand(true);patch({interactionId:c.id,annotation:d.summary,outcome:c.outcome as CallOutcome,occurred:c.occurred_at,...(c.outcome==='no_answer'?{members:[]}: {})})}}>
+          补充原通话 · {format(c.occurred_at)} · {callLabels[c.outcome as CallOutcome]??c.outcome}
+        </button>)}
+        {isOpen && !linked && !d.annotation?.trim() && <button className={btn} onClick={()=>onClose({...d,verified:true})}>沿用原通话，不新增记录</button>}
+        {d.person && (d.outcome||d.interactionId) && <>
+          <button type="button" className={btn} aria-expanded={expand} onClick={()=>setExpand(v=>!v)}>{expand?'收起选择':d.outcome==='no_answer'?'安排下一步':'关联平台会与回电'}</button>
+          {expand && <div className="crm-fields">
+            {choiceError?<p role="alert">{choiceError} <button className="crm-link" onClick={()=>setReload(n=>n+1)}>重新读取</button></p>:!choices?<p role="status">核对已有场次和待办…</p>:null}
+            {d.outcome!=='no_answer' && <>{memberOptions?.length===0 && choices && <small>暂无进行中的场次</small>}
+            {memberOptions?.map(c=>{
+              const member=c.members.find(m=>m.customer_id===personId);
+              const item=selected.find(m=>m.campaign_id===c.id);
+              return <label key={c.id}>{campaignTitle(c)}{member?'':' · 选择后加入本场'}
+                <select className={inputCls} value={item?.reply??''} onChange={e=>{
+                  const remove=selected.filter(m=>m.campaign_id!==c.id);
+                  patch({members:e.target.value?[...remove,{campaign_id:c.id,expected_updated_at:member?.updated_at??null,reply:e.target.value as Reply,label:campaignTitle(c)}]:remove});
+                }}><option value="">本次不登记</option>{Object.entries(replies).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select>
+              </label>
+            })}</>}
+            <label>下一步<select className={inputCls} value={d.next?.kind==='existing'?d.next.id:d.next?.kind??''}
+              onChange={e=>{
+                const id=e.target.value,t=choices?.tasks.find(f=>f.id===id);
+                patch({next:id==='new'?{kind:'new',title:'回电',action_type:'call',due_at:null}:t?{kind:'existing',id:t.id,expected_version:t.version,label:t.title}:undefined});
+              }}>
+              <option value="">只记本次沟通</option>
+              {choices?.tasks.map(f=><option key={f.id} value={f.id}>沿用 · {f.title} · {f.due_at?format(f.due_at,true):'未定日期'}</option>)}
+              <option value="new">新建回电待办</option>
+            </select></label>
+            {d.next?.kind==='new' && <><label>回电内容<input className={inputCls} value={d.next.title} onChange={e=>{if(d.next?.kind==='new')patch({next:{...d.next,title:e.target.value}})}}/></label>
+              <label>仅日期 · 可留空<input className={inputCls} type="date" value={d.next.due_at??''} onChange={e=>{if(d.next?.kind==='new')patch({next:{...d.next,due_at:e.target.value||null}})}}/></label></>}
+          </div>}
+          {linked && <div className="v2-call-recap">
+            {selected.map(m=><p key={m.campaign_id}>{m.label} · {replies[m.reply]}{!m.expected_updated_at?' · 新增成员':''}</p>)}
+            {d.next && <p>{d.next.kind==='existing'?'沿用 · '+d.next.label:'新建 · '+d.next.title+' · '+(d.next.due_at??'未定日期')}</p>}
+            <button className="crm-link" onClick={()=>patch({members:[],next:undefined})}>清除关联选择</button>
+          </div>}
+        </>}
+      </fieldset>
+      {error&&<p className="crm-error" role="alert">{error}</p>}
+      <small>仅写入 CRM · 不会自动触达客户或修改出席</small>
+      <div className="crm-actions v2-call-buttons">
+        {!locked&&<button className={btn} onClick={()=>onClose(d,false,true)}>{isOpen?'放弃补充':'未拨出／跳过'}</button>}
+        <button className={btn} onClick={()=>onClose(d,!!d.person&&!locked)}>{d.pending?'稍后核对':'稍后补录'}</button>
+        <button className={btn} disabled={!canSave} onClick={()=>void save()}>{busy?'核对中…':d.pending?'按原编号核对':isOpen?'保存补充':'保存'}</button>
+        {!d.pending && d.origin && <button className={btnPrimary} disabled={!canSave} onClick={()=>void save(true)}>保存并下一位</button>}
+      </div>
+    </div>
+  </dialog>
 }

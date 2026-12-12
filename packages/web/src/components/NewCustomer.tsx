@@ -1,0 +1,67 @@
+import type {Customer} from '@insurance-crm/shared';
+import {useRef,useState} from 'react';
+import {api,ApiRequestError,req} from '../api.js';
+import {useDialogControl} from '../lib/dialog.js';
+import {btn,btnPrimary,inputCls} from '../lib/ui.js';
+
+export function NewCustomer({onClose,onOpen,onSaved}:{
+  onClose:()=>void;onOpen:(id:string)=>void;onSaved:()=>void;
+}){
+  const {ref}=useDialogControl(true,onClose);
+  const [name,setName]=useState(''),[phone,setPhone]=useState(''),[address,setAddress]=useState(''),[note,setNote]=useState('');
+  const [notice,setNotice]=useState('');
+  const [results,setResults]=useState<Customer[]|null>(null);
+  const [ack,setAck]=useState(false),[busy,setBusy]=useState(false);
+  const [pending,setPending]=useState(false);
+  const lock=useRef(false);
+  const number=phone.trim().replace(/[\s()-]/g,'');
+  function reset(){setResults(null);setAck(false);setNotice('')}
+  async function submit(again=false){
+    if(lock.current||!name.trim()||pending)return;
+    if(number&&!/^\+?\d{3,18}$/.test(number)){setNotice('请核实电话号码，暂时没有可留空。');return}
+    lock.current=true;setBusy(true);setNotice('');
+    try{
+      if(!results){
+        const found=await Promise.all([...new Set([name.trim(),number].filter(Boolean))].map(query=>api.searchCustomers({query,limit:25})));
+        setResults([...new Map(found.flatMap(f=>f.customers).map(c=>[c.id,c])).values()]);
+        if(found.some(f=>f.truncated))setNotice('可能存在更多同名客户，请先核实完整号码。');
+        return;
+      }
+      if(results.length&&!ack)return;
+      setPending(true);
+      const person=await req<Customer>('api/v1/customers',{method:'POST',body:JSON.stringify({
+        name:name.trim(),primary_phone:number||null,address:address.trim()||null,manual_summary:note.trim()||null,source_type:'manual'
+      })});
+      const actual=await api.getCustomer360(person.id);
+      if(actual.customer.id!==person.id || actual.customer.name!==person.name)throw new Error('原档尚未核对。');
+      onSaved();setPending(false);
+      if(again){
+        setName('');setPhone('');setAddress('');setNote('');reset();setNotice('已核实 '+person.name+' 的档案，可继续录入。');
+        requestAnimationFrame(()=>ref.current?.querySelector<HTMLInputElement>('input')?.focus());
+      }else onOpen(person.id);
+    }catch(e){
+      if(e instanceof ApiRequestError && [400,409,422].includes(e.status)){
+        setPending(false);reset();
+      }
+      setNotice(e instanceof ApiRequestError && e.status===409?'发现重复候选，请重新查重并核实原档。':e instanceof Error?e.message:String(e));
+    }finally{lock.current=false;setBusy(false)}
+  }
+  return <dialog ref={ref} className="crm-modal" aria-label="新建客户"><form className="crm-modal-inner"
+    onSubmit={e=>{e.preventDefault();void submit()}}>
+    <h2>新建客户</h2>
+    <fieldset className="crm-fields" disabled={busy||pending}>
+      <label>姓名<input className={inputCls} required value={name} onChange={e=>{reset();setName(e.target.value)}}/></label>
+      <label>联系电话<input className={inputCls} value={phone} type="tel" onChange={e=>{reset();setPhone(e.target.value)}} placeholder="没有号码可留空"/></label>
+      <label>居住地址<input className={inputCls} value={address} onChange={e=>setAddress(e.target.value)}/></label>
+      <label>顾问备注<textarea className={inputCls} value={note} onChange={e=>setNote(e.target.value)} rows={2}/></label>
+      {results && (results.length?<><small>可能是已有客户，点选查看原档。</small>{results.map(c=><button type="button" key={c.id} className={btn} onClick={()=>onOpen(c.id)}>
+        {c.name} · {c.primary_phone?'尾号 '+c.primary_phone.slice(-4):'无号码'} · {c.address||'地区待补'}</button>)}
+        <label><input type="checkbox" checked={ack} onChange={e=>setAck(e.target.checked)}/> 已核实为不同客户</label></>:<small>未发现同名或同号客户。</small>)}
+    </fieldset>
+    {notice&&<p role="status">{notice}</p>}
+    {pending&&!busy&&<p role="alert">结果尚待核对，请先在客户名单查找原档，不要重复提交。</p>}
+    <div className="crm-actions"><button className={btn} type="button" onClick={onClose}>关闭</button>
+    {results && <button className={btn} type="button" disabled={busy||pending||!!results.length&&!ack} onClick={()=>void submit(true)}>保存并继续</button>}
+    <button className={btnPrimary} disabled={busy||pending||!name.trim()||!!results?.length&&!ack}>{busy?'核对中…':results?'保存并打开':'查重并预览'}</button></div>
+  </form></dialog>
+}

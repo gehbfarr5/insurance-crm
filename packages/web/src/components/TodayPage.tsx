@@ -1,25 +1,31 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import type {
-  CalendarEntry, Followup, TodayAppleNote, TodayInsights, TodayResult, TodayScreeningFilters, WorkReminder,
+  CalendarEntry, Followup, TodayInsights, TodayResult, TodayScreeningFilters, WorkReminder,
 } from '@insurance-crm/shared';
 import { req } from '../api.js';
-import { useTodayData, type PartFreshness } from '../lib/useTodayData.js';
+import { useTodayData, useWeekPreview, type PartFreshness } from '../lib/useTodayData.js';
 import {
   clock, dayKey, dayLabel, dayOffset as offset, defaultAgenda, eventDay, eventKey, eventOverlaps, eventTime,
 } from '../lib/today-date.js';
-import type { TodayQuery } from '../lib/useTodayQuery.js';
-import { todayTaskFilters, type TodayDetail as Detail, type TodayLocation } from '../lib/workspace-navigation.js';
+
+import { TaskWorkspace } from './TaskWorkspace.js';
+import { workNotes } from '../lib/note-workflow.js';
+import { beijingTime, rescheduledDue } from '../lib/campaign-workflow.js';
+import { type TodayDetail as Detail, type TodayLocation } from '../lib/workspace-navigation.js';
 import { pushToast } from '../lib/toast-bus.js';
-import { DatePickerPopover, MiniMonthCalendar } from './DatePicker.js';
-import { Segmented } from './Motion.js';
+import { DatePickerPopover } from './DatePicker.js';
+import { WorkCalendar } from './WorkCalendar.js';
 import { TaskCheck } from './TaskCheck.js';
 import { RecentWorkPanel } from './RecentWorkPanel.js';
-import { TodayAgent } from './TodayAgent.js';
+
 import { TodayDetail } from './TodayDetail.js';
 import type { IntakeStart } from './IntakePanel.js';
 import './today-workspace.css';
+
+const NotesWorkspace = lazy(async () => ({ default: (await import('./NotesWorkspace.js')).NotesWorkspace }));
+const NoteOriginal = lazy(async () => ({ default: (await import('./NotesWorkspace.js')).NoteOriginal }));
 
 const fullDate = { month: 'long', day: 'numeric', weekday: 'long' } as const;
 const shortDate = { month: 'short', day: 'numeric' } as const;
@@ -82,7 +88,7 @@ function CardHead({ id, title, extra, action }: {
 
 export function TodayPage({
   location, onView, onViewChange, onIntake, onCampaign, onScreening, onCustomer, onSource,
-  onQueryScreening, query, revision, readOnly = false, active, onBack, onSaved,
+  onQueryScreening, onAgent, revision, readOnly = false, active, onBack, onSaved,
 }: {
   location: TodayLocation;
   onView: (location: TodayLocation) => void;
@@ -93,7 +99,7 @@ export function TodayPage({
   onCustomer: (id: string) => void;
   onSource: (source: TodayResult | null) => void;
   onQueryScreening: (filters: TodayScreeningFilters, selectionKey?: string) => void;
-  query: TodayQuery;
+  onAgent: (text:string)=>void;
   revision: number;
   readOnly?: boolean;
   active: boolean;
@@ -115,8 +121,8 @@ export function TodayPage({
   const [calDir, setCalDir] = useState(0);
   const homeWeekBegin = offset(weekStart(today), homeWeekState.offset * 7);
   const homeWeekDays = Array.from({ length: 7 }, (_, i) => offset(homeWeekBegin, i));
-  const begin = view !== 'calendar' ? homeWeekBegin : mode === '月' ? weekStart(monthStart(key, 0)) : mode === '周' ? weekStart(key) : key;
-  const num = view !== 'calendar' ? 14 : mode === '月' ? 42 : mode === '周' ? 7 : 1;
+  const begin = view !== 'calendar' ? weekStart(today) : mode === '月' ? weekStart(monthStart(key, 0)) : mode === '周' ? weekStart(key) : key;
+  const num = view !== 'calendar' ? 21 : mode === '月' ? 42 : mode === '周' ? 7 : 1;
   const end = offset(begin, num);
   const days = Array.from({ length: num }, (_, i) => offset(begin, i));
   const setAnchor = (date: string, dir = 0) => {
@@ -130,25 +136,30 @@ export function TodayPage({
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [nextDue, setNextDue] = useState<{ id: string; date: string } | null>(null);
-  const [allNotes, setAllNotes] = useState(false);
   const [careFilter, setCareFilter] = useState<'all' | 'birthday' | 'policy_anniversary'>('all');
+  const [careLimit,setCareLimit] = useState(5);
+  const [insightsError,setInsightsError] = useState(false);
+  const [insightsTick,retryInsights] = useState(0);
   const [insights, setInsights] = useState<TodayInsights | null>(null);
-  const [agentPrefill, setAgentPrefill] = useState<{ seq: number; text: string } | null>(null);
+
   const detailOrigin = useRef<{ detail: Detail; trigger: HTMLElement; pointer: boolean } | null>(null);
   const afterClose = useRef<IntakeStart | null>(null);
 
   const sendToAgent = (promptText: string) => {
-    setAgentPrefill((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: promptText }));
+    onAgent(promptText);
   };
 
   useEffect(() => {
-    if (!active || readOnly) return;
+    if (view !== 'home' || !active || readOnly) return;
     let alive = true;
+    const load = () => retryInsights(t => t+1);
+    window.addEventListener('online',load);
+    setInsightsError(false);
     req<TodayInsights>('api/v1/today/insights')
       .then((res) => { if (alive) setInsights(res); })
-      .catch(() => { /* Graceful fallback when offline or unavailable */ });
-    return () => { alive = false; };
-  }, [active, readOnly, revision]);
+      .catch(() => { if (alive) { setInsights(null); setInsightsError(true); } });
+    return () => { alive = false; window.removeEventListener('online',load); };
+  }, [active, readOnly, revision, insightsTick, today, view]);
 
   const { source, liveSource, serverTasks, memos, appleNotes, recentWork, campaigns, errors, freshness, refreshing, refresh } =
     useTodayData({ begin, end, revision, readOnly, active });
@@ -204,22 +215,34 @@ export function TodayPage({
   const tasksReady = freshness.reminders.state === 'live' && freshness.tasks.state === 'live';
 
   const events = source?.calendar.items ?? [];
+  const otherWeek = homeWeekBegin < begin || offset(homeWeekBegin, 7) > end;
+  const preview = useWeekPreview(view === 'home' && otherWeek ? homeWeekBegin : null, revision, active && !readOnly);
+  const weekEvents = otherWeek ? (preview.calendar?.items ?? []) : events;
+  const weekReady = otherWeek ? preview.calendar?.status === 'ready' : freshness.calendar.state === 'live';
+  const weekLoading = otherWeek ? !readOnly && !preview.calendar : freshness.calendar.state === 'loading';
+  const weekTotal = new Set(weekEvents.filter(ev => ev.status !== 'cancelled' &&
+    homeWeekDays.some(day => eventOverlaps(ev,day))).map(eventKey)).size;
+  const todayEvents = events.filter(e => e.status !== 'cancelled' && eventOverlaps(e,today));
+  const todayKnown = freshness.calendar.state === 'live';
+  const insightUnavailable = insightsError || readOnly;
+  const insightRetry = <p className="today-meta today-body-pad" role="status">
+    {readOnly ? '离线，客户统计暂不可用。' : '暂未读到客户统计。'}
+    {!readOnly && <button type="button" className="today-card-link" onClick={() => retryInsights(n => n + 1)}>重新读取</button>}
+  </p>;
   const useDefaultAgenda = view === 'home' && !homeDay;
-  const summary = useDefaultAgenda ? defaultAgenda(events, now) : undefined;
+  const summary = useDefaultAgenda ? defaultAgenda(events.filter(ev => eventDay(ev) < offset(today,14)), now) : undefined;
   const selectedEvents = summary ? summary.todayEvents : events.filter(event => eventOverlaps(event, key));
   const nextEvent = summary?.next;
-  const notes = [
-    ...appleNotes.map(note => ({
-      source: 'apple' as const, id: note.note_id, timestamp: note.modified_at, title: note.title, body: note.body, note,
-    })),
-    ...memos.map(note => ({
-      source: 'crm' as const, id: note.id, timestamp: note.created_at, title: note.title || '工作备忘', body: note.body, note,
-    })),
-  ].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  const notes = workNotes(memos, appleNotes);
+
+  function taskFresh(task: TaskRow) {
+    return !readOnly && (task.native ? freshness.reminders : freshness.tasks).state === 'live';
+  }
 
   function nativeTask(task: TaskRow, status: 'done' | 'open', dueDate: string | null) {
-    if (!task.native) return;
+    if (!task.native?.editable || !taskFresh(task)) return;
     startIntake({
+      provider: 'manual',
       text: (status === 'done' ? '完成' : '改期') + ' iCloud 原提醒「' + task.title + '」',
       item: {
         destination: 'icloud_reminder', operation: 'update', target_id: task.native.id, title: task.title,
@@ -230,38 +253,32 @@ export function TodayPage({
   }
 
   async function changeCrm(task: TaskRow, status: 'done' | 'open', dueDate?: string) {
-    if (readOnly || !task.crm || task.crm.icloud_reminder_id || lock.current) return;
+    if (!taskFresh(task) || !task.crm || task.crm.icloud_reminder_id || lock.current) return;
     lock.current = true;
     setBusy(true);
     setSaveError('');
     try {
+      const next = dueDate ? rescheduledDue(dueDate, task.due) : undefined;
       const result = await req<Followup>('api/v1/followups/' + task.crm.id, {
         method: 'PATCH', body: JSON.stringify({
           expected_version: task.crm.version, destination: 'crm_only', status,
-          ...(dueDate ? { due_at: new Date(dueDate + 'T00:00:00+08:00').toISOString() } : {}),
+          ...(next ? { due_at: next } : {}),
         }),
       });
       const read = await req<Followup[]>('api/v1/followups?customer_id=' + task.crm.customer_id);
-      if (!read.some(row => row.id === result.id && row.status === status && (!dueDate || dueDay(row.due_at) === dueDate))) {
+      if (!read.some(row => row.id === result.id && row.id === task.crm?.id && row.status === status &&
+          row.version === result.version && (!next || beijingTime(row.due_at) === beijingTime(next)))) {
         throw new Error('原待办尚未读回，请刷新核对。');
       }
       refresh();
-      pushToast({ text: status === 'done' ? '已完成 CRM 待办' : 'CRM 待办已改期', durationMs: 2800 });
+      onSaved?.();
+      pushToast({ text: status === 'done' ? '已完成 CRM 待办' : next ? 'CRM 待办已改期' : 'CRM 待办已恢复', durationMs: 2800 });
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
       lock.current = false;
       setBusy(false);
     }
-  }
-
-  function openNote(note: TodayAppleNote, operation: 'update' | 'delete') {
-    startIntake({
-      text: (operation === 'delete' ? '移至最近删除' : '更新') + ' iCloud 备忘录「' + note.title + '」',
-      item: {
-        destination: 'apple_note', operation, target_id: note.note_id, etag: note.etag, title: note.title, body: note.body,
-      },
-    });
   }
 
   const eventRow = (event: CalendarEntry, dated = false) => <li key={eventKey(event)}>
@@ -280,7 +297,7 @@ export function TodayPage({
     const exactTime = task.due && task.due.length > 10 && !task.native?.all_day ? ' ' + clock(task.due) : '';
     return <li className="today-task-row" key={task.id}>
       <TaskCheck
-        done={task.done} disabled={readOnly || busy || Boolean(task.crm?.icloud_reminder_id && !task.native)}
+        done={task.done} disabled={!taskFresh(task) || busy || Boolean(task.native && !task.native.editable) || Boolean(task.crm?.icloud_reminder_id && !task.native)}
         label={(task.done ? '已完成：' : task.native ? '预览完成原提醒：' : '完成 CRM 待办：') + task.title}
         onComplete={() => task.native ? nativeTask(task, 'done', task.due) : void changeCrm(task, 'done')}
       />
@@ -339,47 +356,43 @@ export function TodayPage({
       </> };
     }
     if (selection.kind === 'task') {
-      const task = tasks.find(item => item.id === selection.id);
+      const task = tasks.find(item => item.id === selection.id || (item.native?.followup_id && selection.id === "crm:"+item.native.followup_id));
       if (task) {
         const date = nextDue?.id === task.id ? nextDue.date : dueDay(task.due) ?? '';
         const linked = task.crm?.icloud_reminder_id && !task.native;
         return { title: task.title, body: <>
           <p className="today-meta">{task.native ? 'iCloud 提醒事项' : 'CRM 待办'} · {taskGroup(dueDay(task.due), task.done, today)}
-            {task.due && ' · ' + dayLabel(dueDay(task.due)!, fullDate)}</p>
+            {task.due && ' · ' + dayLabel(dueDay(task.due)!, fullDate)}
+            {task.due && task.due.length > 10 && !task.native?.all_day && ' ' + clock(task.due) + ' 北京时间'}</p>
+          {!taskFresh(task) && <p className="today-meta">原任务尚未核实，暂时只读。</p>}
           {(task.native?.notes || task.crm?.notes) && <p className="today-detail-text">{task.native?.notes ?? task.crm?.notes}</p>}
           {linked && <p className="today-meta">原 iCloud 提醒尚未读到，完成或改期需先核对原项。</p>}
           {saveFailure}
           <div className="today-detail-actions">
             {task.person && <button className="crm-control" disabled={readOnly} onClick={() => onCustomer(task.person!)}>原客户</button>}
-            {!task.done && !linked && <>
+            {task.native && !task.native.editable && <p className="today-meta">原提醒只读。</p>}
+            {task.done && task.crm && !linked && <button className="crm-control" disabled={!taskFresh(task) || busy}
+              onClick={() => void changeCrm(task, 'open')}>恢复为未完成</button>}
+            {!task.done && !linked && (!task.native || task.native.editable) && <>
               <DatePickerPopover
                 value={date}
-                disabled={readOnly}
+                disabled={!taskFresh(task) || busy}
                 ariaLabel="新到期日期"
                 onChange={(next) => setNextDue({ id: task.id, date: next })}
               />
-              <button className="crm-control" disabled={readOnly || !date || busy}
-                onClick={() => task.native ? nativeTask(task, 'open', date) : void changeCrm(task, 'open', date)}>改期</button>
+              <button className="crm-control" disabled={!taskFresh(task) || !date || busy || date===dueDay(task.due)}
+                onClick={() => task.native ? nativeTask(task, 'open', rescheduledDue(date, task.due, task.native.all_day)) : void changeCrm(task, 'open', date)}>改期</button>
             </>}
           </div>
         </> };
       }
     } else {
       const item = notes.find(note => note.id === selection.id && note.source === selection.source);
-      if (item) return { title: item.title, body: <>
-        <p className="today-meta">{item.source === 'apple' ? 'iCloud 备忘录' : 'CRM 工作备忘'} · {dayLabel(dayKey(item.timestamp), fullDate)}</p>
-        <p className="today-detail-text">{item.body}</p>
-        <div className="today-detail-actions">
-          {item.source === 'apple' ? <>
-            <button className="crm-control" disabled={readOnly || freshness.appleNotes.state !== 'live'}
-              onClick={() => openNote(item.note, 'update')}>编辑</button>
-            <button className="crm-control" disabled={readOnly || freshness.appleNotes.state !== 'live'}
-              onClick={() => openNote(item.note, 'delete')}>移至最近删除</button>
-          </> : item.note.customer_id && (
-            <button className="crm-control" disabled={readOnly} onClick={() => onCustomer(item.note.customer_id!)}>原客户</button>
-          )}
-        </div>
-      </> };
+      return { title: selection.source === 'apple' ? 'iCloud 备忘录' : 'CRM 备忘', body:
+        <Suspense fallback={<p role="status">正在读取备忘…</p>}>
+          <NoteOriginal key={selection.source + selection.id + revision} source={selection.source} id={selection.id}
+            preview={item} readOnly={readOnly} onCustomer={onCustomer} onIntake={startIntake}/>
+        </Suspense> };
     }
     return { title: '原记录暂未读到', body: <div className="today-detail-actions">
       <button className="crm-control" disabled={readOnly || refreshing} onClick={refresh}>刷新数据</button>
@@ -395,89 +408,48 @@ export function TodayPage({
   return <div className="today-workspace" data-view={view}>
     {view !== 'home' && <header className="today-page-head">
       <div className="today-page-title">
-        <h1>{view === 'calendar' ? '工作日历' : '全部待办'}</h1>
+        <h1>{view === 'calendar' ? '工作日历' : view==='notes'?'工作备忘':'全部待办'}</h1>
       </div>
       {refreshControl}
     </header>}
-    {view === 'home' && <TodayAgent query={query} disabled={readOnly} prefill={agentPrefill}
-      onEvent={(event, trigger) => openDetail({ kind: 'event', event }, trigger)}
-      onCustomer={onCustomer} onScreening={onQueryScreening} onCalendar={openCalendar} onSaved={onSaved} />}
+    {view==='home' && <div className="v2-today-tools">
+      <h1>今日</h1><span>{dayLabel(today,fullDate)}</span>
+      <button type="button" className="crm-control" disabled={readOnly} onClick={()=>onIntake({})}>记一笔</button>{refreshControl}
+    </div>}
     {errors['设备缓存'] && <p className="today-meta" role="status">设备缓存 · {errors['设备缓存']}</p>}
     {detail?.kind !== 'task' && saveFailure}
     {view === 'home' && (
       <div className="today-dash-grid">
-        {/* Layer 1: 4 Accordee Dashboard KPI Cards with Sparklines */}
-        <button type="button" className="today-kpi-card" onClick={() => openCalendar(key)}>
+        <button type="button" className="today-kpi-card" onClick={() => openCalendar(today)}>
           <span className="today-kpi-label">今日日程</span>
-          <div className="today-kpi-mid">
-            <strong className="today-kpi-val">{events.filter(e => eventOverlaps(e, today)).length}</strong>
-            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
-              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,18 14,14 26,16 38,9 50,11 64,5" />
-              <circle cx="64" cy="5" r="2.4" fill="var(--foreground)" />
-            </svg>
-          </div>
+          <strong className="today-kpi-val">{todayKnown ? todayEvents.length : '—'}</strong>
           <span className="today-kpi-sub">
-            {nextEvent ? `下一场 ${eventTime(nextEvent)}` : selectedEvents[0] ? `首场 ${eventTime(selectedEvents[0])}` : '暂无安排'}
+            {!todayKnown ? (freshness.calendar.state === 'loading' ? '正在读取日历' : '日历待更新')
+              : summary?.todayEvents[0] ? '下一项 ' + eventTime(summary.todayEvents[0])
+              : nextEvent ? '下一项 ' + dayLabel(eventDay(nextEvent),shortDate) : '今日无后续安排'}
           </span>
         </button>
-
-        <button type="button" className="today-kpi-card" onClick={() => onView({ view: 'tasks' })}>
+        <button type="button" className="today-kpi-card" onClick={() => onView({ view:'tasks',filter:'未完成' })}>
           <span className="today-kpi-label">待跟进</span>
-          <div className="today-kpi-mid">
-            <strong className="today-kpi-val">{pending.length}</strong>
-            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
-              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,8 16,10 30,13 44,11 56,15 64,14" />
-              <circle cx="64" cy="14" r="2.4" fill={groups.逾期.length > 0 ? 'var(--warning)' : 'var(--foreground)'} />
-            </svg>
-          </div>
+          <strong className="today-kpi-val">{pending.length || tasksReady ? pending.length : '—'}</strong>
           <span className="today-kpi-sub" data-tone={groups.逾期.length > 0 ? 'warn' : undefined}>
-            {groups.逾期.length > 0 ? `${groups.逾期.length} 项已逾期` : groups.今天.length > 0 ? `${groups.今天.length} 项今天到期` : '状态正常'}
+            {!tasksReady ? '部分来源待更新' : groups.逾期.length + ' 项逾期 · ' + groups.今天.length + ' 项今天到期'}
           </span>
         </button>
-
         <button type="button" className="today-kpi-card" onClick={() => {
-          document.getElementById('today-care-title')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setCareFilter('policy_anniversary'); setCareLimit(5);
+          document.getElementById('today-care-title')?.scrollIntoView({block:'center'});
         }}>
-          <span className="today-kpi-label">近 30 天续期 / 周年</span>
-          <div className="today-kpi-mid">
-            <strong className="today-kpi-val">
-              {insights ? insights.upcoming_renewals_30d.count : '—'}
-              {insights && <span className="today-kpi-unit">单</span>}
-            </strong>
-            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
-              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,19 16,15 28,12 42,14 54,7 64,4" />
-              <circle cx="64" cy="4" r="2.4" fill="var(--foreground)" />
-            </svg>
-          </div>
-          <span className="today-kpi-sub">
-            {insights
-              ? insights.upcoming_renewals_30d.total_annual_premium > 0
-                ? `年缴保费 ¥${(insights.upcoming_renewals_30d.total_annual_premium / 10000).toFixed(1)} 万`
-                : '未来 30 天内无到期周年'
-              : '读取中…'}
-          </span>
+          <span className="today-kpi-label">未来 30 天保单周年</span>
+          <strong className="today-kpi-val">{insights?.upcoming_anniversaries_30d ?? '—'}</strong>
+          <span className="today-kpi-sub">{insights ? '查看保单检视机会' : insightUnavailable ? '统计暂不可用' : '读取中…'}</span>
         </button>
-
-        <button type="button" className="today-kpi-card" onClick={() => {
-          if (!readOnly) onQueryScreening({ min_premium: 100000 });
-        }}>
-          <span className="today-kpi-label">重点客户触达</span>
-          <div className="today-kpi-mid">
-            <strong className="today-kpi-val">
-              {recentWork?.week?.contacted ?? 0}
-              <span className="today-kpi-unit">位</span>
-            </strong>
-            <svg className="today-kpi-spark" viewBox="0 0 68 22" aria-hidden="true">
-              <polyline fill="none" stroke="var(--muted-foreground)" strokeWidth="1.4" strokeOpacity="0.65" points="2,16 14,17 28,11 40,13 52,8 64,6" />
-              <circle cx="64" cy="6" r="2.4" fill={insights && insights.vip_uncontacted_30d > 0 ? 'var(--warning)' : 'var(--foreground)'} />
-            </svg>
-          </div>
-          <span className="today-kpi-sub" data-tone={insights && insights.vip_uncontacted_30d > 0 ? 'warn' : undefined}>
-            {insights
-              ? insights.vip_uncontacted_30d > 0
-                ? `${insights.vip_uncontacted_30d} 位重点超 30 天未联络`
-                : '重点客户均已保持联络'
-              : recentWork?.week ? `近 7 天外呼 ${recentWork.week.calls} 通` : '统计中…'}
+        <button type="button" className="today-kpi-card" disabled={!insights || readOnly}
+          onClick={() => onQueryScreening({view:'vip_dormant'},insights?.vip_selection_key)}>
+          <span className="today-kpi-label">重点客户待回访</span>
+          <strong className="today-kpi-val">{insights?.vip_uncontacted_30d ?? '—'}</strong>
+          <span className="today-kpi-sub" data-tone={insights?.vip_uncontacted_30d ? 'warn' : undefined}>
+            上次有效联系已满 30 天
           </span>
         </button>
 
@@ -485,7 +457,7 @@ export function TodayPage({
         <section className="today-card today-col-12" aria-labelledby="today-agenda-title">
           <CardHead
             id="today-agenda-title"
-            title="本周日程"
+            title={homeWeekState.offset === 0 ? '本周日程' : '工作日程'}
             extra={
               <div className="ac-week-range-nav" role="group" aria-label="切换周次">
                 <button
@@ -526,7 +498,7 @@ export function TodayPage({
               </div>
             }
             action={
-              <button type="button" className="today-card-link" onClick={() => openCalendar(key)}>
+              <button type="button" className="today-card-link" onClick={() => onView({view:'calendar',date:homeWeekState.offset ? homeWeekBegin : today, mode:'周'})}>
                 完整日历<ChevronRight size={14} aria-hidden="true" />
               </button>
             }
@@ -543,7 +515,7 @@ export function TodayPage({
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             >
               {homeWeekDays.map((day) => {
-                const dayEvents = events.filter((ev) => eventOverlaps(ev, day));
+                const dayEvents = weekEvents.filter((ev) => eventOverlaps(ev, day));
                 const isToday = day === today;
                 return (
                   <div key={day} className="ac-week-col" data-today={isToday || undefined}>
@@ -577,9 +549,11 @@ export function TodayPage({
             </motion.div>
             <footer className="ac-week-summary-foot tnum">
               <span>
-                {homeWeekState.offset === 0 ? '本周' : '该周'}共 <strong>{homeWeekDays.reduce((sum, d) => sum + events.filter((ev) => eventOverlaps(ev, d)).length, 0)}</strong> 项安排
+                {weekReady ? <>本周共 <strong>{weekTotal}</strong> 项安排</> : weekLoading ? '正在读取日历…' : '日历未完整读取，空档待核实'}
               </span>
-              <span>点击日程查看详情或改期</span>
+              {!weekReady && !weekLoading && !readOnly
+                ? <button type="button" className="today-card-link" onClick={otherWeek ? preview.retry : refresh}>重新读取</button>
+                : <span>点击日程查看详情或改期</span>}
             </footer>
           </div>
         </section>
@@ -589,6 +563,7 @@ export function TodayPage({
           <CardHead id="today-followup-title" title="优先待跟进"
             action={<button className="today-card-link" onClick={() => onView({ view: 'tasks' })}>全部待办<ChevronRight size={14} aria-hidden="true" /></button>} />
           <div className="today-card-body">
+            {!tasksReady && taskSources}
             {due.length > 0 && <p className="today-meta today-body-pad">{groups.今天.length} 项今天到期{groups.逾期.length > 0 && ' · ' + groups.逾期.length + ' 项逾期'}</p>}
             {!due.length && homeTasks.length > 0 && <p className="today-meta today-body-pad">下次跟进</p>}
             {homeTasks.length > 0 && <ul className="today-rows">{homeTasks.map(taskRow)}</ul>}
@@ -601,20 +576,20 @@ export function TodayPage({
         <section className="today-card today-col-6" aria-labelledby="today-care-title">
           <CardHead
             id="today-care-title"
-            title="即将到来 · 生日与续期周年"
+            title="即将到来 · 生日与保单周年"
             action={
               <div className="today-mini-seg" role="tablist" aria-label="筛选关怀类型">
                 {([
                   ['all', '全部'],
                   ['birthday', '生日'],
-                  ['policy_anniversary', '续期周年'],
+                  ['policy_anniversary', '保单周年'],
                 ] as const).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
                     role="tab"
                     aria-selected={careFilter === id}
-                    onClick={() => setCareFilter(id)}
+                    onClick={() => {setCareFilter(id); setCareLimit(5);}}
                   >
                     {label}
                   </button>
@@ -626,18 +601,19 @@ export function TodayPage({
             {(() => {
               const allMoments = insights?.care_moments ?? [];
               const visible = careFilter === 'all' ? allMoments : allMoments.filter((m) => m.kind === careFilter);
+              if (!insights && insightUnavailable) return insightRetry;
               if (!insights) return <p className="today-empty today-body-pad">正在读取未来 30 天生日与保单周年…</p>;
               if (visible.length === 0) return <p className="today-empty today-body-pad">未来 30 天暂无此类生日或保单周年提醒。</p>;
               return (
                 <ul className="today-rows">
-                  {visible.slice(0, 5).map((m, idx) => {
+                  {visible.slice(0, careLimit).map((m, idx) => {
                     const whenText = m.days_until === 0
                       ? (m.kind === 'birthday' ? '今天生日' : '今天周年')
                       : `${m.days_until} 天后${m.kind === 'birthday' ? '生日' : '周年'}`;
                     const actionLabel = m.kind === 'birthday' ? '记祝福' : '约检视';
                     const promptText = m.kind === 'birthday'
                       ? `帮我记 ${m.date} 上午 9 点提醒给${m.customer_name}发生日祝福，顺便问候近期保障情况`
-                      : `帮我记 ${m.date} 前提醒联系${m.customer_name}确认保单周年续期并预约保单检视（${m.detail}）`;
+                      : `帮我记 ${m.date} 前提醒联系${m.customer_name}核实保单信息并预约保单检视（${m.detail}）`;
                     return (
                       <li key={`${m.kind}-${m.customer_id}-${idx}`} className="today-care-row">
                         <button
@@ -669,6 +645,11 @@ export function TodayPage({
                       </li>
                     );
                   })}
+                  {visible.length > careLimit && <li className="today-body-pad">
+                    <button type="button" className="today-card-link" onClick={() => setCareLimit(n => n+10)}>
+                      查看更多 · 已展示 {careLimit} / {visible.length}
+                    </button>
+                  </li>}
                 </ul>
               );
             })()}
@@ -678,7 +659,7 @@ export function TodayPage({
         <section className="today-card today-col-6" aria-labelledby="today-funnel-title">
           <CardHead
             id="today-funnel-title"
-            title="客户跟进漏斗 · 关系分层"
+            title="客户分组 · 可交叉"
             action={
               <button
                 type="button"
@@ -691,7 +672,7 @@ export function TodayPage({
             }
           />
           <div className="today-card-body">
-            {!insights ? (
+            {!insights && insightUnavailable ? insightRetry : !insights ? (
               <p className="today-empty today-body-pad">正在汇总客户分层…</p>
             ) : (
               <div className="today-funnel-body">
@@ -699,18 +680,14 @@ export function TodayPage({
                   const maxCount = Math.max(1, ...insights.funnel.map((f) => f.count));
                   const opacities = [0.92, 0.78, 0.62, 0.46, 0.34];
                   return insights.funnel.map((bucket, idx) => {
-                    const pct = bucket.count > 0 ? Math.max(6, Math.round((bucket.count / maxCount) * 100)) : 0;
-                    const filters: TodayScreeningFilters =
-                      bucket.key === 'never_called' ? { call_filter: 'never_called' }
-                        : bucket.key === 'dormant_30d' ? { call_filter: 'exclude_7d' }
-                          : {};
+                    const pct = bucket.count > 0 ? (bucket.count / maxCount) * 100 : 0;
                     return (
                       <button
                         key={bucket.key}
                         type="button"
                         className="today-funnel-row"
-                        disabled={readOnly}
-                        onClick={() => onQueryScreening(filters)}
+                        disabled={readOnly || !bucket.filters}
+                        onClick={() => onQueryScreening(bucket.filters, bucket.selection_key)}
                       >
                         <span className="today-funnel-name">{bucket.label}</span>
                         <span className="today-funnel-track" aria-hidden="true">
@@ -732,10 +709,10 @@ export function TodayPage({
         {/* Layer 4: Memos (6 cols) + Recent Work (6 cols) */}
         <section className="today-card today-col-6" aria-labelledby="today-notes-title">
           <CardHead id="today-notes-title" title="工作备忘"
-            action={notes.length > 2 && <button className="today-card-link" aria-expanded={allNotes} onClick={() => setAllNotes(value => !value)}>
-              {allNotes ? '收起备忘' : '全部备忘'}<ChevronRight size={14} aria-hidden="true" /></button>} />
+            action={<button className="today-card-link" onClick={() => onView({view:'notes'})}>
+              全部备忘<ChevronRight size={14} aria-hidden="true" /></button>} />
           <div className="today-card-body">
-            {notes.length > 0 && <ul className="today-rows">{(allNotes ? notes : notes.slice(0, 2)).map(note => <li key={note.source + note.id}>
+            {notes.length > 0 && <ul className="today-rows">{notes.slice(0, 2).map(note => <li key={note.source + note.id}>
               <button className="today-result-row today-note-row" onClick={trigger => openDetail({ kind: 'note', id: note.id, source: note.source }, trigger)}>
                 <span><strong>{note.title}</strong><small>{note.body}</small></span>
                 <span className="today-tag">{note.source === 'apple' ? 'iCloud' : 'CRM'}</span>
@@ -750,223 +727,23 @@ export function TodayPage({
           active={active} offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
       </div>
     )}
-    {view === 'tasks' && <section className="today-card today-full-view" aria-label="待办列表">
-      <Segmented label="筛选待办" value={filter} options={todayTaskFilters.map(value => ({ value, label: value }))}
-        onChange={value => onViewChange({ view: 'tasks', filter: value })} />
-      {taskSources}
-      {filtered.length > 0 && <ul className="today-rows">{filtered.map(taskRow)}</ul>}
-      {tasksReady && filtered.length === 0 && <p className="today-empty">暂无此类待办。</p>}
-    </section>}
-    {view === 'calendar' && (() => {
-      const scheduledSet = new Set(days.filter((d) => events.some((ev) => eventOverlaps(ev, d))));
-      const anchorEvents = events.filter((ev) => eventOverlaps(ev, anchor));
-      const anchorMonthPrefix = anchor.slice(0, 7);
-      const monthEventTotal = days
-        .filter((d) => d.startsWith(anchorMonthPrefix))
-        .reduce((sum, d) => sum + events.filter((ev) => eventOverlaps(ev, d)).length, 0);
-      return (
-        <section className="ac-full-cal" aria-label="工作日历">
-          <aside className="ac-full-cal-rail" aria-label="迷你月历导航">
-            <MiniMonthCalendar
-              selected={anchor}
-              today={today}
-              scheduledDays={scheduledSet}
-              onSelect={(d) => setAnchor(d, 0)}
-            />
-          </aside>
-
-          <div className="ac-full-cal-main">
-            <div className="ac-full-cal-bar">
-              <div className="today-head-actions">
-                <button type="button" className="crm-control" onClick={() => setAnchor(today, 0)}>今天</button>
-                <button
-                  type="button"
-                  className="ac-cal-nav-btn"
-                  aria-label="上个日期范围"
-                  onClick={() => setAnchor(mode === '月' ? monthStart(anchor, -1) : offset(anchor, mode === '周' ? -7 : -1), -1)}
-                >
-                  <ChevronLeft size={14} strokeWidth={2} aria-hidden="true" />
-                </button>
-                <DatePickerPopover value={anchor} ariaLabel="查看日期" onChange={(d) => setAnchor(d, 0)} />
-                <button
-                  type="button"
-                  className="ac-cal-nav-btn"
-                  aria-label="下个日期范围"
-                  onClick={() => setAnchor(mode === '月' ? monthStart(anchor, 1) : offset(anchor, mode === '周' ? 7 : 1), 1)}
-                >
-                  <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
-                </button>
-              </div>
-              <div className="today-head-actions">
-                <Segmented
-                  label="日历视图"
-                  value={mode}
-                  options={(['日', '周', '月'] as const).map((value) => ({ value, label: value }))}
-                  onChange={(value) => {
-                    setCalDir(0);
-                    onViewChange({ view: 'calendar', date: anchor, mode: value });
-                  }}
-                />
-                <button type="button" className="crm-control crm-control--ghost" disabled={readOnly} onClick={() => onCampaign()}>
-                  活动记录
-                </button>
-              </div>
-            </div>
-
-            {mode === '周' && (
-              <>
-                <div className="ac-week-dow-row" aria-hidden="true">
-                  {weekdays.map((d) => <div key={d} className="ac-week-dow">周{d}</div>)}
-                </div>
-                <motion.div
-                  key={begin}
-                  className="ac-week-grid"
-                  initial={calDir ? { opacity: 0, x: calDir * 16 } : false}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                >
-                  {days.map((day) => {
-                    const dayEvents = events.filter((ev) => eventOverlaps(ev, day));
-                    return (
-                      <div key={day} className="ac-week-col" data-today={day === today || undefined}>
-                        <div className="ac-week-day-head">
-                          <button
-                            type="button"
-                            className="ac-cal-day"
-                            data-today={day === today || undefined}
-                            data-selected={day === anchor || undefined}
-                            onClick={() => setAnchor(day, 0)}
-                          >
-                            {day === anchor && <motion.span layoutId="full-week-day-glide" className="ac-cal-day-pill" transition={{ type: 'spring', stiffness: 460, damping: 36 }} />}
-                            <span className="ac-cal-day-txt">{Number(day.slice(-2))}</span>
-                          </button>
-                          {day === today && <span className="ac-week-today-tag">今天</span>}
-                        </div>
-                        {dayEvents.map((ev, idx) => (
-                          <motion.button
-                            key={eventKey(ev)}
-                            type="button"
-                            className="ac-ev-pill"
-                            data-cancelled={ev.status === 'cancelled' || undefined}
-                            initial={{ opacity: 0, y: 5 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ duration: 0.2, delay: idx * 0.035, ease: [0.16, 1, 0.3, 1] }}
-                            onClick={(trigger) => openDetail({ kind: 'event', event: ev }, trigger)}
-                          >
-                            <span className="ac-ev-pill-title">{ev.title}</span>
-                            <span className="ac-ev-pill-time">{eventTime(ev)}</span>
-                          </motion.button>
-                        ))}
-                      </div>
-                    );
-                  })}
-                </motion.div>
-              </>
-            )}
-
-            {mode === '月' && (
-              <>
-                <div className="ac-sub-month-layout">
-                  <div className="ac-sub-tiles-wrap">
-                    <div className="ac-mini-dow-row" aria-hidden="true">
-                      {weekdays.map((d) => <div key={d} className="ac-cal-dow">周{d}</div>)}
-                    </div>
-                    <motion.div
-                      key={anchorMonthPrefix}
-                      className="ac-sub-tiles"
-                      initial={calDir ? { opacity: 0, x: calDir * 16 } : false}
-                      animate={{ opacity: 1, x: 0 }}
-                      transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-                    >
-                      {days.map((day) => {
-                        const dayEvents = events.filter((ev) => eventOverlaps(ev, day));
-                        const isSelected = day === anchor;
-                        const isOutside = !day.startsWith(anchorMonthPrefix);
-                        return (
-                          <button
-                            key={day}
-                            type="button"
-                            className="ac-sub-tile"
-                            data-today={day === today || undefined}
-                            data-outside={isOutside || undefined}
-                            onClick={() => setAnchor(day, 0)}
-                          >
-                            {isSelected && (
-                              <motion.span
-                                layoutId="full-cal-tile-glide"
-                                className="ac-sub-tile-glide"
-                                transition={{ type: 'spring', stiffness: 460, damping: 36, mass: 0.7 }}
-                              />
-                            )}
-                            <div className="ac-sub-tile-top">
-                              <span className="ac-sub-tile-num">{Number(day.slice(-2))}</span>
-                              {dayEvents.length > 0 && (
-                                <span className="ac-sub-tile-dots" aria-hidden="true">
-                                  {dayEvents.slice(0, 3).map((ev) => (
-                                    <i key={eventKey(ev)} className="ac-sub-tile-dot" />
-                                  ))}
-                                </span>
-                              )}
-                            </div>
-                            {dayEvents.length > 0 && (
-                              <span className="ac-sub-tile-chip">
-                                {dayEvents[0].title}{dayEvents.length > 1 ? ` +${dayEvents.length - 1}` : ''}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </motion.div>
-                  </div>
-
-                  {/* CalendarWidget Animated Agenda Panel */}
-                  <div className="ac-cw-panel">
-                    <div className="ac-cw-head">
-                      <span className="ac-cw-date tnum">{dayLabel(anchor, fullDate)}</span>
-                      <span className="ac-cw-count">{anchorEvents.length ? `${anchorEvents.length} 项安排` : '暂无安排'}</span>
-                    </div>
-                    <div key={anchor} className="ac-cw-list">
-                      {anchorEvents.length === 0 ? (
-                        <p className="ac-cw-empty">当天暂无已约日程，点击左侧带圆点日期查看。</p>
-                      ) : (
-                        anchorEvents.map((ev, idx) => (
-                          <motion.button
-                            key={eventKey(ev)}
-                            type="button"
-                            className="ac-cw-item"
-                            initial={{ opacity: 0, y: 7 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ duration: 0.22, delay: idx * 0.04, ease: [0.16, 1, 0.3, 1] }}
-                            onClick={(trigger) => openDetail({ kind: 'event', event: ev }, trigger)}
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <span className="ac-cw-item-bar" aria-hidden="true" />
-                              <div className="min-w-0">
-                                <div className="truncate text-[13px] font-[440] text-[color:var(--foreground)]">{ev.title}</div>
-                                <div className="tnum text-[11.5px] text-[color:var(--muted-foreground)]">
-                                  {eventTime(ev)}{ev.location ? ` · ${ev.location}` : ''}
-                                </div>
-                              </div>
-                            </div>
-                            <ChevronRight size={14} className="shrink-0 text-[color:var(--muted-foreground)]" aria-hidden="true" />
-                          </motion.button>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </div>
-                <footer className="ac-week-summary-foot tnum">
-                  <span>本月共 <strong>{monthEventTotal}</strong> 项日程</span>
-                  <span>点击日期瓷砖即时联动右侧安排</span>
-                </footer>
-              </>
-            )}
-
-            {mode === '日' && <div className="today-body-pad">{agenda}</div>}
-          </div>
-        </section>
-      );
-    })()}
+    {view === 'notes' && <Suspense fallback={<p role="status" className="today-meta">正在打开工作备忘…</p>}>
+      <NotesWorkspace rows={notes} active={active} readOnly={readOnly} revision={revision}
+        crmReady={freshness.memos.state === 'live'} appleReady={freshness.appleNotes.state === 'live'}
+        crmStatus={sourceStatus(freshness.memos,'CRM 工作备忘')} appleStatus={sourceStatus(freshness.appleNotes,'iCloud 备忘录')}
+        onIntake={startIntake} onCustomer={onCustomer}
+        onOpen={(note,trigger) => openDetail({kind:'note',id:note.id,source:note.source},trigger)} />
+    </Suspense>}
+    {view === 'tasks' && <TaskWorkspace groups={groups} filter={filter} filtered={filtered} renderTask={taskRow}
+      onFilter={value => onViewChange({view:'tasks', filter:value})} sources={taskSources} ready={tasksReady}
+      readOnly={readOnly} onSave={() => {refresh();onSaved?.()}} onIntake={startIntake} />}
+    {view === 'calendar' && <WorkCalendar
+      days={days} anchor={anchor} mode={mode} direction={calDir} events={events} readOnly={readOnly}
+      live={freshness.calendar.state==='live'} status={sourceStatus(freshness.calendar,'iCloud 工作日历')}
+      dayAgenda={agenda} select={setAnchor} onCampaign={()=>onCampaign()}
+      onOpen={(event,trigger)=>openDetail({kind:'event',event},trigger)}
+      onMode={(mode,date)=>{setCalDir(0);onViewChange({view:'calendar',date,mode})}}
+    />}
     {visibleDetail && <TodayDetail title={visibleDetail.title} onClose={onBack} trigger={origin?.trigger ?? null}
       pointer={origin?.pointer ?? false}>{visibleDetail.body}</TodayDetail>}
   </div>;

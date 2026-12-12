@@ -11,6 +11,8 @@ export interface DeskFilters {
   maxWan: string;
   address: string;
   callFilter: CallFilter;
+  contactFrom?: string;
+  contactThrough?: string;
   sortBy: DeskSortField;
   sortDir: 'asc' | 'desc';
 }
@@ -25,6 +27,8 @@ export const DEFAULT_FILTERS: DeskFilters = {
   maxWan: '',
   address: '',
   callFilter: 'all',
+  contactFrom: '',
+  contactThrough: '',
   sortBy: 'premium',
   sortDir: 'desc',
 };
@@ -32,6 +36,7 @@ export const DEFAULT_FILTERS: DeskFilters = {
 export function todayScreeningToDeskFilters(filters: TodayScreeningFilters): DeskFilters {
   return {
     ...DEFAULT_FILTERS,
+    view: filters.view ?? 'all',
     address: filters.address_query ?? '',
     gender: filters.gender ?? '',
     minAge: filters.min_age?.toString() ?? '',
@@ -73,6 +78,8 @@ export function toDeskParams(f: DeskFilters, offset: number, limit: number): Des
   const maxWan = numOrUndef(f.maxWan);
   return {
     view: f.view === 'all' ? undefined : f.view,
+    ...(f.view === 'contacted' && f.contactFrom ? { contact_from:f.contactFrom } : {}),
+    ...(f.view === 'contacted' && f.contactThrough ? { contact_through:f.contactThrough } : {}),
     query: f.query.trim() || undefined,
     gender: f.gender || undefined,
     min_age: numOrUndef(f.minAge),

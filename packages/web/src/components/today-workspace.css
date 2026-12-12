@@ -42,30 +42,34 @@
   animation: ac-spin-once 0.9s linear infinite;
 }
 
-/* ========== Accordee Neutral 0.5px Hairline Composer (Option A) ========== */
+/* Assistant workspace, including the tablet and narrow window variants. */
 .today-agent {
-  max-inline-size: 688px;
+  max-inline-size: 672px;
+  inline-size: calc(100% - 32px);
   margin: 0 auto;
-  padding-block: 6px 24px;
+  padding-block: clamp(40px, 16dvh, 180px) 32px;
+  animation: ac-fade-in-up 240ms var(--ui-ease) backwards;
 }
 .today-composer {
   position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  min-block-size: 110px;
-  gap: 8px;
+  min-block-size: 113px;
+  gap: 12px;
   padding: 10px;
-  border: 0.5px solid var(--border);
+  border: .5px solid transparent;
   border-radius: 18px;
-  background: var(--card);
+  background: linear-gradient(var(--card),var(--card)) padding-box,
+    linear-gradient(100deg,#f8bfdc,#fcd3bb,#e3cdfb,#c3d3fc,#f2c2e6,#f8bfdc) border-box;
+  background-size:100% 100%,200% 100%;
+  animation: assistant-rim 9s ease-in-out infinite alternate;
   box-shadow:
     0 1px 2px light-dark(rgb(0 0 0 / 0.04), rgb(0 0 0 / 0.40)),
     0 6px 20px -6px light-dark(rgb(0 0 0 / 0.10), rgb(0 0 0 / 0.55));
-  transition: box-shadow 300ms ease-out, border-color var(--motion-base) var(--ui-ease);
+  transition: box-shadow 300ms cubic-bezier(0,0,.2,1);
 }
 .today-composer:focus-within {
-  border-color: var(--field-edge-hover);
   box-shadow:
     0 1px 2px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.50)),
     0 14px 34px -10px light-dark(rgb(0 0 0 / 0.20), rgb(0 0 0 / 0.75));
@@ -177,7 +181,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  animation: ac-ex-swap 520ms var(--ui-ease) both;
+  animation: ac-ex-swap 600ms var(--ui-ease) both;
 }
 @keyframes ac-ex-swap {
   0% { opacity: 0; transform: translateY(5px); }
@@ -281,18 +285,18 @@
   left: 0;
   top: calc(100% + 6px);
   z-index: 45;
-  min-width: 224px;
+  width: min(256px, calc(100vw - 20px));
+  max-height: min(50dvh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border-radius: 10px;
   border: 0.5px solid var(--border);
   background: var(--surface-elevated);
   box-shadow:
-    0 14px 36px -8px light-dark(rgb(0 0 0 / 0.18), rgb(0 0 0 / 0.55)),
-    0 2px 6px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.25));
-  animation: ac-pop-in 160ms var(--ui-ease) both;
-}
-.today-popover--wide {
-  min-width: 260px;
+    0 20px 25px -5px rgb(0 0 0 / .1),
+    0 8px 10px -6px rgb(0 0 0 / .1);
+  animation: ac-pop-in 200ms var(--ui-ease) both;
 }
 @keyframes ac-pop-in {
   0% { opacity: 0; transform: translateY(-4px) scale(0.97); }
@@ -343,7 +347,7 @@
 }
 .today-pop-search {
   width: 100%;
-  height: 30px;
+  height: 36px;
   margin-bottom: 4px;
   padding: 0 8px;
   border-radius: 6px;
@@ -438,7 +442,7 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 24px;
 }
 .today-quick-pill {
   display: inline-flex;
@@ -946,7 +950,7 @@ body:has(.today-detail[open]) { overflow: hidden; }
 
 @media (max-width: 767px) {
   .today-workspace { --today-space: 13px; padding: 10px 14px 28px; }
-  .today-agent { padding-block: 10px 18px; }
+  .today-agent { padding-block: clamp(24px, 12dvh, 104px) 28px; }
   .today-dash-grid { gap: 12px; }
   .today-date-grid { gap: 2px; }
   .today-tab-hint { display: none; }
@@ -958,5 +962,106 @@ body:has(.today-detail[open]) { overflow: hidden; }
     max-block-size: min(82dvh, 680px);
     padding-block-end: env(safe-area-inset-bottom);
     border-radius: 14px 14px 0 0;
+  }
+}
+/* Shared motion primitives are intentionally scoped to the two assistant surfaces. */
+@keyframes assistant-rim {
+  from { background-position: 0 0,0 0; }
+  to { background-position: 0 0,100% 0; }
+}
+@keyframes assistant-turn { to { transform:rotate(360deg); } }
+.assistant-greeting {
+  display:flex; flex-direction:column; align-items:center; gap:12px; margin-bottom:24px;
+  animation:ac-fade-in 500ms var(--ui-ease) backwards;
+}
+.assistant-mark { display:grid; place-items:center; animation:assistant-turn 24s linear infinite; }
+.assistant-greeting h1 {
+  font:500 30px/36px 'Noto Serif SC Today','Songti SC','STSong',serif;
+  text-align:center; letter-spacing:-.5px;
+}
+.today-agent .ac-send-btn, .agent-chat .ac-send-btn {
+  transition: background-color 200ms var(--ui-ease), opacity 200ms var(--ui-ease);
+}
+.today-agent .ac-send-btn:active:not(:disabled), .agent-chat .ac-send-btn:active:not(:disabled) { transform:none; }
+.assistant-recent {
+  display:grid; gap:2px; margin-top:42px;
+  animation:ac-fade-in-up 240ms var(--ui-ease) 65ms backwards;
+}
+.assistant-recent h2 {
+  color:var(--muted-foreground); font-size:12px; font-weight:440;
+  padding:0 10px 6px;
+}
+.assistant-recent button {
+  display:flex; align-items:center; gap:10px; padding:0 10px; min-height:40px;
+  background:transparent; border:0; border-radius:8px; cursor:pointer; font-size:13px;
+  text-align:left; transition:background-color 150ms var(--ui-ease);
+}
+.assistant-recent button:hover:not(:disabled) { background:var(--hover); }
+.assistant-recent button:disabled {opacity:.45;cursor:default}
+.assistant-recent svg { color:var(--muted-foreground); }
+.assistant-recent button svg:last-child { margin-inline-start:auto; }
+.today-composer textarea:focus-visible { outline:none; }
+.today-agent .today-pop-hint { max-width:142px; overflow:hidden; text-overflow:ellipsis; }
+.today-agent .today-pop-item:focus-visible { outline-offset:-2px; }
+.today-agent .today-pop-search { position:sticky;top:0;z-index:1; }
+.today-composer textarea { line-height:21px; }
+.today-agent:has(.today-query-result) .assistant-recent { margin-top:22px; }
+dialog.agent-chat {
+  inline-size:min(500px,calc(100vw - 24px));
+  max-inline-size:none;
+  block-size:min(700px,calc(100dvh - 85px));
+  max-block-size:calc(100dvh - 24px);
+  border-radius:10px; box-shadow:0 25px 50px -12px rgb(0 0 0 / .25);
+  overflow:hidden; transition-duration:200ms;transition-timing-function:cubic-bezier(0,0,.2,1);
+}
+dialog.agent-chat:not([open]),dialog.agent-chat[data-closing]{transform:scale(.98)}
+@starting-style {dialog.agent-chat[open]:not([data-closing]){opacity:0;transform:scale(.98)}}
+.agent-chat-frame {
+  height:100%; display:grid; grid-template-rows:auto minmax(0,1fr) auto; align-items:stretch;
+}
+.agent-chat-frame:has(>.crm-error) {grid-template-rows:auto minmax(0,1fr) auto auto;}
+.agent-chat-frame>.crm-error{margin:4px 16px;}
+.agent-chat-frame>header {
+  padding-inline:14px 8px; height:44px; display:flex; gap:4px; align-items:center;
+  border-bottom:.5px solid var(--border);
+}
+.agent-chat-frame>header strong { margin-right:auto; display:flex; align-items:center;gap:6px;font-weight:500; }
+.agent-thread { overflow:auto; padding:16px; min-height:0; overscroll-behavior:contain; font-size:13px; }
+.agent-thread-empty { display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100%;gap:8px;text-align:center; }
+.agent-thread-empty h2 { font:500 21px/1.35 'Noto Serif SC Today','Songti SC','STSong',serif; }
+.agent-thread-empty p { color:var(--muted-foreground); }
+.agent-thread-empty .today-quick-pills {margin-top:12px;}
+.agent-message { width:fit-content;max-width:90%;overflow-wrap:anywhere;white-space:pre-wrap; margin:0 0 18px auto; padding:9px 12px;background:var(--surface-subtle);border-radius:12px 12px 3px; }
+.agent-thread>.crm-link{margin-top:12px}
+.agent-quick-composer { min-width:0; margin:0 12px 12px; padding:10px; border:.5px solid var(--field-edge); border-radius:12px; background:var(--card); transition:box-shadow 300ms cubic-bezier(0,0,.2,1); }
+.agent-quick-composer:focus-within{border-color:var(--field-edge-hover);box-shadow:0 1px 2px rgb(0 0 0/.04), 0 6px 18px -6px rgb(0 0 0/.12)}
+.agent-quick-composer textarea { width:100%; display:block; resize:none; background:transparent; min-height:40px; max-height:min(128px,25dvh); overflow:auto; padding:2px 3px; font-size:14px;line-height:21px;}
+.agent-quick-composer>div {display:flex;align-items:center;gap:10px;margin-top:6px;}
+.agent-quick-composer select { padding:4px;background:transparent;border:none;border-radius:6px;color:var(--link);font-size:12px; }
+.agent-quick-composer select:hover{background:var(--hover)}
+.agent-quick-composer .ac-send-btn{margin-left:auto}
+@media(max-width:767px){
+  .assistant-greeting h1 {font-size:26px;line-height:31.2px}
+  .today-agent .today-composer textarea,.today-agent .today-pop-search,.agent-quick-composer textarea {font-size:16px}
+  .today-bar-left,.today-bar-right {gap:1px}
+  .today-agent .today-bar-sep {margin:0 1px}
+  .today-agent .today-tool-btn:not(.today-tool-btn--icon) {padding:0 5px}
+  .today-agent .today-model-dot {display:none}
+  .today-agent .today-quick-pills {gap:6px}
+  .today-agent .today-quick-pill {gap:4px; padding:0 8px}
+  .assistant-recent button{min-height:44px}
+}
+@media(max-width:389px) {
+  .today-agent .today-quick-pills {display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
+  .today-agent .today-quick-pill {justify-content:center; height:36px}
+  .today-bar-left { min-width:0; }
+  .today-bar-left .today-pop-anchor:last-child .today-tool-btn {max-width:68px}
+  .today-bar-left .today-pop-anchor:last-child .today-tool-btn span:last-child {overflow:hidden;text-overflow:ellipsis}
+  .today-agent .today-composer-bar{gap:2px}
+}
+@media(max-height:520px){.today-agent{padding-top:16px}.agent-chat{block-size:calc(100dvh - 24px)}.assistant-greeting{margin-bottom:16px;gap:4px}}
+@media(prefers-reduced-motion:reduce) {
+  .today-agent,.today-agent *,.agent-chat,.agent-chat *,.agent-chat::backdrop {
+    animation:none!important; transition:none!important; scroll-behavior:auto!important;
   }
 }

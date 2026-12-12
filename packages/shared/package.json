@@ -9,6 +9,11 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./desk": {
+      "types": "./dist/desk.d.ts",
+      "import": "./dist/desk.js",
+      "default": "./dist/desk.js"
     }
   },
   "scripts": {

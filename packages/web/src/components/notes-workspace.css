@@ -1,0 +1,108 @@
+.memo-space {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+  min-inline-size: 0;
+  padding-block: 16px;
+}
+.memo-toolbar, .memo-search, .memo-count, .memo-views, .memo-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.memo-toolbar, .memo-search, .memo-count, .memo-scope { flex-wrap: wrap; }
+.memo-views { margin-inline-start: auto; gap: 2px; }
+.memo-views button[aria-pressed=true] {
+  background: var(--surface-subtle);
+  border-color: var(--card-border);
+  color: var(--foreground);
+}
+.memo-search { align-items: flex-start; }
+.memo-search label { position: relative; flex: 1 1 220px; max-inline-size: 420px; }
+.memo-search label svg { position: absolute; inset-inline-start: 10px; inset-block-start: 50%; transform: translateY(-50%); color: var(--muted-foreground); }
+.memo-search label input { inline-size: 100%; padding-inline-start: 32px; }
+.memo-search .crm-picker { flex: 1 1 180px; min-inline-size: 0; max-inline-size: 360px; }
+.memo-search .crm-picker .crm-field { inline-size: 100%; }
+.memo-search .crm-picker p { min-block-size: 32px; display:flex; align-items:center; gap: 8px; font-size: 13px; word-break: break-all; }
+.memo-search > button { margin-inline-start: auto; }
+.memo-count { justify-content: space-between; }
+.memo-list, .memo-cards li {
+  background: var(--card);
+  border: .5px solid var(--card-border);
+  border-radius: var(--panel-radius);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .03);
+  overflow: hidden;
+}
+.memo-space ul { padding: 0; margin: 0; list-style: none; }
+.memo-head, .memo-open {
+  inline-size: 100%;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) minmax(0, 22%) 126px 15px;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 50px 12px 16px;
+  text-align: start;
+}
+.memo-head {
+  padding-block: 9px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.memo-entry { position: relative; min-inline-size: 0; transition: background-color 120ms ease; }
+.memo-list .memo-entry { border-block-start: .5px solid var(--card-border); }
+.memo-entry > .crm-control--icon { position: absolute; inset-inline-end: 8px; inset-block-start: 50%; transform: translateY(-50%); }
+.memo-open { cursor: pointer; }
+.memo-open:focus-visible { outline-offset: -2px; }
+.memo-open > svg, .memo-open small, .memo-open time { font-size: 12px; color: var(--muted-foreground); }
+.memo-open time { white-space: nowrap; }
+.memo-copy { display: grid; min-inline-size:0; gap: 4px; }
+.memo-copy strong { font-size: 13px; font-weight: 500; }
+.memo-copy strong, .memo-copy small, .memo-scope small {
+  display: block;
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.memo-scope { gap: 5px; }
+.memo-cards ul { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill,minmax(min(100%, 270px),1fr)); }
+.memo-cards .memo-open {
+  min-block-size: 166px;
+  block-size: 100%;
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: auto 1fr auto;
+  padding: 14px 16px;
+  align-items: flex-start;
+  gap: 12px;
+}
+.memo-cards .memo-scope { grid-row: 1; padding-inline-end: 30px; }
+.memo-cards .memo-open > svg { display: none; }
+.memo-cards .memo-copy small {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.memo-cards .memo-entry > .crm-control--icon { inset-block-start: 8px; transform:none; }
+.memo-original-title { font-size: 15px; font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
+@media (hover:hover) {
+  .memo-entry:hover { background: var(--hover); }
+}
+@media (max-width: 840px) {
+  .memo-head { display: none; }
+  .memo-list .memo-entry:first-child { border-block-start: none; }
+  .memo-list .memo-open { grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding: 12px 50px 12px 12px; }
+  .memo-list .memo-open > svg, .memo-list .memo-scope small { display: none; }
+  .memo-list .memo-copy { grid-column: 1/-1; }
+}
+@media (max-width: 767px) {
+  .memo-toolbar .crm-segmented { flex-wrap: nowrap; max-inline-size: 100%; overflow-x: auto; }
+  .memo-toolbar .crm-choice { flex: none; }
+  .memo-views { margin-inline: 0 auto; }
+  .memo-space .crm-control--icon { min-inline-size: 40px; min-block-size: 40px; }
+  .memo-search label { flex-basis: 100%; max-inline-size: none; }
+  .memo-search .crm-field { font-size: 16px; }
+}

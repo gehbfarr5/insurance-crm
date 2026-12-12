@@ -3,6 +3,9 @@ import {
   ArrowLeft,
   Asterisk,
   BellRing,
+  Inbox,
+  NotebookText,
+  PanelTop,
   CalendarDays,
   CalendarRange,
   ChevronLeft,
@@ -19,12 +22,12 @@ import {
   UsersRound,
 } from 'lucide-react';
 import type { TodayResult } from '@insurance-crm/shared';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ApiUnauthorizedError,
   type DashboardResponse,
   type SyncStatusResponse,
-  api,
+  api, req,
   clearBearerToken,
   getBearerToken,
   setBearerToken,
@@ -33,33 +36,42 @@ import {
   ApiRequestError,
 } from './api.js';
 import { BottomToastHost } from './components/BottomToastHost.js';
-import { CampaignsPage } from './components/CampaignsPage.js';
-import { DeskPage } from './components/DeskPage.js';
-import { KjgxCapsule, KjgxPanel } from './components/KjgxPanel.js';
-import { TodayPage } from './components/TodayPage.js';
-import { IntakePanel, type IntakeStart } from './components/IntakePanel.js';
-import {
-  CallRecorder,
-  callStorageKey,
-  newCall,
-  readCall,
-  type CallDraft,
-  type CallOutcome,
-} from './components/CallRecorder.js';
-import type { PersonRef } from './components/CustomerPicker.js';
-import { ConnectionDetails } from './components/ConnectionDetails.js';
-import { QuickAgentOverlay } from './components/QuickAgentOverlay.js';
-import { SyncPage } from './components/SyncPage.js';
+const KjgxCapsule = lazy(async()=>({default:(await import('./components/KjgxPanel.js')).KjgxCapsule}));
+const KjgxPanel = lazy(async()=>({default:(await import('./components/KjgxPanel.js')).KjgxPanel}));
+import type { IntakeStart } from './components/IntakePanel.js';
+import { clearDialSession, readLastDesk } from './lib/call-queue.js';
+import { useCallQueue } from './lib/useCallQueue.js';
 import { useKjgxConnection } from './lib/kjgx.js';
 import { hasTodayCache } from './lib/today-cache.js';
 import cpicLogo from './assets/cpic-logo.png';
 import './shell.css';
 import { pushToast } from './lib/toast-bus.js';
 import { btnPrimary, inputCls } from './lib/ui.js';
-import { loadFilters, todayScreeningToDeskFilters } from './lib/desk-filters.js';
+import { todayScreeningToDeskFilters } from './lib/desk-filters.js';
 import { useTodayQuery } from './lib/useTodayQuery.js';
 import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation, type TodayLocation } from './lib/workspace-navigation.js';
 
+import { WorkspaceSearch, type SearchTarget } from './components/WorkspaceSearch.js';
+import { TodayAgent } from './components/TodayAgent.js';
+const DeskPage = lazy(async () => ({default:(await import('./components/DeskPage.js')).DeskPage}));
+const CampaignsPage = lazy(async () => ({default:(await import('./components/CampaignsPage.js')).CampaignsPage}));
+const TodayPage = lazy(async () => ({default:(await import('./components/TodayPage.js')).TodayPage}));
+const CallRecorder = lazy(async () => ({default:(await import('./components/CallRecorder.js')).CallRecorder}));
+const SyncPage = lazy(async () => ({default:(await import('./components/SyncPage.js')).SyncPage}));
+const ConnectionDetails = lazy(async () => ({default:(await import('./components/ConnectionDetails.js')).ConnectionDetails}));
+const IntakePanel = lazy(async () => ({default:(await import('./components/IntakePanel.js')).IntakePanel}));
+const ReviewInbox = lazy(async () => ({default:(await import('./components/ReviewInbox.js')).ReviewInbox}));
+const TaskPanel = lazy(async () => ({default:(await import('./components/TaskPanel.js')).TaskPanel}));
+const QuickAgentOverlay = lazy(async () => ({default:(await import('./components/QuickAgentOverlay.js')).QuickAgentOverlay}));
+
+type NavId = Extract<SearchTarget,{kind:'page'}>['page'];
+const assistant = { page: 'assistant' } as const;
+const groups: Array<{name:string;items:[NavId,string,typeof Inbox][]}> = [
+  {name:'工作台',items:[['assistant','助手',Asterisk],['today','今日',PanelTop],['inbox','待核对',Inbox]]},
+  {name:'客户经营',items:[['desk','客户',UsersRound],['campaigns','平台会',CalendarRange]]},
+  {name:'日常工作',items:[['calendar','工作日历',CalendarDays],['tasks','待办',ListChecks],['notes','工作备忘',NotebookText]]},
+];
+const workspaceStats=()=>req<Pick<DashboardResponse,'stats'>>('api/v1/workspace/stats');
 const todayHome = { page: 'today', location: { view: 'home' } } as const;
 const workCalendar = { page: 'today', location: { view: 'calendar' } } as const;
 
@@ -67,8 +79,9 @@ export function App() {
   const [session, setSession] = useState({version: 0, message: ''});
   useEffect(() => {
     const reset = (event: Event) => {
-      sessionStorage.removeItem(callStorageKey);
+      clearDialSession();
       sessionStorage.removeItem('crm.v1.intake');
+      sessionStorage.removeItem('crm.v2.task-drafts');
       sessionStorage.removeItem('crm.v1.composer');
       setSession(old => ({version: old.version + 1, message: (event as CustomEvent<string>).detail || ''}));
     };
@@ -87,23 +100,28 @@ export function App() {
 
 function Workspace({initialMessage}: {initialMessage: string}) {
   const [auth, setAuth] = useState<'checking' | 'cached' | 'ok' | 'required'>('checking');
-  const [call, setCall] = useState<CallDraft | null>(readCall);
-  const [initialDesk] = useState<DeskLocation>(() => ({ filters: loadFilters(), offset: 0, screening: null }));
+  const { call, callDrafts, progress:callProgress, resumeCall, startCall, dial, saveCall, closeCall, showCall } = useCallQueue();
+  const [initialDesk] = useState<DeskLocation>(() => call?.origin ?? readLastDesk());
   const { route, entryId, list, previous, onListReady, open, replace, back } = useWorkspaceNavigation(
-    call ? { page: 'desk', list: initialDesk, customerId: null } : todayHome,
+    call ? { page: 'desk', list: initialDesk, customerId: null } : assistant,
   );
   const { page } = route;
   const cachedOnly = auth === 'cached';
   const currentPage = cachedOnly && page !== 'sync' ? 'today' : page;
   const todayActive = currentPage === 'today';
   const [todayVisited, setTodayVisited] = useState(false);
+  const [deskVisited, setDeskVisited] = useState(page==='desk');
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [prefill,setPrefill]=useState<{seq:number;text:string}|null>(null);
+  useEffect(()=>{if(page==='desk')setDeskVisited(true)},[page]);
   const lastToday = useRef<TodayLocation>(todayHome.location);
   const todayQuery = useTodayQuery();
   useEffect(() => {
     if (todayActive) setTodayVisited(true);
   }, [todayActive]);
   const lastDesk = useRef(initialDesk);
-  const lastLiveDesk = useRef(initialDesk);
+  const lastLiveDesk = useRef<DeskLocation>(initialDesk.screening ? {...initialDesk,screening:null,offset:0,fromTodayQuery:undefined}:initialDesk);
   const listLocation = route.page === 'desk' ? route.list : lastDesk.current;
   useLayoutEffect(() => {
     if (route.page === 'today') lastToday.current = route.location;
@@ -115,55 +133,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [source, setSource] = useState<TodayResult | null>(null);
   const [revision, setRevision] = useState(0);
   const [intake, setIntake] = useState<IntakeStart | null>(null);
-  const [showCall, setShowCall] = useState(() => Boolean(call));
   const [authFailure, setAuthFailure] = useState('');
-  const callRef = useRef<CallDraft | null>(call);
-  function saveCall(d: CallDraft) {
-    sessionStorage.setItem(callStorageKey, JSON.stringify(d));
-    callRef.current = d;
-    setCall(d);
-  }
-  function closeCall() {
-    if (callRef.current?.pending) return;
-    sessionStorage.removeItem(callStorageKey);
-    callRef.current = null;
-    setCall(null);
-    setShowCall(false);
-  }
-  function startCall(c: PersonRef | null, outcome: CallOutcome | '' = '') {
-    if (callRef.current) {
-      setShowCall(true);
-      return;
-    }
-    saveCall(newCall(c, outcome));
-    setShowCall(true);
-  }
-  const pendingDial = useRef(false);
-  function dial(c: PersonRef) {
-    if (callRef.current) {
-      setShowCall(true);
-      return false;
-    }
-    saveCall(newCall(c));
-    pendingDial.current = true;
-    return true;
-  }
-  useEffect(() => {
-    const returned = () => {
-      if (document.visibilityState === 'visible' && pendingDial.current && callRef.current) {
-        pendingDial.current = false;
-        setShowCall(true);
-      }
-    };
-    document.addEventListener('visibilitychange', returned);
-    window.addEventListener('focus', returned);
-    window.addEventListener('pageshow', returned);
-    return () => {
-      document.removeEventListener('visibilitychange', returned);
-      window.removeEventListener('focus', returned);
-      window.removeEventListener('pageshow', returned);
-    };
-  }, []);
   const changed = useCallback(() => setRevision((n) => n + 1), []);
   function customer(id: string) {
     if (route.page === 'desk' && route.customerId === id) return;
@@ -191,22 +161,50 @@ function Workspace({initialMessage}: {initialMessage: string}) {
 
   const [campaignsMounted, setCampaignsMounted] = useState(false);
   const [syncMounted, setSyncMounted] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches);
+  const [mobile,setMobile]=useState(()=>window.matchMedia('(max-width: 767px)').matches);
+  const [sidebarOpen,setSidebarOpen]=useState(()=>!mobile&&localStorage.getItem('crm.v2.sidebar')!=='collapsed');
+  useEffect(()=>{
+    const mq=window.matchMedia('(max-width: 767px)');
+    const resize=()=>{setMobile(mq.matches);setSidebarOpen(!mq.matches&&localStorage.getItem('crm.v2.sidebar')!=='collapsed')};
+    mq.addEventListener('change',resize);
+    return ()=>mq.removeEventListener('change',resize);
+  },[]);
+  useEffect(()=>{
+    if(!mobile) localStorage.setItem('crm.v2.sidebar',sidebarOpen?'open':'collapsed');
+    if(!mobile||!sidebarOpen)return;
+    const origin=document.activeElement;
+    const prior=document.body.style.overflow;
+    document.body.style.overflow='hidden';
+    document.querySelector<HTMLButtonElement>('.ac-sidebar-collapse')?.focus({preventScroll:true});
+    const esc=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!event.isComposing){setSidebarOpen(false);event.preventDefault()}};
+    window.addEventListener('keydown',esc);
+    return ()=>{document.body.style.overflow=prior;window.removeEventListener('keydown',esc);if(origin instanceof HTMLElement&&origin.isConnected)origin.focus({preventScroll:true})};
+  },[sidebarOpen,mobile]);
   const [aiOpen, setAiOpen] = useState(false);
+  const [chatVisited,setChatVisited]=useState(false);
+  useEffect(()=>{if(aiOpen)setChatVisited(true)},[aiOpen]);
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google'>('all');
   const [settingsSearch, setSettingsSearch] = useState('');
+  const [appearance,setAppearance]=useState(()=>localStorage.getItem('crm.appearance')??'system');
+  useLayoutEffect(()=>{
+    document.documentElement.style.colorScheme=appearance==='light'||appearance==='dark'?appearance:'light dark';
+    localStorage.setItem('crm.appearance',appearance);
+  },[appearance]);
   const settingsSearchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (page !== 'sync') setKjgxOpen(false);
   }, [page]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented || auth!=='ok') return;
+      if (document.querySelector('dialog[open]:modal:not(.v2-command)')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setAiOpen((v) => !v);
+        if(mobile)setSidebarOpen(false);
+        setSearchOpen(v=>!v);
         return;
       }
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -223,7 +221,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [auth,mobile]);
   const [loginToken, setLoginToken] = useState('');
   const [loginError, setLoginError] = useState<string | null>(initialMessage || null);
 
@@ -243,7 +241,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       }).catch(() => { /* Online authentication remains available if device storage is unavailable. */ });
     }
     try {
-      const dashboard = await api.getDashboard();
+      const dashboard = await workspaceStats();
       if (!current()) return;
       setStats(dashboard.stats);
       setAuthFailure('');
@@ -302,7 +300,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             e.preventDefault();
             setBearerToken(loginToken);
             try {
-              await api.getDashboard();
+              await workspaceStats();
               setLoginToken('');
               setLoginError(null);
               setAuth('ok');
@@ -358,8 +356,11 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const closeMobileSidebar = () => {
     if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false);
   };
-  function navigateTo(target: 'today' | 'desk' | 'calendar' | 'tasks' | 'sync') {
+  function navigateTo(target: NavId) {
     closeMobileSidebar();
+    if(target==='assistant' || target==='inbox'){if(route.page!==target)open({page:target});return}
+    if(target==='campaigns'){activity();return}
+    if(target==='notes'){if(route.page!=='today'||route.location.view!=='notes')open({page:'today',location:{view:'notes'}});return}
     if (target === 'today') {
       if (route.page !== 'today' || route.location.view !== 'home') open(todayHome);
       return;
@@ -383,34 +384,40 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       open({ page: 'desk', list: nextList, customerId: null });
     }
   }
-  const activeNav =
-    currentPage === 'sync' ? 'sync'
-      : currentPage === 'desk' ? 'desk'
-        : currentPage === 'today' && displayedToday.view === 'calendar' ? 'calendar'
-          : currentPage === 'today' && displayedToday.view === 'tasks' ? 'tasks'
-            : 'today';
+  const activeNav:NavId=currentPage==='today' ? (displayedToday.view==='home'?'today':displayedToday.view) : currentPage;
+  function choose(target:SearchTarget){
+    closeMobileSidebar();
+    if(target.kind==='page')navigateTo(target.page);
+    if(target.kind==='person')customer(target.id);
+    if(target.kind==='campaign')activity(target.id);
+    if(target.kind==='screening')screeningList({id:target.id,name:target.name});
+    if(target.kind==='task')open({page:'today',location:{view:'tasks',detail:{kind:'task',id:'crm:'+target.id}}});
+  }
   const isSubpage =
     (currentPage === 'desk' && route.page === 'desk' && Boolean(route.customerId)) ||
-    currentPage === 'campaigns';
+    (route.page==='campaigns' && Boolean(route.activityId));
   const handleTopBack = () => {
     if (route.page === 'desk' && route.customerId) {
       back({ page: 'desk', list: listLocation, customerId: null });
     } else if (route.page === 'campaigns') {
-      back(workCalendar);
+      back({page:'campaigns',activityId:null});
     } else {
       back(todayHome);
     }
   };
   const breadcrumb: { parent?: string; current: string; icon: typeof CalendarDays } =
     currentPage === 'sync' ? { current: '设置', icon: Settings }
-      : currentPage === 'campaigns' ? { parent: '工作日历', current: '活动记录', icon: CalendarRange }
+      : currentPage === 'assistant' ? {current:'助手',icon:Asterisk}
+      : currentPage === 'inbox' ? {current:'待核对',icon:Inbox}
+      : currentPage === 'campaigns' ? (isSubpage?{parent:'平台会',current:'活动详情',icon:CalendarRange}:{current:'平台会',icon:CalendarRange})
+      : activeNav === 'notes' ? {current:'工作备忘',icon:NotebookText}
         : currentPage === 'desk'
           ? (route.page === 'desk' && route.customerId
             ? { parent: '客户', current: '客户档案', icon: UsersRound }
             : { current: '客户', icon: UsersRound })
           : displayedToday.view === 'calendar' ? { current: '工作日历', icon: CalendarRange }
             : displayedToday.view === 'tasks' ? { current: '全部待办', icon: ListChecks }
-              : { current: 'Today', icon: CalendarDays };
+              : { current: '今日', icon: PanelTop };
   const BreadcrumbIcon = breadcrumb.icon;
 
   const settingsNavGroups: ReadonlyArray<{
@@ -445,6 +452,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
 
   return (
     <MotionConfig reducedMotion="user">
+      <Suspense fallback={<div className="v2-loading" role="status">正在打开工作区…</div>}>
       {syncMounted && currentPage === 'sync' && (
         <div className="ac-settings-shell">
           <aside className="ac-settings-sidebar" aria-label="设置导航">
@@ -507,7 +515,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                 <button
                   type="button"
                   className="ac-settings-nav-item"
-                  onClick={() => clearBearerToken()}
+                  onClick={() => {
+                    const unsaved=callDrafts.length||todayQuery.text.trim()||sessionStorage.getItem('crm.v1.composer')||sessionStorage.getItem('crm.v2.task-drafts');
+                    if(!unsaved||window.confirm('退出登录会清除此设备上的待补录和未提交草稿。确定退出？'))clearBearerToken();
+                  }}
                 >
                   <LogOut size={15} strokeWidth={2} aria-hidden="true" />
                   <span>退出登录</span>
@@ -535,6 +546,11 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               </div>
               {!cachedOnly && (
                 <div className="crm-settings-groups">
+                   {settingsSection==='all'&&<label className="v2-appearance">外观
+                    <select aria-label="外观" value={appearance} onChange={e=>setAppearance(e.target.value)}>
+                      <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
+                    </select>
+                  </label>}
                   <ConnectionDetails active={page === 'sync'} section={settingsSection} />
                   <SyncPage
                     sync={syncStatus}
@@ -551,9 +567,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
 
       <div className="ac-app-frame" data-workspace={currentPage} hidden={currentPage === 'sync'}>
         {sidebarOpen && <div className="ac-sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
-        <aside className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
+        <aside inert={mobile&&!sidebarOpen} className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
           <div className="ac-sidebar-head">
-            <button type="button" className="ac-sidebar-workspace" aria-label="太平洋保险 · 返回 Today" onClick={() => navigateTo('today')}>
+            <button type="button" className="ac-sidebar-workspace" aria-label="太平洋保险 · 返回助手" onClick={() => navigateTo(cachedOnly?'today':'assistant')}>
               <img src={cpicLogo} alt="太平洋保险 CPIC" className="ac-sidebar-logo" />
             </button>
             <button
@@ -570,54 +586,24 @@ function Workspace({initialMessage}: {initialMessage: string}) {
 
           <div className="ac-sidebar-body">
             <div className="ac-sidebar-groups">
-              <div className="ac-sidebar-group">
-                <div className="ac-sidebar-group-label">工作台</div>
-                <nav aria-label="主导航" className="ac-sidebar-nav">
-                  <button
-                    type="button"
-                    className="ac-sidebar-item"
-                    aria-current={activeNav === 'today' ? 'page' : undefined}
-                    onClick={() => navigateTo('today')}
-                  >
-                    <CalendarDays size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="ac-sidebar-label truncate">Today</span>
-                    <span className="ac-rail-tip" role="tooltip">Today</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ac-sidebar-item"
-                    disabled={cachedOnly}
-                    aria-current={activeNav === 'desk' ? 'page' : undefined}
-                    onClick={() => navigateTo('desk')}
-                  >
-                    <UsersRound size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="ac-sidebar-label truncate">客户</span>
-                    <span className="ac-rail-tip" role="tooltip">客户</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ac-sidebar-item"
-                    aria-current={activeNav === 'calendar' ? 'page' : undefined}
-                    onClick={() => navigateTo('calendar')}
-                  >
-                    <CalendarRange size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="ac-sidebar-label truncate">工作日历</span>
-                    <span className="ac-rail-tip" role="tooltip">工作日历</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ac-sidebar-item"
-                    aria-current={activeNav === 'tasks' ? 'page' : undefined}
-                    onClick={() => navigateTo('tasks')}
-                  >
-                    <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
-                    <span className="ac-sidebar-label truncate">全部待办</span>
-                    <span className="ac-rail-tip" role="tooltip">全部待办</span>
-                  </button>
+              <button type="button" className="ac-sidebar-item" aria-label="全局搜索" aria-keyshortcuts="Meta+k Control+k"
+                disabled={cachedOnly} onClick={()=>{closeMobileSidebar();setSearchOpen(true)}}>
+                <Search size={16}/><span className="ac-sidebar-label">搜索</span>
+                <kbd className="v2-hint">⌘ K</kbd><span className="ac-rail-tip" role="tooltip">搜索　⌘ K</span>
+              </button>
+              {groups.map(g=><div className="ac-sidebar-group" key={g.name}>
+                <div className="ac-sidebar-group-label">{g.name}</div>
+                <nav aria-label={g.name} className="ac-sidebar-nav">
+                  {g.items.map(([key,title,Icon])=><button key={key} type="button" aria-label={title} className="ac-sidebar-item"
+                    disabled={cachedOnly&&['assistant','desk','inbox','campaigns'].includes(key)}
+                    aria-current={activeNav===key?'page':undefined} onClick={()=>navigateTo(key)}>
+                    <Icon size={16} aria-hidden="true"/><span className="ac-sidebar-label truncate">{title}</span>
+                    {key==='inbox'&&callDrafts.length>0&&<span className="v2-hint" title="本机待补录通话">{callDrafts.length} 待补</span>}
+                    <span className="ac-rail-tip" role="tooltip">{title}</span>
+                  </button>)}
                 </nav>
-              </div>
+              </div>)}
             </div>
-
             <div className="ac-sidebar-footer">
               <button
                 type="button"
@@ -633,7 +619,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           </div>
         </aside>
 
-        <div className="ac-app-main">
+        <div className="ac-app-main" inert={mobile&&sidebarOpen}>
           <header className="crm-bar" data-subpage={isSubpage ? 'true' : undefined}>
             <div className="crm-bar-left">
               {!isSubpage && (
@@ -686,19 +672,17 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             </div>
 
             <div className="crm-bar-tools">
+              <button type="button" aria-label="搜索" title="搜索 (⌘K)" className="ac-bar-icon-btn" disabled={cachedOnly}
+                onClick={()=>setSearchOpen(true)}><Search size={16}/></button>
               <button
                 type="button"
-                className="ac-ai-trigger"
+                className="ac-ai-trigger" aria-label="快捷聊天"
                 disabled={cachedOnly}
                 aria-expanded={aiOpen}
                 onClick={() => setAiOpen((v) => !v)}
               >
                 <Asterisk size={14} strokeWidth={2} aria-hidden="true" />
-                <span>AI 助手</span>
-                <span className="ac-kbd-pair" aria-hidden="true">
-                  <kbd className="ac-kbd-key">⌘</kbd>
-                  <kbd className="ac-kbd-key">K</kbd>
-                </span>
+                <span>快捷聊天</span>
               </button>
             </div>
           </header>
@@ -707,6 +691,19 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         {authFailure && <button className="crm-link" onClick={() => void refreshMeta()}>重新连接</button>}
       </div>}
       <main className="crm-content" data-workspace={workspace}>
+        {currentPage==='assistant'&&<div className="today-workspace v2-assistant">
+          <TodayAgent query={todayQuery} disabled={cachedOnly} prefill={prefill}
+            onEvent={(event)=>open({page:'today',location:{view:'home',detail:{kind:'event',event}}})}
+            onCustomer={customer} onCalendar={date=>open({page:'today',location:{view:'calendar',date}})}
+            onScreening={(filters,selectionKey)=>open({page:'desk',customerId:null,
+              list:{filters:todayScreeningToDeskFilters(filters),offset:0,screening:null,fromTodayQuery:{selectionKey}}})}
+            onContinue={sessionStorage.getItem('crm.v2.lastDesk') || listLocation.screening || deskVisited ?
+              ()=>open({page:'desk',list:lastDesk.current,customerId:null}):undefined}
+            onToday={()=>navigateTo('today')} onDesk={()=>navigateTo('desk')} onNewTask={()=>setTaskOpen(true)}
+            onPending={()=>navigateTo('inbox')} pendingCount={callDrafts.length} onOpenIntake={setIntake} onSaved={changed}/>
+        </div>}
+        {currentPage==='inbox'&&<ReviewInbox callDrafts={callDrafts} onResume={resumeCall} onChanged={()=>{changed();void refreshMeta()}}
+          onToast={toast} onSettings={()=>navigateTo('sync')} onCustomer={customer}/>}
         {(todayActive || todayVisited) && <div hidden={!todayActive}>
           <TodayPage
             location={displayedToday}
@@ -719,7 +716,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               page: 'desk', customerId: null,
               list: { filters: todayScreeningToDeskFilters(filters), offset: 0, screening: null, fromTodayQuery: { selectionKey } },
             })}
-            query={todayQuery}
+            onAgent={text=>{setPrefill(prev=>({seq:(prev?.seq??0)+1,text}));navigateTo('assistant')}}
             active={todayActive}
             readOnly={cachedOnly}
             onIntake={v => { if (!cachedOnly) setIntake(v); }}
@@ -728,11 +725,11 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onSource={setSource}
             onSaved={changed}
             revision={revision}
-            backLabel={previous ? backLabel : '返回 Today'}
+            backLabel={previous ? backLabel : '返回今日'}
             onBack={() => back(todayHome)}
           />
         </div>}
-        {!cachedOnly && <div hidden={page !== 'desk'}>
+        {!cachedOnly && (deskVisited || page==='desk') && <div hidden={page !== 'desk'}>
           <DeskPage
             location={listLocation}
             listRef={list}
@@ -756,8 +753,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onOpenMemo={(person) => setIntake({ person })}
             onCalendar={openCalendar}
             onCampaign={activity}
-            onCall={startCall}
-            onDial={dial}
+            callDrafts={callDrafts} onResume={resumeCall} progress={callProgress}
+            onStepCustomer={id=>{if(route.page==='desk') replace({...route,customerId:id});}}
+            onCall={(c,o)=>startCall(c,o,listLocation)}
+            onDial={c=>dial(c,listLocation)}
             syncStatus={syncStatus}
             kjgxState={kjgx.state}
             onToast={toast}
@@ -766,7 +765,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         </div>}
         {!cachedOnly && campaignsMounted && (
           <div hidden={page !== 'campaigns'}>
-            <CampaignsPage
+            <CampaignsPage active={page==='campaigns'} revision={revision} onChanged={changed}
               selectedId={route.page === 'campaigns' ? route.activityId : null}
               onSelect={activityId => replace({ page: 'campaigns', activityId }, entryId)}
               onCustomer={customer}
@@ -776,7 +775,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           </div>
         )}
       </main>
-      {!cachedOnly && showCall && call && <CallRecorder draft={call} onChange={saveCall} onClose={closeCall} onSaved={changed} />}
+      {!cachedOnly && taskOpen && <TaskPanel onClose={()=>setTaskOpen(false)}
+        onSaved={msg=>{changed();toast(msg)}} onStandalone={(text,item)=>{setTaskOpen(false);setIntake({text,item,provider:"manual"})}}/>}
+      {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={closeCall} onSaved={changed} />}
       {!cachedOnly && intake && (
         <IntakePanel
           start={intake}
@@ -792,17 +793,18 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         </div>
       </div>
 
-      <KjgxPanel
+      {kjgxOpen && <KjgxPanel
         open={!cachedOnly && page === 'sync' && kjgxOpen}
         onClose={() => setKjgxOpen(false)}
         state={kjgx.state}
         status={kjgx.status}
         check={kjgx.check}
         onToast={toast}
-      />
+      />}
 
-      <QuickAgentOverlay
+      {!cachedOnly && (aiOpen||chatVisited) && <QuickAgentOverlay
         open={aiOpen}
+        onExpand={()=>navigateTo('assistant')} onStartIntake={setIntake}
         query={todayQuery}
         disabled={cachedOnly}
         onClose={() => setAiOpen(false)}
@@ -818,8 +820,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         onNavigate={navigateTo}
         onQuickCall={() => startCall(null)}
         onOpenIntake={(initialText) => { if (!cachedOnly) setIntake(initialText ? { text: initialText } : {}); }}
-      />
+      />}
 
+      <WorkspaceSearch open={searchOpen&&!cachedOnly} onClose={()=>setSearchOpen(false)} onPick={choose}/>
+      </Suspense>
       <BottomToastHost />
     </MotionConfig>
   );

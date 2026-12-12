@@ -5,11 +5,19 @@ import { toDeskParams, type DeskFilters } from '../lib/desk-filters.js';
 import { btn, inputCls } from '../lib/ui.js';
 
 type Selection = Pick<SavedScreening,'id'|'name'>;
-export function SavedScreenings({selectionKey,total,filters,current,onOpen,onRefresh,onToast}:{
+export function SavedScreenings({selectionKey,total,filters,current,onOpen,onRefresh,onToast,onConditions,onBatch}:{
   selectionKey:string|null; total:number; filters:DeskFilters; current:Selection|null; onOpen:(item:Selection|null)=>void;
-  onRefresh:()=>void; onToast:(text:string)=>void;
+  onRefresh:()=>void; onToast:(text:string)=>void;onConditions:(value:DeskFilters)=>void;onBatch?:()=>void;
 }) {
-  const [mode,setMode]=useState<'save'|'list'|null>(null);
+  const [mode,setMode]=useState<'save'|'list'|'views'|null>(null);
+  const [views,setViews]=useState<Array<{id:string;name:string;filters:DeskFilters}>>(()=>{
+    try{const raw=JSON.parse(localStorage.getItem('crm.v2.views')||'[]');return Array.isArray(raw)?raw:[]}catch{return []}
+  });
+  const [viewTitle,setViewTitle]=useState('');
+  function updateViews(updated:typeof views){
+    try{localStorage.setItem('crm.v2.views',JSON.stringify(updated));setViews(updated);setError('')}
+    catch{setError('当前设备无法保存视图。')}
+  }
   const [name,setName]=useState('');
   const [lists,setLists]=useState<SavedScreening[]>([]);
   const [more,setMore]=useState(false);
@@ -48,12 +56,29 @@ export function SavedScreenings({selectionKey,total,filters,current,onOpen,onRef
       : <button className={btn} disabled={!selectionKey || !total || saving} aria-expanded={mode==='save'} onClick={()=>{
         setError('');setMode(mode==='save'?null:'save');
         if (!name) setName(new Date().toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric'})+' 筛客名单');
-      }}>保存筛选结果</button>}
+      }}>保存名单</button>}
+      {!current&&<button className={btn} disabled={saving} aria-expanded={mode==='views'} onClick={()=>{setMode(mode==='views'?null:'views');setError('')}}>条件视图</button>}
       <button className={btn} aria-expanded={mode==='list'} disabled={saving} onClick={()=>{
         if(mode==='list'){readGeneration.current++;setMode(null);return;}
         setMode('list');void list(false);
       }}>已存名单</button>
+      {onBatch&&<button className={btn} disabled={saving} onClick={onBatch}>选人入场</button>}
     </div>
+    {mode==='views'&&!current&&<div className="crm-screenings-list">
+      <form className="crm-actions" onSubmit={e=>{
+        e.preventDefault();
+        if(!viewTitle.trim())return;
+        updateViews([{id:crypto.randomUUID(),name:viewTitle.trim(),filters},...views]);setViewTitle('');
+      }}>
+        <label>视图名 <input className={inputCls} required maxLength={50} value={viewTitle} onChange={e=>setViewTitle(e.target.value)}/></label>
+        <button className={btn} disabled={!viewTitle.trim()}>在本机保存条件</button>
+      </form>
+      <small>按当前条件重新筛选，不固定人员或顺序。退出登录时清除。</small>
+      {views.map(view=><span key={view.id} className="crm-actions">
+        <button type="button" className={btn} onClick={()=>{onConditions(view.filters);setMode(null)}}>{view.name}</button>
+        <button type="button" aria-label={'移除视图'+view.name} onClick={()=>updateViews(views.filter(v=>v.id!==view.id))}>×</button>
+      </span>)}
+    </div>}
     {mode==='save' && !current && <form className="crm-actions" onSubmit={e=>{e.preventDefault();void save();}}>
       <label>名单名称 <input className={inputCls} value={name} maxLength={80} required disabled={saving} onChange={e=>setName(e.target.value)}/></label>
       <button className={btn} disabled={saving || !name.trim() || !selectionKey || !total}>{saving?'正在保存…':'保存 '+total+' 位'}</button>

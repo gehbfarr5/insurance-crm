@@ -1,3 +1,6 @@
+import { TaskPanel } from './TaskPanel.js';
+import { phoneRestriction } from '@insurance-crm/shared';
+import { replies, type Reply } from '../lib/call-queue.js';
 import {
   type Customer,
   type DeskCustomer,
@@ -14,11 +17,8 @@ import {
   CHANNEL_LABEL,
   copyText,
   fmtDateTime,
-  fmtLocalDateInput,
   fmtMoney,
   fmtShortDate,
-  followupUrgency,
-  localDateInputToIso,
   OUTCOME_LABEL,
   OUTCOME_TONE,
   RAPPORT_LABEL,
@@ -63,7 +63,7 @@ export function CustomerDrawer({
   customer,
   open,
   onClose,
-  onQuick,
+  previous, next, onQuick,
   onDial,
   onUpdateField,
   onDeleteCustomer,
@@ -78,6 +78,7 @@ export function CustomerDrawer({
   pointer: boolean;
   backLabel: string;
   onClose: () => void;
+  previous?:()=>void; next?:()=>void;
   onQuick: (c: DeskCustomer, o?: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
   onUpdateField?: (
@@ -92,8 +93,9 @@ export function CustomerDrawer({
   onChanged: () => void;
   refreshSignal?: number; onOpenMemo:(c:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
 }) {
-  const [asideWidth, setAsideWidth] = useState(368);
-  const [detailTab, setDetailTab] = useState<'overview' | 'policies' | 'campaigns'>('overview');
+  const [asideWidth, setAsideWidth] = useState(391);
+  const [taskTitle,setTaskTitle]=useState<string|null>(null);
+  const [detailTab, setDetailTab] = useState<'overview' | 'policies' | 'campaigns' | 'calls' | 'tasks'>('overview');
   const [moreOpen, setMoreOpen] = useState(false);
   const close = onClose;
   const titleId = useId();
@@ -103,8 +105,8 @@ export function CustomerDrawer({
     if(!annotation?.text.trim() || !customer || busy)return;
     setBusy(true);setAnnotation({...annotation,pending:true});
     try{
-      const res=await api.annotateCall(annotation.interactionId,annotation.requestId,annotation.text.trim());
-      const refreshed=await api.getCustomer360(customer.id);
+      const res=await api.annotateCall(annotation.interactionId,annotation.requestId,annotation.text.trim(),customer.id);
+      const refreshed=await api.getCustomer360(customer.id,annotation.interactionId);
       if(!refreshed.interaction_annotations?.some(a=>a.id===res.id && a.text===annotation.text.trim()))throw new Error('原通话补充尚未读回，请用原编号重试。');
       setDetail(refreshed);setAnnotation(null);onToast('已在原通话读回补充');
     }catch(e){onToast(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
@@ -149,7 +151,7 @@ export function CustomerDrawer({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (moreOpen) {
         setMoreOpen(false);
         return;
@@ -247,7 +249,7 @@ export function CustomerDrawer({
   const handleDeleteInteraction = (it: Interaction) => {
     setPendingDeleteIds((prev) => new Set(prev).add(it.id));
     pushToast({
-      text: `已删除「${OUTCOME_LABEL[it.outcome] ?? it.outcome}」记录`,
+      text: `即将删除「${OUTCOME_LABEL[it.outcome] ?? it.outcome}」记录`,
       durationMs: 5000,
       onUndo: () => {
         setPendingDeleteIds((prev) => {
@@ -279,6 +281,7 @@ export function CustomerDrawer({
     if (!detail) return [];
     const items: TimelineItem[] = [];
     for (const it of detail.interactions) {
+      if(detailTab==='tasks')continue;
       if (pendingDeleteIds.has(it.id)) continue;
       items.push({
         kind: 'interaction',
@@ -288,6 +291,7 @@ export function CustomerDrawer({
       });
     }
     for (const fu of detail.followups) {
+      if(detailTab==='calls')continue;
       const refDate = fu.completed_at ?? fu.due_at ?? fu.created_at;
       items.push({
         kind: 'followup',
@@ -297,16 +301,16 @@ export function CustomerDrawer({
       });
     }
     return items.sort((a, b) => b.ts - a.ts);
-  }, [detail, pendingDeleteIds]);
+  }, [detail, pendingDeleteIds,detailTab]);
 
   const c = detail?.customer;
   const contactsEnabled = Boolean(sync?.contacts?.contacts_write_enabled);
-  const nextFollowupDateValue = fmtLocalDateInput(customer?.next_followup_at);
-  const urgency = followupUrgency(customer?.next_followup_at);
+  const initialTask=detail?.followups.filter(f=>f.status==='open').sort((a,b)=>(a.due_at??'9999').localeCompare(b.due_at??'9999'))[0];
 
   if (!open || !customer) return null;
 
-  const currentStageIdx = RAPPORT_TAGS.indexOf(customer.rapport_tag);
+  const restriction=phoneRestriction(detail?.customer??customer);
+  const contact=detail?.customer??customer;
 
   return (
     <>
@@ -314,6 +318,8 @@ export function CustomerDrawer({
         {/* Compact Action Bar (Back/Breadcrumb lives in global topbar) */}
         <header className="ac-split-topbar">
           <div className="flex min-w-0 items-center gap-2">
+            <button className={btn} type="button" disabled={!previous || busy} aria-label="上一位客户" onClick={previous}>‹</button>
+            <button className={btn} type="button" disabled={!next || busy} aria-label="下一位客户" onClick={next}>›</button>
             <span className="truncate text-[13px] font-[440] text-[color:var(--foreground)]">{customer.name}</span>
           </div>
 
@@ -396,6 +402,8 @@ export function CustomerDrawer({
             <div
               role="separator"
               aria-orientation="vertical"
+              tabIndex={0} aria-valuemin={300} aria-valuemax={480} aria-valuenow={asideWidth}
+              onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();setAsideWidth(w=>Math.min(480,Math.max(300,w+(e.key==='ArrowLeft'?-10:10))))}}}
               onMouseDown={startResizeAside}
               className="ac-split-resizer"
               title="拖动调整左栏宽度"
@@ -443,40 +451,39 @@ export function CustomerDrawer({
             </div>
 
             <div className="flex-1 space-y-3 px-3 py-3">
-              {onUpdateField && (
-                <div className="flex items-center justify-between gap-2 rounded-md px-2.5 py-2 hover:bg-[var(--hover)]">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] text-[color:var(--muted-foreground)]">
-                    <Calendar className="size-3.5" />
-                    下次跟进
-                  </span>
-                  <input
-                    type="date"
-                    aria-label="下次跟进日期"
-                    value={nextFollowupDateValue}
-                    onChange={(e) => {
-                      const val = e.target.value ? localDateInputToIso(e.target.value) : null;
-                      onUpdateField(
-                        customer,
-                        { next_followup_at: val },
-                        val ? `已设置下次跟进：${e.target.value}` : '已清除下次跟进日期',
-                      );
-                    }}
-                    className={`crm-inline-field tnum !w-auto text-right ${
-                      urgency === 'overdue'
-                        ? 'text-[color:var(--error)]'
-                        : urgency === 'today'
-                          ? 'text-[color:var(--warning)]'
-                          : ''
-                    }`}
-                  />
-                </div>
-              )}
-
+              <section className="v2-commit">
+                <div className="flex items-center justify-between gap-1"><span className="flex items-center gap-1"><Calendar size={14}/> 下一步</span>
+                  <button className={btn} onClick={()=>setTaskTitle('')}>建待办</button></div>
+                <p>{initialTask?initialTask.title+' · '+(initialTask.due_at?fmtShortDate(initialTask.due_at):'未定日期'):detail?'暂无未完成的承诺':'正在读取…'}</p>
+                {contact.next_followup_at && <small>原手填跟进日 · {fmtShortDate(contact.next_followup_at)}</small>}
+                {customer.last_call_summary && <p>上次通话 · {customer.last_call_summary}</p>}
+                {contact.tags.length>0 && <small>标签 · {contact.tags.join('、')}</small>}
+                <label className="flex items-center justify-between gap-2">电话偏好
+                  <select className={selectCls} aria-label="电话偏好" disabled={!detail||busy}
+                    value={contact.tags.includes('暂停电话')?'暂停电话':contact.tags.includes('仅微信')?'仅微信':''}
+                    onChange={async e=>{
+                      const value=e.target.value;
+                      if(!window.confirm('确认将「'+contact.name+'」的电话偏好改为「'+(value||'清除本项偏好')+'」？其他停联限制仍然有效。'))return;
+                      const tags=contact.tags.filter(tag=>tag!=='暂停电话'&&tag!=='仅微信');
+                      if(value)tags.push(value);
+                      setBusy(true);
+                      try{
+                        await api.updateCustomer(contact.id,{expected_version:contact.version,tags,crm_only:true});
+                        const fresh=await api.getCustomer360(contact.id);
+                        if(fresh.customer.tags.includes('暂停电话')!==(value==='暂停电话')||fresh.customer.tags.includes('仅微信')!==(value==='仅微信'))throw new Error('电话偏好尚未核实');
+                        setDetail(fresh);onToast('已核实电话偏好');onChanged();
+                      }catch(e){onToast(e instanceof Error?e.message:'未能保存电话偏好');setTick(v=>v+1)}
+                      finally{setBusy(false)}
+                    }}>
+                    <option value="">未指定</option><option>暂停电话</option><option>仅微信</option>
+                  </select>
+                </label>
+              </section>
               <section aria-label="核心资料">
                 <h3 className="px-2.5 pb-1 text-[11px] text-[color:var(--muted-foreground)]">核心资料</h3>
                 <dl className="space-y-0.5">
                   <PropertyRow label="手机">
-                    {customer.primary_phone ? (
+                    {restriction?<span>{restriction}</span>:customer.primary_phone ? (
                       <span className="inline-flex items-center justify-end gap-1.5">
                         <a
                           href={`tel:${customer.primary_phone}`}
@@ -526,11 +533,13 @@ export function CustomerDrawer({
           <section className="ac-split-main">
             <div className="ac-split-tabs" role="tablist" aria-label="客户详情分区">
               <button type="button" role="tab" aria-selected={detailTab === 'overview'} className="ac-detail-tab" onClick={() => setDetailTab('overview')}>
-                <span>概览与跟进</span>
+                <span>概览</span>
                 <span className="tnum inline-flex h-4 items-center rounded-[4px] bg-[var(--kbd-bg)] px-1 text-[10px] text-[color:var(--link)]">
                   {timeline.length}
                 </span>
               </button>
+              <button type="button" role="tab" aria-selected={detailTab==='calls'} className="ac-detail-tab" onClick={()=>setDetailTab('calls')}>沟通</button>
+              <button type="button" role="tab" aria-selected={detailTab==='tasks'} className="ac-detail-tab" onClick={()=>setDetailTab('tasks')}>跟进</button>
               <button type="button" role="tab" aria-selected={detailTab === 'policies'} className="ac-detail-tab" onClick={() => setDetailTab('policies')}>
                 <span>保单明细</span>
                 {detail && (
@@ -548,44 +557,20 @@ export function CustomerDrawer({
             </div>
 
             <div className="ac-split-scroll">
-              {detailTab === 'overview' && (
+              {['overview','calls','tasks'].includes(detailTab) && (
                 <div className="mx-auto max-w-[760px] space-y-5">
-                  {/* Accordee Pipeline Stage Bar + Quick Call Outcomes */}
-                  <div className="rounded-[8px] border border-[var(--card-border)] bg-[var(--card)] p-4" style={{ borderWidth: '0.5px', boxShadow: '0 1px 2px rgb(0 0 0 / 0.03)' }}>
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                      <CallSummary c={customer} />
-                      <QuickActions onQuick={(o) => onQuick(customer, o)} />
-                    </div>
-                    {onUpdateField && (
-                      <ol className="flex w-full items-stretch gap-1.5 pt-1">
-                        {RAPPORT_TAGS.map((tag, idx) => {
-                          const reached = idx <= currentStageIdx;
-                          return (
-                            <li key={tag} className="flex min-w-0 flex-1 flex-col gap-1.5">
-                              <span
-                                className="h-1 rounded-full transition-colors duration-200"
-                                style={{ background: reached ? 'var(--foreground)' : 'var(--kbd-bg)' }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => onUpdateField(customer, { rapport_tag: tag }, `已更新阶段为「${RAPPORT_LABEL[tag]}」`)}
-                                className="cursor-pointer truncate text-left text-[12px] transition-colors"
-                                style={{
-                                  color: reached ? 'var(--foreground)' : 'var(--muted-foreground)',
-                                  fontWeight: idx === currentStageIdx ? 440 : 400,
-                                }}
-                              >
-                                {RAPPORT_LABEL[tag]}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ol>
-                    )}
-                  </div>
-
+                  {detailTab==='overview'&&<div className="v2-commit">
+                    <div className="flex flex-wrap justify-between gap-2"><CallSummary c={customer}/>
+                      <QuickActions onQuick={o=>onQuick(customer,o)}/></div>
+                    {onUpdateField&&<div className="flex flex-wrap items-center gap-2">
+                      <small>沟通感受</small>
+                      {RAPPORT_TAGS.map(t=><button key={t} type="button" className={btn} aria-pressed={contact.rapport_tag===t}
+                        onClick={()=>onUpdateField(customer,{rapport_tag:t},'已更新沟通感受')}>{RAPPORT_LABEL[t]}</button>)}
+                    </div>}
+                  </div>}
+                  {detailTab==='tasks'&&<button className={btn} onClick={()=>setTaskTitle('回电')}>安排回电</button>}
                   {/* Quick follow-up note composer */}
-                  <section aria-label="快捷记跟进" className="rounded-[8px] border border-[var(--card-border)] bg-[var(--card)] p-4" style={{ borderWidth: '0.5px' }}>
+                  {detailTab!=='tasks'&&<section aria-label="快捷记跟进" className="rounded-[8px] border border-[var(--card-border)] bg-[var(--card)] p-4" style={{ borderWidth: '0.5px' }}>
                     <form
                       className="space-y-2.5"
                       onSubmit={(e) => {
@@ -630,7 +615,7 @@ export function CustomerDrawer({
                         </button>
                       </div>
                     </form>
-                  </section>
+                  </section>}
 
                   {/* Reverse-chronological Timeline */}
                   <section aria-label="跟进时间轴" className="space-y-2.5">
@@ -680,6 +665,13 @@ export function CustomerDrawer({
                                   {it.summary}
                                 </p>
                                 <div className="mt-1 flex flex-wrap items-center gap-3">
+                                  {detail?.call_links?.filter(l=>l.interaction_id===it.id).map(l=>
+                                    <button className="crm-link text-[12px]" key={l.member_id} onClick={()=>onCampaign(l.campaign_id)}>
+                                      {campaigns.find(c=>c.id===l.campaign_id)?.name??'关联活动'} · {replies[l.reply as Reply]??l.reply}</button>)}
+                                  {detail?.followup_links?.filter(l=>l.interaction_id===it.id).map(l=>{
+                                    const task=detail.followups.find(f=>f.id===l.followup_id);
+                                    return task?<button key={l.followup_id} className="crm-link text-[12px]" onClick={()=>setDetailTab('tasks')}>{task.title} · {task.status==='done'?'已履约':task.status==='cancelled'?'已取消':'待跟进'}</button>:null;
+                                  })}
                                   {it.campaign_id && <button className="crm-link text-[12px]" onClick={()=>onCampaign(it.campaign_id!)}>原活动</button>}
                                   {detail?.campaign_review_links?.filter(l=>l.interaction_id===it.id && l.followup_id).map(l=>{
                                     const f=detail.followups.find(t=>t.id===l.followup_id);
@@ -714,6 +706,16 @@ export function CustomerDrawer({
                                 </span>
                               </div>
                               <p className="mt-1.5 text-[13px] font-[440]">{fu.title}</p>
+                              {fu.status==='open'&&<button className="crm-link text-[13px]" disabled={busy} onClick={async()=>{
+                                setBusy(true);
+                                try{
+                                  await api.toggleFollowup(fu.id,'done',fu.version);
+                                  const fresh=await api.getCustomer360(customer.id);
+                                  if(!fresh.followups.some(f=>f.id===fu.id&&f.status==='done'))throw new Error('完成状态待核对');
+                                  setDetail(fresh);onChanged();onToast('CRM 已核实完成记录');
+                                }catch(e){onToast(e instanceof Error?e.message:'待核对完成状态');setTick(t=>t+1)}
+                                finally{setBusy(false)}
+                              }}>标记完成</button>}
                               {fu.notes && (
                                 <p className="mt-1 whitespace-pre-wrap break-words text-[13px] text-[color:var(--muted-foreground)]">
                                   {fu.notes}
@@ -730,6 +732,11 @@ export function CustomerDrawer({
 
               {detailTab === 'policies' && (
                 <div className="mx-auto max-w-[760px]">
+                  <div className="v2-commit mb-3">
+                    <p>资料来源 · {contact.premium_source||contact.source_type||'待核实'}</p>
+                    <small>科技个险指标最近同步 · {contact.kjgx_metrics_synced_at?fmtDateTime(contact.kjgx_metrics_synced_at):'暂无核实时间'}</small>
+                    <div className="crm-actions">{['安排保单检视','送合同','补资料'].map(t=><button key={t} className={btn} onClick={()=>setTaskTitle(t)}>{t}</button>)}</div>
+                  </div>
                   {detail && detail.policies.length === 0 && (
                     <p className="rounded-[8px] border border-[var(--card-border)] px-4 py-8 text-center text-[13px] text-[color:var(--muted-foreground)]" style={{ borderWidth: '0.5px' }}>
                       暂无逐单明细。可经科技个险或获客户授权后向人工服务核实。
@@ -782,6 +789,8 @@ export function CustomerDrawer({
         </div>
       </div>
 
+      {taskTitle!==null && <TaskPanel initialTitle={taskTitle} customer={{id:customer.id,name:customer.name}} onClose={()=>setTaskTitle(null)}
+        onSaved={msg=>{onToast(msg);setTick(x=>x+1);onChanged()}}/>}
       {open && contactPreview && customer?.id === contactPreview.customer_id && <ConfirmContactWrite item={contactPreview}
         onClose={()=>setContactPreview(null)} onToast={onToast}/>}
 

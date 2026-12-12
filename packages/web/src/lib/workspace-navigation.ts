@@ -8,6 +8,7 @@ export type TodayDetail =
   | { kind: 'task'; id: string }
   | { kind: 'note'; source: 'apple' | 'crm'; id: string };
 export type TodayLocation = (
+  | { view: 'notes' }
   | { view: 'home'; date?: string }
   | { view: 'calendar'; date?: string; mode?: '日' | '周' | '月' }
   | { view: 'tasks'; filter?: (typeof todayTaskFilters)[number] }
@@ -22,6 +23,8 @@ export type WorkspaceRoute =
   | { page: 'today'; location: TodayLocation }
   | { page: 'desk'; list: DeskLocation; customerId: string | null }
   | { page: 'campaigns'; activityId: string | null }
+  | { page: 'assistant' }
+  | { page: 'inbox' }
   | { page: 'sync' };
 
 type Position = { windowTop: number; listTop: number; listLeft: number };
@@ -53,9 +56,12 @@ export function workspaceBackLabel(route: WorkspaceRoute | undefined): string {
       if (route.location.detail?.kind === 'event') return '返回日程详情';
       if (route.location.detail?.kind === 'task') return '返回待办详情';
       if (route.location.detail?.kind === 'note') return '返回工作备忘';
+      if (route.location.view === 'notes') return '返回工作备忘';
       if (route.location.view === 'calendar') return '返回工作日历';
-      return route.location.view === 'tasks' ? '返回全部待办' : '返回 Today';
+      return route.location.view === 'tasks' ? '返回全部待办' : '返回今日';
     }
+    case 'assistant': return '返回助手';
+    case 'inbox': return '返回待核对';
     case 'campaigns': return '返回活动';
     case 'sync': return '返回连接与同步';
     default: return '返回';

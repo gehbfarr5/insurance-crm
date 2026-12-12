@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import {AppleLogButton} from './AppleLogDialog.js';
-import type { IntakeContactFields, IntakeItem, IntakeItemInput, IntakePreview, IntakeReceipt, TodayResult } from '@insurance-crm/shared';
+import type { IntakeContactFields, IntakeItemInput, IntakePreview, IntakeReceipt, TodayResult } from '@insurance-crm/shared';
 import { req } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
-import { ProviderChoice, chosenProvider } from './ProviderChoice.js';
+import { cleanItem as clean, confirmedReceipts, confirmIds, draftFields, isFinalOrOutstanding, readyIds, receiptCounts } from '../lib/intake-draft.js';
+import { ProviderChoice, chosenProvider, type Provider } from './ProviderChoice.js';
 import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
-export type IntakeStart = { person?: PersonRef; text?: string; item?: IntakeItemInput };
+export type IntakeStart = {
+  person?: PersonRef; people?: PersonRef[]; text?: string; item?: IntakeItemInput;
+  provider?: Provider; preview?: IntakePreview; resume?: boolean | string;
+};
 export const destLabels: Record<IntakeItemInput['destination'], string> = {
   crm_timeline: 'CRM · 客户时间轴',
   crm_work_memo: 'CRM · 工作备忘',
@@ -38,25 +42,45 @@ type LocalDraft = {
   phone: string;
   occurred: string;
   origin: string;
+  localId: string;
+  people?: PersonRef[];
+  provider?: Provider;
   draft: IntakePreview | null;
   receipts: IntakeReceipt[];
   dirty: boolean;
   selected: string[];
   uncertain: boolean;
 };
-function storedDraft(origin: string): LocalDraft | null {
-  const raw = sessionStorage.getItem(localDraftKey);
-  if (!raw) return null;
+function storedDrafts():LocalDraft[] {
   try {
-    const d = JSON.parse(raw) as LocalDraft;
-    return d.origin === origin ? d : null;
-  } catch {
-    return null;
-  }
+    const raw=sessionStorage.getItem(localDraftKey);
+    if(!raw)return [];
+    const value=JSON.parse(raw);
+    // A previous client stored a single object under this per-session key.
+    const entries=Array.isArray(value)?value:[value];
+    return entries.filter(row=>row && typeof row.origin==='string' && typeof row.text==='string' &&
+      Array.isArray(row.items) && Array.isArray(row.receipts) && Array.isArray(row.selected))
+      .map(row=>({...row,localId:row.localId??'legacy'}));
+  } catch {return [];}
 }
-function clean(item: IntakeItem): Editable {
-  const { ready: _ready, message: _message, before: _before, target_label: _label, ...fields } = item;
-  return fields;
+
+export function intakeDraftSummaries() {
+  return storedDrafts().map(row=>({
+    id:row.localId,
+    title:row.person?.name || (row.people?.length ? row.people.length+' 位客户' :
+      row.items.length ? destLabels[row.items[0].destination] : '未选目的地'),
+    status:row.uncertain?'待核对':row.receipts.length?receiptCounts(row.receipts, row.dirty?[]:row.draft?.items.filter(item=>!item.ready).map(item=>item.id)):'待编辑',
+  }));
+}
+
+function persistDraft(id:string, entry?:LocalDraft) {
+  const existing=storedDrafts();
+  const next=existing.filter(row=>row.localId!==id);
+  if (entry) next.unshift(entry);
+  else if (existing.length===next.length) return;
+  if(next.length)sessionStorage.setItem(localDraftKey,JSON.stringify(next));
+  else sessionStorage.removeItem(localDraftKey);
+  window.dispatchEvent(new Event('crm:intake-draft-changed'));
 }
 function timeInput(value: string | undefined) {
   if (!value) return '';
@@ -77,48 +101,68 @@ export function IntakePanel({
   onSaved: () => void;
   onCustomer: (id: string) => void;
 }) {
-  const origin = start.item
+  const requestedOrigin = start.item
     ? JSON.stringify([start.item.destination, start.item.operation, start.item.target_id, start.item.etag])
     : (start.person?.id ?? 'today');
-  const [initial] = useState(() => storedDraft(origin));
+  const [initial] = useState(() => {
+    if(start.preview || start.text || start.people?.length)return null;
+    const drafts=storedDrafts();
+    if(typeof start.resume==='string')return drafts.find(d=>d.localId===start.resume);
+    if(start.resume)return drafts[0];
+    // A new instruction never inherits the last unbound customer's pending actions.
+    return start.person||start.item ? drafts.find(d=>d.origin===requestedOrigin && (!start.person || d.person?.id===start.person.id)) : null;
+  });
+  const [localId]=useState(()=>initial?.localId??crypto.randomUUID());
+  const [cacheError,setCacheError]=useState(false);
+  const [people]=useState(()=>start.people ?? initial?.people ?? []);
+  const incoming=start.preview ?? initial?.draft ?? null;
+  const multi=people.length>1;
+  const needsOwner=(i:Editable)=>multi && usesSelectedCustomer(i.destination) &&
+    !people.some(p=>p.id===i.customer_id);
   const { ref } = useDialogControl(true, onClose);
   const [person, setPerson] = useState<PersonRef | null>(initial?.person ?? start.person ?? null);
-  const [provider, setProvider] = useState(chosenProvider);
+  const origin=start.item ? requestedOrigin : person?.id ?? (multi ? 'multi' : 'today');
+  const [provider, setProvider] = useState(() => start.provider ?? initial?.provider ?? chosenProvider());
   const [phone, setPhone] = useState(initial?.phone ?? start.person?.phone ?? '');
   const [occurred, setOccurred] = useState(initial?.occurred ?? '');
-  const [savedId, setSavedId] = useState(() => sessionStorage.getItem('crm.v1.intake'));
+  const [savedId, setSavedId] = useState(() => incoming?.draft_id ?? sessionStorage.getItem('crm.v1.intake'));
   const [text, setText] = useState(initial?.text ?? start.text ?? '');
   const [items, setItems] = useState<Editable[]>(
-    () => initial?.items ?? (start.item ? [{ ...start.item, id: crypto.randomUUID() }] : []),
+    () => initial?.items ?? start.preview?.items.map(clean) ?? (start.item ? [{ ...start.item, id: crypto.randomUUID() }] : []),
   );
-  const [draft, setDraft] = useState<IntakePreview | null>(initial?.draft ?? null);
-  const [dirty, setDirty] = useState(initial?.dirty ?? true);
+  const [draft, setDraft] = useState<IntakePreview | null>(incoming);
+  const [dirty, setDirty] = useState(initial?.dirty ?? !start.preview);
   const [receipts, setReceipts] = useState<IntakeReceipt[]>(initial?.receipts ?? []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(initial?.uncertain ?? false);
   const locked = useRef(false);
-  const [addDest, setAddDest] = useState<IntakeItemInput['destination']>('crm_work_memo');
-  const [selected, setSelected] = useState<string[]>(initial?.selected ?? []);
+  const [addDest, setAddDest] = useState<IntakeItemInput['destination']>(person || multi ? 'crm_timeline' : 'crm_work_memo');
+  const [selected, setSelected] = useState<string[]>(initial?.selected ?? (incoming ? readyIds(incoming,[]) : []));
+  const receiptRevision=useRef(0);
+  const submission=draft ? confirmIds(draft,selected,receipts).filter(id=>{
+    const item=items.find(row=>row.id===id);
+    return !!item && !needsOwner(item);
+  }) : [];
+  useEffect(()=>{
+    if(start.preview)sessionStorage.setItem('crm.v1.intake',start.preview.draft_id);
+  },[start.preview]);
   useEffect(() => {
-    if (items.length > 0 && items.every((i) => receipts.some((r) => r.id === i.id && r.status === 'verified'))) {
-      sessionStorage.removeItem(localDraftKey);
-      return;
-    }
-    if (!text && !items.length) return;
-    sessionStorage.setItem(
-      localDraftKey,
-      JSON.stringify({ origin, person, text, items, phone, occurred, draft, receipts, dirty, selected, uncertain }),
-    );
-  }, [origin, person, text, items, phone, occurred, draft, receipts, dirty, selected, uncertain]);
+    const done=items.length>0 && items.every(i=>receipts.some(r=>r.id===i.id && r.status==='verified'));
+    try{
+      persistDraft(localId,done || (!text && !items.length) ? undefined :
+        {localId, origin, person, people, provider, text, items, phone, occurred, draft, receipts, dirty, selected, uncertain});
+      setCacheError(false);
+    } catch {setCacheError(true);}
+  }, [localId,origin,person,people,provider,text,items,phone,occurred,draft,receipts,dirty,selected,uncertain]);
   const update = (id: string, patch: Partial<Editable>) => {
     setItems((rows) => rows.map((i) => (i.id === id ? { ...i, ...patch } : i)));
     setDirty(true);
   };
   const resultFor = (id: string) => receipts.find((i) => i.id === id);
-  const finished = (id: string) => ['verified', 'needs_review','queued','running'].includes(resultFor(id)?.status ?? '');
+  const finished = (id: string) => isFinalOrOutstanding(receipts,id);
   async function preview() {
-    if (locked.current || !text.trim()) return;
+    if (locked.current || uncertain || !text.trim()) return;
     locked.current = true;
     setBusy(true);
     setError('');
@@ -127,27 +171,23 @@ export function IntakePanel({
         method: 'POST',
         body: JSON.stringify({
           text,
-          ...(provider === 'manual' ? {} : { provider }),
           ...(items.some((i) => i.outcome)
             ? { phone, occurred_at: occurred ? new Date(occurred).toISOString() : undefined }
             : {}),
           ...(person ? { customer_id: person.id } : {}),
           ...(draft ? { draft_id: draft.draft_id, revision: draft.revision } : {}),
-          ...(items.length || provider === 'manual'
-            ? {
-                items: items.map((i) => ({
-                  ...i,
-                  ...(!i.customer_id && person && usesSelectedCustomer(i.destination) ? { customer_id: person.id } : {}),
-                })),
-              }
-            : {}),
+          ...draftFields(provider,items.map((i) => ({
+            ...i,
+            ...(!i.customer_id && person && usesSelectedCustomer(i.destination) ? { customer_id: person.id } : {}),
+          }))),
         }),
       });
       sessionStorage.setItem('crm.v1.intake', result.draft_id);
       setSavedId(result.draft_id);
       setDraft(result);
       setItems(result.items.map(clean));
-      setSelected(result.items.filter((i) => i.ready && !finished(i.id)).map((i) => i.id));
+      setSelected(readyIds(result,receipts.filter(row=>row.status!=='blocked')).filter(id=>!needsOwner(result.items.find(i=>i.id===id)!)));
+      setReceipts(old=>old.filter(row=>row.status!=='blocked'));
       setDirty(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -157,7 +197,8 @@ export function IntakePanel({
     }
   }
   async function confirm(deliveryMode:'direct'|'background'='direct') {
-    if (!draft || dirty || !selected.length || locked.current) return;
+    if (!draft || dirty || uncertain || !submission.length || locked.current) return;
+    ++receiptRevision.current;
     locked.current = true;
     setBusy(true);
     setError('');
@@ -168,12 +209,12 @@ export function IntakePanel({
         body: JSON.stringify({
           draft_id: draft.draft_id,
           revision: draft.revision,
-          item_ids: selected,
+          item_ids: submission,
           confirmed: true,
           delivery_mode:deliveryMode,
         }),
       });
-      setReceipts((old) => [...old.filter((r) => !result.items.some((x) => x.id === r.id)), ...result.items]);
+      setReceipts(confirmedReceipts(submission,receipts,result));
       setSelected([]);
       setUncertain(false);
       onSaved();
@@ -194,11 +235,12 @@ export function IntakePanel({
     if (!hasQueued || !draftId) return;
     let active=true,loading=false;
     const refresh=async()=>{
-      if (loading || !navigator.onLine) return;
+      if (loading || locked.current || !navigator.onLine) return;
+      const version=receiptRevision.current;
       loading=true;
       try {
         const result=await req<{receipts:IntakeReceipt[]}>('api/v1/intake/'+draftId);
-        if (!active) return;
+        if (!active || locked.current || receiptRevision.current!==version) return;
         setReceipts(result.receipts);
         setError('');
         if (!result.receipts.some(r=>r.status==='queued' || r.status==='running' || r.status==='needs_review')) onSaved();
@@ -211,7 +253,8 @@ export function IntakePanel({
     return ()=>{active=false;window.clearInterval(timer);};
   },[hasQueued,draftId,onSaved]);
   async function restore() {
-    if (!savedId || busy) return;
+    if (!savedId || busy || locked.current) return;
+    locked.current=true;
     setBusy(true);
     setError('');
     try {
@@ -221,26 +264,29 @@ export function IntakePanel({
           receipts: IntakeReceipt[];
         }
       >('api/v1/intake/' + savedId);
+      if (start.person && data.context?.customer_id !== start.person.id) throw new Error('原预览关联的是其他客户，请从助手恢复。');
+      const target=data.context?.customer_id ?
+        (await req<{customer:PersonRef}>('api/v1/customers/'+data.context.customer_id)).customer : null;
       setDraft(data);
       setText(data.text);
+      setPerson(target?{id:target.id,name:target.name}:null);
       setItems(data.items.map(clean));
       setReceipts(data.receipts);
-      setSelected(data.items.filter((i) => i.ready && !data.receipts.some((r) => r.id === i.id)).map((i) => i.id));
+      setSelected([]);
       setDirty(false);
       setPhone(data.context?.phone ?? '');
       setOccurred(timeInput(data.context?.occurred_at));
-      if (data.context?.customer_id) {
-        const d = await req<{ customer: PersonRef }>('api/v1/customers/' + data.context.customer_id);
-        setPerson({ id: d.customer.id, name: d.customer.name });
-      }
+
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      locked.current=false;
       setBusy(false);
     }
   }
   async function reconcile() {
     if (!draft || locked.current) return;
+    ++receiptRevision.current;
     locked.current = true;
     setBusy(true);
     setError('');
@@ -248,7 +294,7 @@ export function IntakePanel({
       await req('api/v1/intake/' + draft.draft_id + '/reconcile', { method: 'POST', body: '{}' });
       const read = await req<IntakePreview & { receipts: IntakeReceipt[] }>('api/v1/intake/' + draft.draft_id);
       setReceipts(read.receipts);
-      setSelected(read.items.filter((i) => i.ready && !read.receipts.some((r) => r.id === i.id)).map((i) => i.id));
+      setSelected([]);
       setUncertain(false);
       onSaved();
     } catch (e) {
@@ -260,6 +306,8 @@ export function IntakePanel({
   }
   const opts = Object.entries(destLabels);
   const frozen = busy || uncertain;
+  const customerLocked=items.some(item=>finished(item.id) && (item.customer_id || usesSelectedCustomer(item.destination)));
+  const blockedInPreview=dirty ? [] : draft?.items.filter(item=>!item.ready || needsOwner(item)).map(item=>item.id);
   return (
     <dialog aria-label="记一笔" ref={ref} className="crm-modal crm-intake">
       <div className="crm-modal-inner">
@@ -269,8 +317,9 @@ export function IntakePanel({
             收起
           </button>
         </header>
-        {savedId && !draft && !start.item && (
-          <button className="crm-link" onClick={() => void restore()}>
+        {cacheError && <p role="alert" className="crm-error">当前设备无法暂存，请在关闭前完成核对。</p>}
+        {savedId && !draft && !text && !items.length && !start.item && !start.person && !multi && (
+          <button className="crm-link" disabled={busy} onClick={() => void restore()}>
             恢复上次预览和回执
           </button>
         )}
@@ -297,17 +346,18 @@ export function IntakePanel({
             }}
           />
         </label>
-        <fieldset disabled={frozen || receipts.length > 0}>
+        {multi ? <p className="crm-status">已提及 {people.length} 位客户，请逐项选择归属。不同客户的电话请分别登记。</p> :
+        <fieldset disabled={frozen || customerLocked}>
           <legend>关联客户（可选）</legend>
           <CustomerPicker
             person={person}
             onChange={(p) => {
               if (p?.id === person?.id) return;
               setPerson(p);
-              setPhone(p?.phone ?? '');
+              if (!receipts.length) setPhone(p?.phone ?? '');
               setItems((rows) =>
                 rows.map((x) => {
-                  if (!usesSelectedCustomer(x.destination)) return x;
+                  if (finished(x.id) || !usesSelectedCustomer(x.destination)) return x;
                   if ((x.destination === 'contact_fields' || x.destination === 'contact_note') && x.target_id) {
                     return { ...x, customer_id: p?.id, target_id: undefined, etag: undefined, body: '' };
                   }
@@ -317,7 +367,7 @@ export function IntakePanel({
               setDirty(true);
             }}
           />
-        </fieldset>
+        </fieldset>}
         {items.some((i) => i.outcome) && (
           <fieldset disabled={frozen} className="crm-pair">
             <label>
@@ -345,7 +395,10 @@ export function IntakePanel({
             </label>
           </fieldset>
         )}
-        {draft?.question && <p className="crm-status">{draft.question}</p>}
+        {!!receipts.length && <p className="crm-status" role="status">{receiptCounts(receipts,blockedInPreview)}</p>}
+        {provider==='manual' && !items.length && <p className="crm-status">请在下方选择写入路径，添加事项后再预览。手动整理不会调用模型。</p>}
+        {dirty && draft && <p className="crm-status">内容已调整，请核对各项最终原文并重新预览。</p>}
+        {!dirty && draft?.question && <p className="crm-status">{draft.question}</p>}
         {draft?.model_status === 'unavailable' && (
           <p className="crm-status">模型尚未接通。可以手动指定事项、路径和最终原文。</p>
         )}
@@ -379,6 +432,17 @@ export function IntakePanel({
                 )}
               </div>
               <fieldset className="crm-fields" disabled={frozen || immutable}>
+                {multi && usesSelectedCustomer(item.destination) &&
+                  <label>此项关联客户
+                    <select className={inputCls} value={item.customer_id ?? ''} onChange={event=>{
+                      const customer_id=event.target.value || undefined;
+                      const isContact=item.destination==='contact_note' || item.destination==='contact_fields';
+                      update(item.id,{customer_id,...(isContact?{target_id:undefined,etag:undefined,...(item.target_id?{body:''}:{})}:{})});
+                    }}>
+                      <option value="">请选择此项所属客户</option>
+                      {people.map(p=><option key={p.id} value={p.id}>{p.name} · {p.phone?'尾号 '+p.phone.slice(-4):'编号 '+p.id.slice(-6)}</option>)}
+                    </select>
+                  </label>}
                 <div className="crm-pair">
                   <label>
                     写入路径
@@ -583,13 +647,13 @@ export function IntakePanel({
                 <label className="crm-check">
                   <input
                     type="checkbox"
-                    disabled={!checked.ready || immutable || frozen}
-                    checked={selected.includes(item.id)}
+                    disabled={!checked.ready || !!receipt || frozen || needsOwner(item)}
+                    checked={submission.includes(item.id)}
                     onChange={(e) =>
                       setSelected((ids) => (e.target.checked ? [...ids, item.id] : ids.filter((x) => x !== item.id)))
                     }
                   />
-                  {checked.ready ? '确认此项' : '保留草稿'} · {checked.target_label ?? destLabels[item.destination]}{' '}
+                  {receipt?.status==='blocked'?'修改后重新预览':immutable?'已提交':needsOwner(item)?'需选择客户':checked.ready ? '确认此项' : '保留草稿'} · {checked.target_label ?? destLabels[item.destination]}{' '}
                   {checked.message}
                 </label>
               )}
@@ -659,14 +723,14 @@ export function IntakePanel({
           </button>
         )}
         <div className="crm-actions crm-modal-footer">
-          {!dirty && draft && selected.some(id=>items.some(i=>i.id===id && i.destination!=='crm_work_memo' && i.destination!=='crm_timeline')) && <>
-            {selected.some(id=>items.some(i=>i.id===id && (i.destination==='crm_work_memo' || i.destination==='crm_timeline'))) &&
+          {!dirty && draft && submission.some(id=>items.some(i=>i.id===id && i.destination!=='crm_work_memo' && i.destination!=='crm_timeline')) && <>
+            {submission.some(id=>items.some(i=>i.id===id && (i.destination==='crm_work_memo' || i.destination==='crm_timeline'))) &&
               <small>CRM 事项确认后立即保存，iCloud 事项可交给首尔后台执行。</small>}
             <button className={btn} disabled={busy || uncertain} onClick={()=>void confirm('background')}>确认，后台写入 iCloud</button></>}
           {dirty || !draft ? (
             <button
               className={btnPrimary}
-              disabled={busy || !text.trim() || (provider === 'manual' && !items.length)}
+              disabled={frozen || !text.trim() || (provider === 'manual' && !items.length)}
               onClick={() => void preview()}
             >
               {busy ? '正在整理…' : '预览最终原文'}
@@ -674,15 +738,15 @@ export function IntakePanel({
           ) : (
             <button
               className={btnPrimary}
-              disabled={busy || uncertain || !selected.length}
+              disabled={frozen || !submission.length}
               onClick={() => void confirm()}
             >
               {busy
                 ? '核对中…'
                 : uncertain
                   ? '用原编号核对'
-                  : selected.length
-                    ? '确认写入所选 ' + selected.length + ' 项'
+                  : submission.length
+                    ? '确认写入所选 ' + submission.length + ' 项'
                     : '无待确认事项'}
             </button>
           )}

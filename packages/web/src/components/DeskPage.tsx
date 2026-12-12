@@ -1,3 +1,9 @@
+import { phoneRestriction } from '@insurance-crm/shared';
+import { deskStorageKey, saveOrigin, type CallDraft } from '../lib/call-queue.js';
+import type { CallProgress } from '../lib/useCallQueue.js';
+import { batchKey, readAnchor, rememberAnchor, markProgress, readProgress, rowState, nextRow } from '../lib/desk-progress.js';
+import { DeskBatch } from './DeskBatch.js';
+import { NewCustomer } from './NewCustomer.js';
 import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type DeskResponse, type FollowupView } from '@insurance-crm/shared';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -17,12 +23,16 @@ import { FilterBar } from './FilterBar.js';
 
 const PAGE_SIZE = 50;
 export function DeskPage({
-  syncStatus, kjgxState,
+  syncStatus, kjgxState, callDrafts, onResume, progress, onStepCustomer,
   location, listRef, onListReady, customerId, onCustomer, onCloseCustomer, onListChange, onScreening,
   canReturn, onReturn, backLabel,
   onToast,
   onUnauthorized, active, onOpenMemo, onCalendar, onCampaign, onCall, onDial, revision,
 }: {
+  callDrafts: CallDraft[];
+  onResume: (d:CallDraft)=>void;
+  progress: CallProgress|null;
+  onStepCustomer:(id:string|null)=>void;
   location: DeskLocation;
   listRef: RefObject<HTMLDivElement | null>;
   onListReady: () => void;
@@ -57,6 +67,41 @@ export function DeskPage({
   const wasOpenRef = useRef(false);
 
   const reqRef = useRef(0);
+  const [participants,setParticipants]=useState<DeskCustomer[]|null>(null);
+  const [newCustomer,setNewCustomer]=useState(false);
+  const [presentation,setPresentation]=useState<'table'|'list'>(()=>window.matchMedia('(max-width:767px)').matches?'list':'table');
+  const [hidden,setHidden]=useState<string[]>(()=>{
+    try{const saved=JSON.parse(localStorage.getItem('crm.v2.hidden')??'[]');return Array.isArray(saved)?saved:[]}catch{return []}
+  });
+  function showColumns(cols:string[]){
+    setHidden(cols);
+    try{localStorage.setItem('crm.v2.hidden',JSON.stringify(cols))}catch{/* transient */}
+  }
+  const [original,setOriginal]=useState<{count:number;unavailable:number[]}|null>(null);
+  const [anchor,setAnchor]=useState(()=>readAnchor(location));
+  const [history,setHistory]=useState(readProgress);
+  const [hide,setHide]=useState<Set<string>>(()=>new Set());
+  const handled=useRef<CallProgress|null>(null);
+  const nextPage=useRef(false);
+  const wantedFocus=useRef<string|null>(anchor);
+  const batch=batchKey(location);
+  const states=new Map(items.map(c=>[c.id,rowState(c,history[batch],callDrafts)]));
+  const scopeRef=useRef<HTMLDivElement>(null);
+  const onDialCustomer=(c:DeskCustomer)=>{
+    rememberAnchor(location,c.id);setAnchor(c.id);return onDial(c);
+  };
+  const onQuickCall=(c:DeskCustomer,o?:QuickOutcome)=>{
+    rememberAnchor(location,c.id);setAnchor(c.id);onCall(c,o);
+  };
+  useEffect(()=>{
+    if(!active)return;
+    saveOrigin(deskStorageKey,location);
+    const saved=readAnchor(location);
+    setAnchor(saved);
+    wantedFocus.current=saved;
+  },[location,active]);
+  useEffect(()=>{if(!active)setNewCustomer(false);setParticipants(null)},[active,location]);
+
 
   useEffect(() => {
     if (!fromTodayQuery) saveFilters(filters);
@@ -74,6 +119,7 @@ export function DeskPage({
         setItems(res.items);
         setLoaded({location,key:res.selection_key});
         setTotal(res.total);
+        setOriginal(snapshot?{count:res.original_total??res.total,unavailable:res.unavailable_positions??[]}:null);
         setViewCounts(res.view_counts);
         setError(null);
       } catch (err) {
@@ -106,9 +152,49 @@ export function DeskPage({
     wasOpenRef.current = detailOpen;
   }, [detailOpen, active]);
 
+  useEffect(()=>{
+    if(!progress || progress===handled.current)return;
+    handled.current=progress;
+    const {draft,skipped,next}=progress;
+    if(!draft.person || !draft.origin)return;
+    const marked=markProgress(history,draft,skipped);
+    setHistory(marked);saveOrigin('crm.v2.progress',marked);
+    if(!active || batchKey(draft.origin)!==batch || draft.origin.offset!==offset || !listReady)return;
+    const id=draft.person.id;
+    if(customerId && customerId!==id)return;
+    const target=next?nextRow(items,id,marked[batch],callDrafts):items.find(c=>c.id===id);
+    if(target){
+      rememberAnchor(location,target.id);setAnchor(target.id);
+      wantedFocus.current=target.id;
+      if(customerId && next)onStepCustomer(target.id);
+    }else if(next && items.some(c=>c.id===id)){
+      if(offset+PAGE_SIZE<total){
+        nextPage.current=true;
+        onListChange({...location,offset:offset+PAGE_SIZE});
+      }else onToast('已到本批末尾，可核对待补录或返回名单。');
+    }
+  },[progress,active,location,history,batch,items,callDrafts,listReady,customerId,offset,total,onListChange,onStepCustomer,onToast]);
+  useLayoutEffect(()=>{
+    if(!active || !listReady || loading || error)return;
+    if(nextPage.current){
+      nextPage.current=false;
+      const first=items.find(c=>!phoneRestriction(c)&&!states.get(c.id));
+      if(!first){onStepCustomer(null);onToast('本页没有可继续拨打的客户。');return;}
+      rememberAnchor(location,first.id);setAnchor(first.id);wantedFocus.current=first.id;
+      if(customerId)onStepCustomer(first.id);
+    }
+    if(!wantedFocus.current || detailOpen)return;
+    const id=wantedFocus.current;
+    const el=[...(scopeRef.current?.querySelectorAll<HTMLElement>('[data-customer-id]')??[])].find(n=>n.dataset.customerId===id);
+    if(el){
+      wantedFocus.current=null;
+      el.scrollIntoView({block:'nearest',inline:'nearest'});
+      el.querySelector<HTMLElement>('.desk-customer-name')?.focus({preventScroll:true});
+    }
+  });
   const drawerCustomer=items.find(row=>row.id===customerId) ?? (selected?.id===customerId?selected:null);
   useEffect(() => {
-    if (!active || !customerId || drawerCustomer) return;
+    if (!active || !customerId || items.some(c=>c.id===customerId)) return;
     let current=true;
     api.getCustomer360(customerId).then(d=>{
       if (!current) return;
@@ -116,7 +202,7 @@ export function DeskPage({
       setSelected({...d.customer,...stats,age:ageFromBirthday(d.customer.birthday,d.customer.age_override),id_no:d.customer.id_no??null});
     }).catch(e=>{ if(current) onToast(e instanceof Error?e.message:String(e)); });
     return ()=>{current=false;};
-  },[active,customerId,drawerCustomer,onToast]);
+  },[active,customerId,items,onToast,revision,reloadKey]);
 
   const updateCustomerField = useCallback(
     async (
@@ -125,15 +211,18 @@ export function DeskPage({
       successText?: string,
     ) => {
       const prevRow = items.find((x) => x.id === c.id) ?? c;
+      const oldRequest=reqRef.current;
       setItems((curr) => curr.map((x) => (x.id === c.id ? { ...x, ...patch } : x)));
       try {
         const updated = await api.updateCustomer(c.id, { expected_version: prevRow.version, ...patch });
-        setItems((curr) => curr.map((x) => (x.id === c.id ? { ...x, ...updated } : x)));
+        setItems(curr => curr.map(x=>x.id===c.id && x.version<=updated.version ? {...x,...updated}:x));
+        setSelected(x=>x?.id===c.id && x.version<=updated.version ? {...x,...updated}:x);
         setDrawerTick((t) => t + 1);
         setReloadKey((k) => k + 1);
         if (successText) onToast(successText);
       } catch (err) {
-        setItems((curr) => curr.map((x) => (x.id === c.id ? prevRow : x)));
+        if(reqRef.current===oldRequest)setItems(curr=>curr.map(x=>x.id===c.id&&x.version===prevRow.version?prevRow:x));
+        setReloadKey(k=>k+1);
         onToast(`更新失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
@@ -150,39 +239,39 @@ export function DeskPage({
 
   const deleteCustomer = useCallback(
     (c: DeskCustomer) => {
-      const prevItems = items;
-      const prevTotal = total;
+      const restore=()=>{
+        setHide(curr=>{const next=new Set(curr);next.delete(c.id);return next});
+        setReloadKey(k=>k+1);
+      };
       onCloseCustomer();
-      setItems((curr) => curr.filter((x) => x.id !== c.id));
-      setTotal((t) => Math.max(0, t - 1));
+      setHide(curr=>new Set(curr).add(c.id));
       pushToast({
-        text: `已删除客户「${c.name}」`,
-        durationMs: 5000,
-        onUndo: () => {
-          setItems(prevItems);
-          setTotal(prevTotal);
-        },
-        onExpire: () => {
-          void api
-            .deleteCustomer(c.id)
-            .then(() => setReloadKey((k) => k + 1))
-            .catch((err: unknown) => {
-              setItems(prevItems);
-              setTotal(prevTotal);
-              onToast(err instanceof Error ? err.message : '删除客户失败');
-            });
+        text:'即将删除客户「'+c.name+'」',
+        durationMs:5000,
+        onUndo:restore,
+        onExpire:()=>{
+          void api.getCustomer360(c.id).then(detail=>{
+            if(detail.customer.version!==c.version || detail.followups.some(f=>f.status==='open'))
+              throw new Error('客户资料已变更或仍有未完成的待办，请核对后再删除。');
+            return api.deleteCustomer(c.id);
+          }).then(()=>{onToast('已删除客户记录。');restore()})
+            .catch(err=>{restore();onToast(err instanceof Error?err.message:'删除客户失败')});
         },
       });
-    },
-    [items, total, onCloseCustomer, onToast],
-  );
-
+    },[onCloseCustomer,onToast]);
+  const visible=listReady?items.filter(c=>!hide.has(c.id)):[];
+  const currentIndex=visible.findIndex(c=>c.id===customerId);
+  function step(amount:number){
+    const target=visible[currentIndex+amount];
+    if(target){rememberAnchor(location,target.id);setAnchor(target.id);onStepCustomer(target.id)}
+  }
   const from = !listReady || total===0 ? 0 : offset+1;
   const to = listReady ? Math.min(offset+PAGE_SIZE,total) : 0;
   const openDrawer = (c: DeskCustomer, pointer: boolean) => {
     if (document.activeElement instanceof HTMLElement) {
       lastTriggerRef.current = document.activeElement;
     }
+    rememberAnchor(location,c.id);setAnchor(c.id);
     setSelected(c);
     setPointerEntry(pointer ? c.id : null);
     onCustomer(c.id);
@@ -194,14 +283,42 @@ export function DeskPage({
   const showDetail = Boolean(drawerCustomer && active);
 
   return (
-    <div className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)]">
+    <div ref={scopeRef} className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)]">
       <div className="flex min-h-0 flex-1 flex-col" hidden={showDetail}>
         <div className="crm-desk-header"><div>
           {canReturn && <button className={btn} onClick={onReturn}>
             <ChevronLeft size={15} aria-hidden="true" /> {backLabel}
           </button>}
           <h1>客户</h1></div>
-          <div className="crm-actions"><button className="touch-action crm-control crm-control--primary" onClick={()=>onCall(null)}>记通话</button></div></div>
+          <div className="crm-actions">
+            <div className="crm-segmented" aria-label="客户显示方式">
+              <button aria-pressed={presentation==='table'} className="crm-choice" onClick={()=>setPresentation('table')}>表格</button>
+              <button aria-pressed={presentation==='list'} className="crm-choice" onClick={()=>setPresentation('list')}>列表</button>
+            </div>
+            {presentation==='table'&&<details className="v2-columns">
+              <summary className={btn}>显示列</summary><div>
+                <button className={btn} onClick={()=>showColumns(['总保费','沟通感受'])}>连续邀约</button>
+                <button className={btn} onClick={()=>showColumns(['快捷登记','居住地区'])}>服务回访</button>
+                {['居住地区','上次结果与备注','下次行动','有效联络','快捷登记','沟通感受','总保费'].map(name=>
+                  <label key={name}><input type="checkbox" checked={!hidden.includes(name)} onChange={()=>{
+                    const cols=hidden.includes(name)?hidden.filter(x=>x!==name):[...hidden,name];
+                    showColumns(cols);
+                  }}/>{name}</label>)}
+              </div>
+            </details>}
+            <button className={btn} onClick={()=>setNewCustomer(true)}>新建客户</button>
+            <button className="touch-action crm-control crm-control--primary" onClick={()=>onCall(null)}>记通话</button></div></div>
+        {callDrafts.length>0&&<div className="v2-drafts" aria-label="待补录通话"><span>待补录 {callDrafts.length}</span>
+          {callDrafts.map(d=><button key={d.id} className={btn} onClick={()=>onResume(d)}>
+            {d.person?.name??'待选客户'} · {new Date(d.occurred).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}{d.pending?' · 待核对':''}
+          </button>)}
+        </div>}
+        {!snapshot && <div className="v2-view-counts" aria-label="客户工作概览">
+          {([['all','符合条件'],['overdue','已逾期'],['today','今日跟进'],['next_week','下周联系']] as const).map(([key,label])=>
+            <button key={key} type="button" aria-pressed={filters.view===key} onClick={()=>patchFilters({view:key})}>
+              <span>{label}</span><strong>{listReady && !error && viewCounts?viewCounts[key]??'—':'—'}</strong>
+            </button>)}
+        </div>}
         {!snapshot && <FilterBar
           active={active && !showDetail}
           filters={filters}
@@ -212,30 +329,37 @@ export function DeskPage({
         />}
         <SavedScreenings current={snapshot} filters={filters} total={listReady ? total : 0}
           selectionKey={listReady && !loading && !error && !snapshot ? loaded?.key ?? null : null}
+          onConditions={value=>onListChange({...location,filters:value,offset:0,fromTodayQuery:undefined})}
+          onBatch={listReady&&!loading&&!error&&visible.length?()=>setParticipants(visible):undefined}
           onOpen={onScreening}
           onRefresh={()=>setReloadKey(k=>k+1)} onToast={onToast} />
+        {snapshot && listReady && original && <div className="v2-drafts">
+          <span>原名单 {original.count} 位 · 当前在档 {total} 位</span>
+          {original.unavailable.length>0 && <span>暂不可用 {original.unavailable.length} 位 · 原序号 {original.unavailable.join('、')}</span>}
+          <span>本页可拨 {visible.filter(c=>!phoneRestriction(c)).length} 位</span>
+        </div>}
         {listReady && fromTodayQuery?.selectionKey && loaded?.key !== fromTodayQuery.selectionKey && (
           <p role="status" className="px-4 py-2 text-[var(--muted-foreground)]">客户名单已更新，正在显示同一条件的当前结果。</p>
         )}
         {error && (
           <div role="alert" className="border-b border-[var(--card-border)] px-4 py-2 text-[color:var(--error)] md:px-6">
-            加载失败：{error}
+            未能刷新 · {error} <button className="crm-link" onClick={()=>setReloadKey(k=>k+1)}>重试</button>
           </div>
         )}
         {!listReady && !error ? (
           <div className="grid flex-1 place-items-center py-20 text-[color:var(--muted-foreground)]">加载中…</div>
         ) : (
           <>
-            <DeskTable
-              items={listReady ? items : []}
+            {presentation==='table'? <DeskTable
+              items={visible} anchor={anchor} states={states} hidden={hidden}
               scrollRef={listRef}
               loading={loading}
               onOpen={openDrawer}
-              onQuick={onCall}
-              onDial={onDial}
+              onQuick={onQuickCall}
+              onDial={onDialCustomer}
               onChangeStage={handleChangeStage}
             />
-            <DeskCardList items={listReady ? items : []} loading={loading} onOpen={openDrawer} onQuick={onCall} onDial={onDial} />
+            :<DeskCardList items={visible} anchor={anchor} states={states} loading={loading} onOpen={openDrawer} onQuick={onQuickCall} onDial={onDialCustomer} />}
           </>
         )}
         <footer className="mt-auto flex h-[44px] shrink-0 items-center justify-between border-t border-[var(--card-border)] bg-[var(--background)] px-4 text-[12px] text-[color:var(--muted-foreground)] md:px-6">
@@ -265,20 +389,24 @@ export function DeskPage({
         </footer>
       </div>
 
-      <CustomerDrawer
+      {participants&&active&&<DeskBatch rows={participants} onClose={()=>setParticipants(null)} onSaved={msg=>{onToast(msg);setReloadKey(k=>k+1)}}/>}
+      {newCustomer&&active&&<NewCustomer onClose={()=>setNewCustomer(false)} onOpen={id=>{setNewCustomer(false);onCustomer(id)}} onSaved={()=>setReloadKey(k=>k+1)}/>}
+      <CustomerDrawer key={customerId??'empty'}
+        previous={currentIndex>0?()=>step(-1):undefined}
+        next={currentIndex>=0&&currentIndex+1<visible.length?()=>step(1):undefined}
         customer={drawerCustomer}
         open={showDetail}
         pointer={customerId !== null && pointerEntry === customerId}
         backLabel={backLabel}
         onClose={onCloseCustomer}
-        onQuick={onCall}
-        onDial={onDial}
+        onQuick={onQuickCall}
+        onDial={onDialCustomer}
         onUpdateField={updateCustomerField}
         onDeleteCustomer={deleteCustomer}
         sync={syncStatus}
         kjgxState={kjgxState}
         onToast={onToast}
-        onChanged={() => setReloadKey((k) => k + 1)}
+        onChanged={() => {setReloadKey(k=>k+1);setDrawerTick(k=>k+1)}}
         refreshSignal={drawerTick+revision}
         onOpenMemo={onOpenMemo} onCalendar={onCalendar} onCampaign={onCampaign}
       />

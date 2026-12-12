@@ -1,0 +1,91 @@
+import {Children,isValidElement,type ReactNode} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {afterEach,describe,expect,it,vi} from 'vitest';
+import {CallResultInputSchema} from '@insurance-crm/shared';
+import {api,req} from '../src/api.js';
+import {CallRecorder} from '../src/components/CallRecorder.js';
+import {newCall,type CallDraft} from '../src/lib/call-queue.js';
+import {DEFAULT_FILTERS} from '../src/lib/desk-filters.js';
+
+vi.mock('../src/api.js',async orig=>{
+  const real=await orig<typeof import('../src/api.js')>();
+  return {...real,req:vi.fn(),api:{...real.api,getCustomer360:vi.fn(),annotateCall:vi.fn()}};
+});
+afterEach(()=>vi.resetAllMocks());
+const c={id:crypto.randomUUID(),name:'模拟客户',phone:'10000000006'};
+const origin={filters:DEFAULT_FILTERS,offset:0,screening:null};
+const interactionId=crypto.randomUUID();
+function press(n:ReactNode,label:string):undefined|(()=>void) {
+  for(const child of Children.toArray(n)){
+    if(!isValidElement<{children?:ReactNode;onClick?:()=>void;disabled?:boolean}>(child))continue;
+    const kids=Children.toArray(child.props.children);
+    if(child.type==='button'&&kids.some(k=>typeof k==='string'&&k.trim()===label)&&!child.props.disabled)return child.props.onClick;
+    const found=press(child.props.children,label);
+    if(found)return found;
+  }
+}
+function form(draft:CallDraft,label:string){
+  const change=vi.fn(),close=vi.fn(),saved=vi.fn();
+  let activate:(()=>void)|undefined;
+  function Probe(){
+    activate=press(CallRecorder({draft,onChange:change,onClose:close,onSaved:saved}),label);
+    return null;
+  }
+  renderToStaticMarkup(<Probe/>);
+  expect(activate).toBeTypeOf('function');
+  activate?.();
+  return {close,saved,change};
+}
+function success(){
+  const row={id:interactionId,customer_id:c.id,channel:'phone',outcome:'no_answer',summary:'未接'};
+  vi.mocked(req).mockResolvedValueOnce({status:'ready',customer:c}).mockResolvedValueOnce({interaction:row});
+  vi.mocked(api.getCustomer360).mockResolvedValue({interactions:[row]} as unknown as Awaited<ReturnType<typeof api.getCustomer360>>);
+}
+describe('外呼登记的实际提交路径',()=>{
+  it('未拨出不提交，稍后补录保留同一次尝试',()=>{
+    const d=newCall(c,'',origin);
+    expect(form(d,'未拨出／跳过').close).toHaveBeenCalledWith(d,false,true);
+    expect(form(d,'稍后补录').close).toHaveBeenCalledWith(d,true);
+    expect(req).not.toHaveBeenCalled();
+  });
+  it('快捷未接先核对号码，再登记一次；读回前不前进',async()=>{
+    const d=newCall(c,'',origin);success();
+    const callbacks=form(d,'未接并下一位');
+    expect(callbacks.close).not.toHaveBeenCalled();
+    await vi.waitFor(()=>expect(callbacks.close).toHaveBeenCalledTimes(1));
+    expect(req).toHaveBeenCalledTimes(2);
+    const [url,options]=vi.mocked(req).mock.calls[1]!;
+    expect(url).toBe('api/v1/customers/'+c.id+'/call-results');
+    const post=CallResultInputSchema.parse(JSON.parse(String(options?.body)));
+    expect(post.call).toMatchObject({outcome:'no_answer',source_call_id:d.id});
+    expect(post.members).toEqual([]);
+    expect(post.next).toBeUndefined();
+    expect(api.getCustomer360).toHaveBeenCalledWith(c.id,interactionId);
+    expect(callbacks.close).toHaveBeenCalledWith(expect.objectContaining({id:d.id,verified:true,interactionId}),true);
+  });
+  it('号码指向他人时不保存或推进',async()=>{
+    vi.mocked(req).mockResolvedValue({status:'ready',customer:{id:crypto.randomUUID()}});
+    const callbacks=form(newCall(c,'',origin),'未接并下一位');
+    await new Promise(resolve=>setTimeout(resolve,0));
+    expect(req).toHaveBeenCalledTimes(1);
+    expect(callbacks.change).not.toHaveBeenCalled();
+    expect(callbacks.close).not.toHaveBeenCalled();
+  });
+  it('丢失读回时保持原请求号和待核对状态',async()=>{
+    const d=newCall(c,'',origin);success();
+    vi.mocked(api.getCustomer360).mockRejectedValueOnce(new Error('offline'));
+    const callbacks=form(d,'未接并下一位');
+    await vi.waitFor(()=>expect(api.getCustomer360).toHaveBeenCalled());
+    expect(callbacks.change).toHaveBeenLastCalledWith(expect.objectContaining({id:d.id,pending:true,requestId:expect.any(String)}));
+    expect(callbacks.close).not.toHaveBeenCalled();
+    expect(callbacks.saved).not.toHaveBeenCalled();
+  });
+  it('补充旧通话时将当前客户编号传给服务端，禁止跨人补充',async()=>{
+    const d={...newCall(c,'connected',origin),interactionId,annotation:'已核对'};
+    vi.mocked(api.annotateCall).mockRejectedValueOnce(new Error('客户不一致'));
+    const callbacks=form(d,'保存补充');
+    await vi.waitFor(()=>expect(api.annotateCall).toHaveBeenCalledWith(interactionId,expect.any(String),'已核对',c.id));
+    expect(callbacks.close).not.toHaveBeenCalled();
+    expect(req).not.toHaveBeenCalled();
+  });
+});

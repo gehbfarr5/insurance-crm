@@ -1,4 +1,4 @@
-import type { CallFilter, DeskSortField, FollowupView } from '@insurance-crm/shared';
+import { businessDay, type CallFilter, type DeskSortField, type FollowupView } from '@insurance-crm/shared';
 import { ArrowDown, ArrowUp, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import { ADDRESS_PRESETS, AGE_PRESETS, type DeskFilters, PREMIUM_PRESETS } from '../lib/desk-filters.js';
@@ -17,7 +17,7 @@ const CALL_OPTIONS: ReadonlyArray<{ value: CallFilter; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'never_called', label: '未拨打' },
   { value: 'exclude_7d', label: '排除近7天' },
-  { value: 'exclude_rejected', label: '排除已拒' },
+  { value: 'exclude_rejected', label: '排除有过拒绝记录' },
   { value: 'invited', label: '已邀约' },
 ];
 
@@ -32,7 +32,7 @@ const CALL_LABELS: Record<CallFilter, string> = {
   all: '全部',
   never_called: '未拨打',
   exclude_7d: '排除近7天',
-  exclude_rejected: '排除已拒',
+  exclude_rejected: '排除有过拒绝记录',
   invited: '已邀约',
 };
 
@@ -85,25 +85,47 @@ export function FilterBar({
     const toolbar = dialog?.parentElement;
     if (!panel?.desktop || !dialog || !toolbar) return;
     const fitViewport = () => {
-      const room = window.innerHeight - toolbar.getBoundingClientRect().bottom - 14;
-      dialog.style.setProperty('--filter-panel-space', Math.max(0, room) + 'px');
+      const anchor=triggerRef.current?.getBoundingClientRect();
+      if(!anchor)return;
+      const roomBelow=window.innerHeight-anchor.bottom-14,roomAbove=anchor.top-14;
+      const above=roomBelow<280&&roomAbove>roomBelow;
+      dialog.style.setProperty('--filter-panel-space',Math.max(140,above?roomAbove:roomBelow)+'px');
+      dialog.style.left=Math.max(8,Math.min(anchor.right-340,window.innerWidth-348))+'px';
+      dialog.style.top=above?'auto':(anchor.bottom+6)+'px';
+      dialog.style.bottom=above?(window.innerHeight-anchor.top+6)+'px':'auto';
     };
     const observer = new ResizeObserver(fitViewport);
     observer.observe(toolbar);
     window.addEventListener('resize', fitViewport);
+    window.addEventListener('scroll',fitViewport,true);
     fitViewport();
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', fitViewport);
+      window.removeEventListener('scroll',fitViewport,true);
       dialog.style.removeProperty('--filter-panel-space');
+      dialog.style.left=dialog.style.top=dialog.style.bottom='';
     };
   }, [panel, ref]);
 
+  const customContact = filters.view === 'contacted' && !!(filters.contactFrom || filters.contactThrough);
+  const today = businessDay(new Date());
+  const monday = new Date(today);
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay()+6)%7);
+  const contactFrom = customContact ? filters.contactFrom ?? '' : monday.toISOString().slice(0,10);
+  const contactThrough = customContact ? filters.contactThrough ?? '' : today;
   const viewOptions: ReadonlyArray<{ value: FollowupView; label: string; count?: number }> = [
     { value: 'all', label: '全部', count: viewCounts?.all },
     { value: 'today', label: '今日待跟进', count: viewCounts?.today },
     { value: 'overdue', label: '已逾期', count: viewCounts?.overdue },
+    { value: 'next_week', label: '下周联系', count:viewCounts?.next_week },
+    { value: 'contacted', label: customContact ? '已联系 · 自选日期' : '已联系 · 本周', count:viewCounts?.contacted },
     { value: 'priority', label: '重点跟进', count: viewCounts?.priority },
+    { value: 'orphan',label:'孤儿单', count:viewCounts?.orphan },
+    { value: 'never_contacted',label:'从未有效联系',count:viewCounts?.never_contacted },
+    { value: 'contacted_7d',label:'近 7 天已联系',count:viewCounts?.contacted_7d },
+    { value: 'no_contact_30d',label:'30 天未回访',count:viewCounts?.no_contact_30d },
+    { value: 'vip_dormant',label:'重点超期',count:viewCounts?.vip_dormant },
   ];
 
   const activeChips: Array<{ key: string; label: string; clear: () => void }> = [];
@@ -136,7 +158,9 @@ export function FilterBar({
   return (
     <div className="crm-desk-filters">
       <div className="crm-desk-filter-toolbar">
-        <Segmented label="跟进视图" value={filters.view} options={viewOptions} onChange={view => onChange({ view })} />
+        <select aria-label="跟进视图" className={selectCls} value={filters.view} onChange={e=>onChange({view:e.target.value as FollowupView,contactFrom:undefined,contactThrough:undefined})}>
+          {viewOptions.map(v=><option key={v.value} value={v.value}>{v.label}{v.count===undefined?'':' · '+v.count}</option>)}
+        </select>
         <div className="crm-desk-filter-tools">
           <label className="relative min-w-0 flex-1">
             <span className="sr-only">搜索姓名、手机或地址</span>
@@ -160,6 +184,23 @@ export function FilterBar({
           )}
         </div>
       </div>
+      {filters.view === 'contacted' && (
+        <div className="crm-desk-filter-chips flex-wrap" role="group" aria-label="有效联系日期">
+          <input type="date" aria-label="联系开始日期" value={contactFrom} max={today} className={inputCls}
+            onChange={e => {
+              const value = e.target.value;
+              onChange({contactFrom:value, contactThrough:contactThrough && value > contactThrough ? value : contactThrough});
+            }} />
+          <span aria-hidden="true">至</span>
+          <input type="date" aria-label="联系结束日期" value={contactThrough} max={today} className={inputCls}
+            onChange={e => {
+              const value = e.target.value;
+              onChange({contactFrom:value && value < contactFrom ? value : contactFrom, contactThrough:value});
+            }} />
+          {customContact && <button type="button" className={btnGhost}
+            onClick={() => onChange({ contactFrom:undefined,contactThrough:undefined })}>回到本周</button>}
+        </div>
+      )}
       {activeChips.length > 0 && (
         <div className="crm-desk-filter-chips" aria-label="已选筛选条件">
           {activeChips.map(chip => <button key={chip.key} type="button" onClick={chip.clear}

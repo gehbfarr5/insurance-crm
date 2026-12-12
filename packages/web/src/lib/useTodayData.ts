@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { CampaignListItem, RecentWork, TodayResult, TodaySource } from '@insurance-crm/shared';
-import { ApiRequestError, ApiUnauthorizedError, api, getBearerToken, req } from '../api.js';
+import { ApiRequestError, ApiUnauthorizedError, getBearerToken, req } from '../api.js';
 import {
   openTodayCache,
   readTodayCache,
@@ -239,7 +239,7 @@ export function useTodayData({
       getList('appleNotes', async () => (await req<{items: TodayData['appleNotes']}>('api/v1/apple-notes')).items),
       getList('recentWork', async () => [await req<RecentWork>('api/v1/recent-work')]),
       getList('campaigns', async () =>
-        (await api.getCampaigns()).map(({ id, event_binding }: CampaignListItem) => ({ id, event_binding })),
+        (await req<CampaignListItem[]>('api/v1/campaigns/summary')).map(({ id, event_binding }: CampaignListItem) => ({ id, event_binding })),
       ),
     ]).then(() => {
       loadingNetwork = false;
@@ -304,4 +304,31 @@ export function useTodayData({
     },
     refresh,
   };
+}
+
+/** A separate read for weeks outside the fixed home range. Never replace today's data. */
+export function useWeekPreview(begin: string | null, revision: number, active: boolean) {
+  const [source, setSource] = useState<{ scope:string; calendar:TodayResult['calendar'] } | null>(null);
+  const [tick, setTick] = useState(0);
+  const token = getBearerToken();
+  const scope = JSON.stringify([token,begin,revision,tick]);
+  useEffect(() => {
+    if (!begin || !active) return;
+    let current = true;
+    const from = new Date(begin + 'T00:00:00+08:00');
+    const to = new Date(from.getTime() + 7 * 86_400_000);
+    const params = new URLSearchParams({from:from.toISOString(),to:to.toISOString()});
+    const ready = (calendar: TodayResult['calendar']) => {
+      if (current && token === getBearerToken()) setSource({scope,calendar});
+    };
+    const reset = () => setTick(value => value + 1);
+    window.addEventListener('online',reset);
+    const timer = window.setTimeout(() => {
+      if (!navigator.onLine) { ready({status:'unavailable',items:[],last_success_at:null}); return; }
+      void queryOnce('week/'+scope, () => req<TodayResult>('api/v1/today?' + params))
+        .then(data => ready(data.calendar)).catch(() => ready({status:'unavailable',items:[],last_success_at:null}));
+    },120);
+    return () => { current = false; window.clearTimeout(timer); window.removeEventListener('online',reset); };
+  },[scope,begin,active,token]);
+  return {calendar:active && source?.scope === scope ? source.calendar : null, retry:() => setTick(n => n + 1)};
 }

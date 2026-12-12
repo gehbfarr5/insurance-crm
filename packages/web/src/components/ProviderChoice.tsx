@@ -13,6 +13,24 @@ export function chosenProvider(): Provider {
   const v = localStorage.getItem(providerKey);
   return v && Object.hasOwn(labels, v) ? (v as Provider) : 'manual';
 }
+
+type Capability={ id: Provider; label: string; configured: boolean; verified: boolean; reason?: string; worker_status?: string };
+export function useProviderAvailability(active:boolean) {
+  const [entries,setEntries]=useState<Capability[]|null>(null);
+  useEffect(()=>{
+    if(!active)return;
+    const controller=new AbortController();
+    req<{providers:Capability[]}>('api/v1/intake/providers',{signal:controller.signal})
+      .then(r=>{if(!controller.signal.aborted)setEntries(r.providers);})
+      .catch(()=>{if(!controller.signal.aborted)setEntries(null);});
+    return ()=>controller.abort();
+  },[active]);
+  return (id:Provider)=>{
+    const row=entries?.find(p=>p.id===id);
+    const unavailable=id!=='manual' && entries!==null && !row?.configured;
+    return {unavailable,message:unavailable ? row?.reason ?? '未配置' : row?.worker_status==='busy' ? '忙碌中' : ''};
+  };
+}
 export function ProviderChoice({
   value,
   onChange,
@@ -22,9 +40,7 @@ export function ProviderChoice({
   onChange: (p: Provider) => void;
   disabled?: boolean;
 }) {
-  const [known, setKnown] = useState<
-    Array<{ id: Provider; label: string; configured: boolean; verified: boolean; reason?: string }>
-  >([]);
+  const [known, setKnown] = useState<Capability[]>([]);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -73,6 +89,7 @@ export function ProviderChoice({
     const p = known.find((s) => s.id === id);
     if (id === 'manual') return '可用';
     if (!p) return loaded ? '服务端未提供' : error ? '状态未读取' : '读取中';
+    if(p.worker_status==='busy')return '工作机忙碌中';
     return p.verified ? '已验证' : p.configured ? '已配置，待验证' : (p.reason ?? '服务端未配置');
   }
   return (
@@ -86,6 +103,7 @@ export function ProviderChoice({
           onChange={(e) => {
             const p = e.target.value as Provider;
             localStorage.setItem(providerKey, p);
+            window.dispatchEvent(new Event('crm:provider-changed'));
             setProbeMessage('');
             onChange(p);
           }}
