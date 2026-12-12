@@ -234,9 +234,10 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
 .v2-progress{font-size:11px;border-radius:5px;padding:1px 5px;background:var(--hover);color:var(--muted-foreground)}
 .v2-col-grip{position:absolute;inset:0 -1px 0 auto;width:7px;cursor:col-resize;touch-action:none}
 .v2-col-grip:hover,.v2-col-grip:focus-visible{background:var(--border)}
-.v2-commit{display:grid;gap:9px;padding:12px;border-radius:8px;border:.5px solid var(--card-border);font-size:13px;overflow-wrap:anywhere}
+.v2-commit .call-summary-line { white-space: normal; overflow-wrap: anywhere; }
+.v2-commit{display:grid;grid-template-columns:minmax(0,1fr);gap:9px;padding:12px;border-radius:8px;border:.5px solid var(--card-border);font-size:13px;overflow-wrap:anywhere}
 .v2-commit small,.v2-call small{font-size:12px;color:var(--muted-foreground)}
-.v2-commit button[aria-pressed=true],.crm-desk button[aria-pressed=true].crm-choice{color:var(--foreground);background:var(--kbd-bg);border-color:var(--muted-foreground)}
+.v2-commit button[aria-pressed=true]{color:var(--foreground);background:var(--kbd-bg);border-color:var(--muted-foreground)}
 .v2-drafts{display:flex;align-items:center;gap:9px;overflow:auto;flex:none;padding:7px 14px;font-size:12px;white-space:nowrap;color:var(--muted-foreground);border-bottom:.5px solid var(--card-border)}
 .v2-drafts button{flex:none}
 .v2-columns {position:relative}
@@ -256,8 +257,8 @@ dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow
 @media(max-width:767px){
   .crm-desk .crm-desk-filter-tools{flex:1 0 100%}
   .crm-desk .crm-desk-filter-toolbar select{max-width:100%;width:100%}
-  .crm-desk .crm-desk-header h1{display:none}
   .crm-desk .ac-split-topbar{padding-inline:10px}
+  .ac-split-topbar button:is([aria-label="上一位客户"],[aria-label="下一位客户"]){min-width:40px}
   .crm-desk .desk-scroll{max-inline-size:100%;overflow-x:auto}
   .crm-desk .v2-card-scroll{overflow-y:visible}
   .v2-columns > div{right:auto;left:-40px}
@@ -276,7 +277,16 @@ dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow
 .v2-view-counts strong{font-size:24px;line-height:1.25;letter-spacing:-.04em;font-weight:500;font-variant-numeric:tabular-nums;color:var(--foreground)}
 .v2-view-counts span{white-space:nowrap}
 .crm-desk-header { padding: 6px 8px; }
-.crm-desk-header > div:first-child { display: flex; align-items: center; gap: 8px; }
+.crm-desk-header > .crm-actions { width: 100%; }
+.crm-desk-header .crm-segmented { margin-inline-end: auto; }
+.crm-desk-header .crm-choice[aria-pressed=true] {
+  background: var(--sidebar-active);
+  border-color: var(--border);
+}
+@media (max-width: 360px) {
+  .crm-desk-header > .crm-actions { gap: 3px; }
+  .crm-desk-header .crm-control { padding-inline: 5px; }
+}
 .crm-desk .crm-screenings {
   padding: 6px 12px;
   border-block-end: .5px solid var(--card-border);

@@ -41,8 +41,8 @@ function Agenda({day,rows,live,onOpen,onDay}:{
   </section>;
 }
 
-function Week({days,anchor,select,onOpen,todayTick}:{
-  days:Days; anchor:string; select:Select; onOpen:OpenEvent; todayTick:number;
+function Week({days,anchor,select,onDay,onOpen,todayTick}:{
+  days:Days; anchor:string; select:Select; onDay:Select; onOpen:OpenEvent; todayTick:number;
 }) {
   const [now,setNow] = useState(() => new Date());
   const scroller = useRef<HTMLDivElement>(null);
@@ -94,8 +94,8 @@ function Week({days,anchor,select,onOpen,todayTick}:{
               title={description(row)} onClick={e=>onOpen(row.event,e)}>
               {row.continuesBefore && '← '}{row.event.title || '未命名日程'}{row.continuesAfter && ' →'}
             </button>)}
-            {all.length>2 && <button type="button" className="wc-more" onClick={()=>select(day)}>另有 {all.length-2} 项</button>}
-            {removed>0 && <button type="button" className="wc-more" onClick={()=>select(day)}>已取消 {removed} 项</button>}
+            {all.length>2 && <button type="button" className="wc-more" onClick={()=>onDay(day)}>另有 {all.length-2} 项</button>}
+            {removed>0 && <button type="button" className="wc-more" onClick={()=>onDay(day)}>已取消 {removed} 项</button>}
           </div>;
         })}
       </div>
@@ -189,7 +189,7 @@ export function WorkCalendar({days,anchor,mode,direction,events,live,readOnly,da
         {mode==='日' ? <div className="today-body-pad">{dayAgenda}</div> :
           <div key={mode+days[0]} className="wc-period-grid" data-direction={direction}>
             {mode==='周'
-              ? <Week days={range} anchor={anchor} onOpen={onOpen} select={select} todayTick={todayTick}/>
+              ? <Week days={range} anchor={anchor} onOpen={onOpen} select={select} onDay={dayMode} todayTick={todayTick}/>
               : <Month days={range} anchor={anchor} onOpen={onOpen} today={today} select={select} onDay={dayMode}/>}
           </div>}
         {mode!=='日' && live && <footer className="ac-week-summary-foot tnum">

@@ -122,7 +122,9 @@ export function NotesWorkspace({rows,active,readOnly,crmReady,appleReady,crmStat
 
   return <section className="memo-space" aria-label="工作备忘">
     <div className="memo-toolbar">
-      <Segmented label="筛选备忘来源" options={categories} value={filter} onChange={next=>{setFilter(next);setPerson(null)}}/>
+      <Segmented label="筛选备忘来源" options={categories} value={filter} onChange={next=>{
+        if (filter !== next) { setFilter(next); setPerson(null); }
+      }}/>
       <div className="memo-views" role="group" aria-label="备忘视图">
         <button type="button" className={btnGhost+' crm-control--icon'} title="表格" aria-label="表格" aria-pressed={!cards} onClick={()=>toggleCards(false)}>
           <TableProperties size={15} aria-hidden/>
@@ -157,6 +159,7 @@ export function NotesWorkspace({rows,active,readOnly,crmReady,appleReady,crmStat
     </p>}
     <div className="memo-count today-meta">
       <span>当前显示 {visible.length} 条</span>
+      {(query || customerId) && <button type="button" className="crm-link" onClick={()=>{setQuery('');setPerson(null)}}>清除筛选</button>}
       {filter!=='apple' && !customerId && rows.filter(row=>row.source==='crm').length>=100 && <span>CRM 显示最近 100 条，可按客户查找更早的记录。</span>}
       {available?.records?.length===500 && <span>当前客户显示最近 500 条。</span>}
     </div>
@@ -166,7 +169,6 @@ export function NotesWorkspace({rows,active,readOnly,crmReady,appleReady,crmStat
     </div>}
     {!visible.length && ready && <div className="today-empty">
       {query || customerId?'未找到匹配的备忘。':'还没有这类备忘。'}
-      {(query || customerId) && <button type="button" className="crm-link" onClick={()=>{setQuery('');setPerson(null)}}>清除筛选</button>}
     </div>}
     {draft && active && open && !readOnly && <NoteEditor draft={draft} onChange={setDraft} onClose={()=>setOpen(false)}
       onPreview={start=>{setOpen(false);setDraft(undefined);onIntake(start)}}/>}

@@ -27,24 +27,7 @@
   gap: 12px;
 }
 
-.ac-settings-back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  width: fit-content;
-  padding: 2px 4px 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 20px;
-  cursor: pointer;
-  transition: color var(--motion-fast) var(--ui-ease);
-}
-.ac-settings-back:hover {
-  color: var(--foreground);
-}
+.ac-settings-back { width: fit-content; padding-inline-start: 0; }
 
 .ac-settings-sidebar-title {
   margin: 0;

@@ -21,7 +21,7 @@ export interface DeskLocation {
 }
 export type WorkspaceRoute =
   | { page: 'today'; location: TodayLocation }
-  | { page: 'desk'; list: DeskLocation; customerId: string | null }
+  | { page: 'desk'; list: DeskLocation; customerId: string | null; standalone?: boolean }
   | { page: 'campaigns'; activityId: string | null }
   | { page: 'assistant' }
   | { page: 'inbox' }
@@ -33,6 +33,8 @@ interface Entry {
   route: WorkspaceRoute;
   parent: string | null;
   position: Position;
+  // Sidebar changes are history entries but not steps in a workflow.
+  fromAction: boolean;
 }
 const startPosition: Position = { windowTop: 0, listTop: 0, listLeft: 0 };
 const historyKey = 'crmWorkspaceEntry';
@@ -49,7 +51,7 @@ function readPosition(list: HTMLElement | null): Position {
 export function workspaceBackLabel(route: WorkspaceRoute | undefined): string {
   switch (route?.page) {
     case 'desk': {
-      if (route.customerId) return '返回原客户';
+      if (route.customerId) return '返回客户档案';
       return route.list.screening ? '返回筛客名单' : '返回客户列表';
     }
     case 'today': {
@@ -62,15 +64,33 @@ export function workspaceBackLabel(route: WorkspaceRoute | undefined): string {
     }
     case 'assistant': return '返回助手';
     case 'inbox': return '返回待核对';
-    case 'campaigns': return '返回活动';
-    case 'sync': return '返回连接与同步';
+    case 'campaigns': return route.activityId ? '返回活动详情' : '返回平台会';
+    case 'sync': return '返回设置';
     default: return '返回';
   }
 }
 
+function dismissWorkspaceLayer(): boolean {
+  if (!window.dispatchEvent(new Event('crm:back', { cancelable: true }))) return true;
+  const modals = document.querySelectorAll<HTMLDialogElement>('dialog[open]:modal');
+  const modal = document.activeElement?.closest<HTMLDialogElement>('dialog[open]:modal')
+    ?? (modals.length === 1 ? modals[0] : null);
+  if (modal) {
+    if (modal.classList.contains('today-detail')) return false;
+    if (modal.dispatchEvent(new Event('cancel', { cancelable: true }))) modal.close();
+    return true;
+  }
+  const collapse = document.querySelector<HTMLButtonElement>('.ac-app-frame:not([hidden]) .ac-sidebar[data-collapsed="false"] .ac-sidebar-collapse');
+  if (collapse && window.matchMedia('(max-width: 767px)').matches) {
+    collapse.click();
+    return true;
+  }
+  return false;
+}
+
 export function useWorkspaceNavigation(initial: WorkspaceRoute, onLeave: () => void) {
   const [entry, setEntry] = useState<Entry>(() => ({
-    id: entryId(), route: initial, parent: null, position: startPosition,
+    id: entryId(), route: initial, parent: null, position: startPosition, fromAction: false,
   }));
   const current = useRef(entry);
   const root = useRef(entry);
@@ -109,8 +129,19 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute, onLeave: () => v
     window.history.scrollRestoration = 'manual';
     window.history.replaceState({ ...window.history.state, [historyKey]: current.current.id }, '');
     const pop = (event: PopStateEvent) => {
+      const viaControl = returning.current;
       returning.current = false;
       const found = entries.current.get(event.state?.[historyKey]);
+      // A page-owned overlay has no route of its own. Native Back first
+      // dismisses it through the same cancel handler as Esc (including busy
+      // guards). A routed Today detail, in contrast, is itself a history step.
+      const backOne = found?.id === current.current.parent;
+      const forwardOne = found?.parent === current.current.id;
+      if (!viaControl && (backOne || forwardOne) && dismissWorkspaceLayer()) {
+        onLeave();
+        window.history.go(backOne ? 1 : -1);
+        return;
+      }
       const target = found ?? root.current;
       if (!found) window.history.replaceState({ ...event.state, [historyKey]: target.id }, '');
       if (target.id === current.current.id) return;
@@ -154,7 +185,8 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute, onLeave: () => v
     setEntry(updated);
   }, [onLeave]);
 
-  const open = useCallback((route: WorkspaceRoute) => {
+  const open = useCallback((route: WorkspaceRoute, via: 'action' | 'sidebar' = 'action', expectedEntry?: string) => {
+    if (expectedEntry !== undefined && expectedEntry !== current.current.id) return;
     if (returning.current) return;
     onLeave();
     const prior = current.current;
@@ -164,7 +196,7 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute, onLeave: () => v
     const showList = route.page === 'desk' && !route.customerId;
     const position = showList ? listPositions.current.get(route.list) ?? startPosition
       : keepTodayPosition ? prior.position : startPosition;
-    const next = { id: entryId(), route, parent: prior.id, position };
+    const next = { id: entryId(), route, parent: prior.id, position, fromAction: via === 'action' };
     window.history.pushState({ ...window.history.state, [historyKey]: next.id }, '');
     entries.current.set(next.id, next);
     current.current = next;
@@ -184,5 +216,5 @@ export function useWorkspaceNavigation(initial: WorkspaceRoute, onLeave: () => v
   }, [replace, onLeave]);
 
   const previous = entry.parent ? entries.current.get(entry.parent)?.route : undefined;
-  return { route: entry.route, entryId: entry.id, previous, list, onListReady, open, replace, back };
+  return { route: entry.route, entryId: entry.id, previous, fromAction: entry.fromAction, list, onListReady, open, replace, back };
 }

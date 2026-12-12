@@ -187,19 +187,24 @@
   0% { opacity: 0; transform: translateY(5px); }
   100% { opacity: 1; transform: translateY(0); }
 }
-.today-tab-hint {
+.today-input-wrap:has(.today-example) .today-placeholder-layer { inset-inline-end:76px; }
+.today-example {
+  position:absolute;
+  z-index:3;
+  inset:0 4px auto auto;
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 5px;
+  height: 28px;
+  padding: 0 7px;
   border-radius: 5px;
   border: 0.5px solid var(--border);
   background: var(--background);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 440;
-  flex: none;
+  cursor:pointer;
 }
+.today-example:hover { color:var(--foreground); background:var(--hover); }
 .today-composer textarea {
   position: relative;
   z-index: 2;
@@ -539,34 +544,6 @@
   color: var(--warning);
 }
 
-/* Segmented Control inside Card Header */
-.today-mini-seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 26px;
-  padding: 2px;
-  border-radius: 6px;
-  border: 0.5px solid var(--border);
-  background: transparent;
-}
-.today-mini-seg button {
-  height: 20px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: background-color var(--motion-fast) var(--ui-ease), color var(--motion-fast) var(--ui-ease);
-}
-.today-mini-seg button[aria-selected='true'] {
-  background: var(--surface-subtle);
-  color: var(--foreground);
-  font-weight: 440;
-}
-
 /* Care Moments Row + Hover Action */
 .today-care-row {
   display: flex;
@@ -694,15 +671,18 @@
   animation: ac-fade-in-up var(--motion-enter) var(--ui-ease) both;
 }
 .today-card-head {
-  height: 44px;
+  min-height: 44px;
   flex: none;
-  padding: 0 8px 0 16px;
+  padding: 5px 8px 5px 16px;
   border-bottom: 0.5px solid var(--card-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
+.today-card-head:has(.crm-segmented) { flex-wrap:wrap; }
+.today-card-head .crm-segmented { flex:none; }
+.today-card-head .crm-choice { font-size:11.5px; padding-inline:6px; }
 .today-query-result > header {
   display: flex;
   align-items: center;
@@ -723,6 +703,8 @@
 .today-card-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 .today-card-link {
   display: inline-flex;
+  flex: none;
+  white-space: nowrap;
   align-items: center;
   gap: 3px;
   height: 28px;
@@ -875,6 +857,19 @@
 .today-query-actions,
 .today-calendar-toolbar,
 .today-detail-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.today-detail-actions .ac-dp-wrap:has(.ac-dp-popover) {
+  flex-direction:column;
+  align-items:flex-start;
+  gap:6px;
+  max-inline-size:100%;
+}
+.today-detail-actions .ac-dp-popover {
+  position:static;
+  width:min(296px,calc(100vw - 44px));
+  max-height:55dvh;
+  overflow:auto;
+  overscroll-behavior:contain;
+}
 .today-query-error > button { margin-block-end: 4px; }
 .today-full-view { margin-block-start: 14px; padding: 16px; gap: 10px; }
 .today-calendar-toolbar { justify-content: space-between; }
@@ -953,7 +948,21 @@ body:has(.today-detail[open]) { overflow: hidden; }
   .today-agent { padding-block: clamp(24px, 12dvh, 104px) 28px; }
   .today-dash-grid { gap: 12px; }
   .today-date-grid { gap: 2px; }
-  .today-tab-hint { display: none; }
+  .today-card-head:has(.ac-week-range-nav) {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    row-gap:2px;
+  }
+  .today-card-title:has(.ac-week-range-nav) { display:contents; }
+  .today-card-title .ac-week-range-nav {
+    grid-area:2 / 1 / auto / -1;
+    flex-wrap:wrap;
+    margin:0;
+    padding-bottom:4px;
+  }
+  .today-card-title .ac-cal-nav-btn { width:32px; height:32px; }
+  .today-card-title .ac-week-range-label { width:auto; }
+  .today-card-head .today-card-link { height:32px; }
   .today-detail {
     --today-displacement: translateY(14px);
     inset: auto 0 0;

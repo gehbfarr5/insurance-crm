@@ -15,6 +15,8 @@ const actions:Choice[] = ([
   ['notes','工作备忘','CRM 和 iCloud'],['assistant','助手','整理记录与查询'],['sync','设置','管理连接与偏好'],
 ] as const).map(([page,label,sub])=>({label,sub,icon:ArrowUpRight,target:{kind:'page',page}}));
 
+const keyFor = (target: SearchTarget) => target.kind === 'page' ? 'page:' + target.page : target.kind + ':' + target.id;
+
 export function WorkspaceSearch({open,onClose,onPick}:{open:boolean;onClose:()=>void;onPick:(target:SearchTarget)=>void}) {
   const {ref,close}=useDialogControl(open,onClose);
   const box=useRef<HTMLInputElement>(null);
@@ -22,9 +24,10 @@ export function WorkspaceSearch({open,onClose,onPick}:{open:boolean;onClose:()=>
   const [result,setResult]=useState<{q:string;matches:Choice[];partial:boolean}|null>(null);
   const id=useId();
   const term=q.trim().toLocaleLowerCase();
-  const quick=actions.filter(x=>(x.label+x.sub).includes(term));
+  const quick=actions.filter(x=>(x.label+x.sub).toLocaleLowerCase().includes(term));
   const ready=result?.q===term ? result:null;
-  const rows=term ? [...(ready?.matches??[]),...quick] : actions;
+  // Keep shortcuts stable while delayed results arrive under the pointer.
+  const rows = term ? [...quick, ...(ready?.matches ?? [])] : actions;
   const selected=Math.min(index,rows.length-1);
   useEffect(()=>{
     if(!open)return;
@@ -48,13 +51,12 @@ export function WorkspaceSearch({open,onClose,onPick}:{open:boolean;onClose:()=>
       ]);
       if(!ctrl.signal.aborted){
         setResult({q:term,partial:groups.some(g=>g.status==='rejected'),matches:groups.flatMap<Choice>(g=>g.status==='fulfilled'?g.value:[])});
-        setIndex(0);
       }
     },180);
     return ()=>{clearTimeout(timer);ctrl.abort()};
   },[term,open]);
   useEffect(()=>{if(open && selected>=0) document.getElementById(id+'-'+selected)?.scrollIntoView({block:'nearest'});},[selected,open,ready,id]);
-  const choose=(row:Choice)=>{onClose();onPick(row.target)};
+  const choose=(row:Pick<Choice,'target'>)=>{onClose();onPick(row.target)};
   return <dialog ref={ref} className="v2-command" aria-label="全局搜索" onKeyDown={e=>{
     if(e.nativeEvent.isComposing||e.keyCode===229)return;
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return}
@@ -69,8 +71,8 @@ export function WorkspaceSearch({open,onClose,onPick}:{open:boolean;onClose:()=>
         <button type="button" aria-label="关闭搜索" onClick={close}><X size={17}/></button>
       </label>
       <div className="v2-search-scroll" role="listbox" id={id} aria-label="搜索结果">
-        {rows.map(({icon:Icon,...row},i)=><button type="button" role="option" key={i} tabIndex={-1} id={id+'-'+i} aria-selected={i===selected}
-          onPointerMove={()=>setIndex(i)} onClick={()=>choose(rows[i]!)}>
+        {rows.map(({icon:Icon,...row},i)=><button type="button" role="option" key={keyFor(row.target)} tabIndex={-1} id={id+'-'+i} aria-selected={i===selected}
+          onPointerMove={()=>setIndex(i)} onClick={()=>choose(row)}>
           <Icon size={17}/><span><strong>{row.label}</strong><small>{row.sub}</small></span>{i===selected&&<CornerDownLeft size={15}/>}
         </button>)}
       </div>

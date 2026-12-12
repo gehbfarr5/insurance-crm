@@ -8,7 +8,6 @@ import {
   PanelTop,
   CalendarDays,
   CalendarRange,
-  ChevronLeft,
   ContactRound,
   Globe,
   ListChecks,
@@ -39,6 +38,8 @@ import { ClassicWorkspace } from './components/ClassicWorkspace.js';
 import { BottomToastHost } from './components/BottomToastHost.js';
 const KjgxCapsule = lazy(async()=>({default:(await import('./components/KjgxPanel.js')).KjgxCapsule}));
 const KjgxPanel = lazy(async()=>({default:(await import('./components/KjgxPanel.js')).KjgxPanel}));
+import type { InboxPosition } from './components/ReviewInbox.js';
+import type { ProfileDraft } from './components/CustomerDrawer.js';
 import type { IntakeStart } from './components/IntakePanel.js';
 import { clearDialSession, readLastDesk } from './lib/call-queue.js';
 import { useCallQueue } from './lib/useCallQueue.js';
@@ -105,7 +106,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [auth, setAuth] = useState<'checking' | 'cached' | 'ok' | 'required'>('checking');
   const { call, callDrafts, progress:callProgress, consumeProgress, resumeCall, startCall, dial, cancelDial, saveCall, closeCall, showCall } = useCallQueue();
   const [initialDesk] = useState<DeskLocation>(() => call?.origin ?? readLastDesk());
-  const { route, entryId, list, previous, onListReady, open, replace, back } = useWorkspaceNavigation(
+  const { route, entryId, list, previous, fromAction, onListReady, open, replace, back } = useWorkspaceNavigation(
     call ? { page: 'desk', list: initialDesk, customerId: null } : assistant, cancelDial,
   );
   const { page } = route;
@@ -114,8 +115,24 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const todayActive = currentPage === 'today';
   const [todayVisited, setTodayVisited] = useState(false);
   const [deskVisited, setDeskVisited] = useState(page==='desk');
+  const inboxPositions = useRef(new Map<string, InboxPosition>());
+  const profileDrafts = useRef(new Map<string, ProfileDraft>());
   const [taskOpen, setTaskOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const fromMenu = useRef(false);
+  function closeSearch() {
+    setSearchOpen(false);
+    if (!fromMenu.current) return;
+    fromMenu.current = false;
+    // A mobile sidebar becomes inert before search opens, so its original
+    // search control cannot receive focus when the dialog closes.
+    requestAnimationFrame(() => {
+      if (window.history.state?.crmWorkspaceEntry === entryId && !document.querySelector('dialog[open]')) {
+        menuButton.current?.focus({preventScroll:true});
+      }
+    });
+  }
   useEffect(()=>{if(page==='desk')setDeskVisited(true)},[page]);
   const lastToday = useRef<TodayLocation>(todayHome.location);
   const todayQuery = useTodayQuery();
@@ -131,15 +148,18 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     lastDesk.current = route.list;
     if (!route.list.screening && !route.list.fromTodayQuery) lastLiveDesk.current = route.list;
   }, [route]);
-  const backLabel = workspaceBackLabel(previous);
+  const standalone = route.page === 'desk' && !!route.customerId && !!route.standalone;
+  const backToLive = route.page === 'desk' && !!route.list.screening && !route.customerId &&
+    previous?.page === 'desk' && !previous.customerId && !previous.list.screening;
+  const backLabel = backToLive ? '返回实时筛选' : workspaceBackLabel(previous);
   const [source, setSource] = useState<TodayResult | null>(null);
   const [revision, setRevision] = useState(0);
   const [intake, setIntake] = useState<IntakeStart | null>(null);
   const [authFailure, setAuthFailure] = useState('');
   const changed = useCallback(() => setRevision((n) => n + 1), []);
-  function customer(id: string) {
+  function customer(id: string, fromRow = false) {
     if (route.page === 'desk' && route.customerId === id) return;
-    open({ page: 'desk', list: listLocation, customerId: id });
+    open({ page: 'desk', list: listLocation, customerId: id, standalone: !fromRow });
   }
   function activity(id?: string) {
     if (route.page === 'campaigns' && route.activityId === (id ?? null)) return;
@@ -150,6 +170,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     open(workCalendar);
   }
   function screeningList(screening: NonNullable<DeskLocation['screening']>) {
+    if (route.page === 'desk' && !route.customerId && route.list.screening?.id === screening.id) return;
     open({ page: 'desk', list: { ...listLocation, screening, offset: 0 }, customerId: null });
   }
   function liveList() {
@@ -178,9 +199,15 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     const prior=document.body.style.overflow;
     document.body.style.overflow='hidden';
     document.querySelector<HTMLButtonElement>('.ac-sidebar-collapse')?.focus({preventScroll:true});
-    const esc=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!event.isComposing){setSidebarOpen(false);event.preventDefault()}};
-    window.addEventListener('keydown',esc);
-    return ()=>{document.body.style.overflow=prior;window.removeEventListener('keydown',esc);if(origin instanceof HTMLElement&&origin.isConnected)origin.focus({preventScroll:true})};
+    const esc=(event:KeyboardEvent)=>{
+      if(event.key==='Escape' && !event.isComposing && event.keyCode!==229 && !document.querySelector('dialog[open]')){
+        setSidebarOpen(false);
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown',esc,true);
+    return ()=>{document.body.style.overflow=prior;window.removeEventListener('keydown',esc,true);if(origin instanceof HTMLElement&&origin.isConnected)origin.focus({preventScroll:true})};
   },[sidebarOpen,mobile]);
   const [aiOpen, setAiOpen] = useState(false);
   const [chatVisited,setChatVisited]=useState(false);
@@ -208,8 +235,12 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       if (document.querySelector('dialog[open]:modal:not(.v2-command)')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        if(mobile)setSidebarOpen(false);
-        setSearchOpen(v=>!v);
+        if (searchOpen) closeSearch();
+        else {
+          fromMenu.current = mobile && sidebarOpen;
+          if (mobile) setSidebarOpen(false);
+          setSearchOpen(true);
+        }
         return;
       }
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -219,14 +250,15 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         settingsSearchRef.current.focus();
         return;
       }
-      if (e.key === '[' && !e.metaKey && !e.ctrlKey && !e.altKey && !typing) {
+      if (e.key === '[' && !e.metaKey && !e.ctrlKey && !e.altKey && !typing && page !== 'sync' && !searchOpen) {
+        cancelDial();
         e.preventDefault();
         setSidebarOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [auth,mobile]);
+  }, [auth,mobile,page,searchOpen,cancelDial,sidebarOpen,entryId]);
   const [loginToken, setLoginToken] = useState('');
   const [loginError, setLoginError] = useState<string | null>(initialMessage || null);
 
@@ -361,32 +393,44 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const closeMobileSidebar = () => {
     if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false);
   };
-  function navigateTo(target: NavId) {
+  const previousIsList = (route.page === 'desk' && previous?.page === 'desk' && !previous.customerId) ||
+    (route.page === 'campaigns' && previous?.page === 'campaigns' && !previous.activityId);
+  function navigateTo(target: NavId, via: 'action' | 'sidebar' = 'action') {
     closeMobileSidebar();
-    if(target==='assistant' || target==='inbox'){if(route.page!==target)open({page:target});return}
-    if(target==='campaigns'){activity();return}
-    if(target==='notes'){if(route.page!=='today'||route.location.view!=='notes')open({page:'today',location:{view:'notes'}});return}
-    if (target === 'today') {
-      if (route.page !== 'today' || route.location.view !== 'home') open(todayHome);
-      return;
-    }
-    if (target === 'calendar') {
-      if (route.page !== 'today' || route.location.view !== 'calendar') open(workCalendar);
-      return;
-    }
-    if (target === 'tasks') {
-      if (route.page !== 'today' || route.location.view !== 'tasks') open({ page: 'today', location: { view: 'tasks' } });
-      return;
-    }
     if (target === 'sync') {
       if (route.page === 'sync') return;
       setSyncMounted(true);
       open({ page: 'sync' });
       return;
     }
-    if (route.page !== 'desk' || route.customerId) {
-      const nextList = route.page !== 'desk' && listLocation.fromTodayQuery ? lastLiveDesk.current : listLocation;
-      open({ page: 'desk', list: nextList, customerId: null });
+    if (target === 'assistant' || target === 'inbox') {
+      if (route.page !== target) open({ page: target }, via);
+      return;
+    }
+    if (target === 'desk' || target === 'campaigns') {
+      if (route.page === target) {
+        const detail = route.page === 'desk' ? route.customerId : route.activityId;
+        if (!detail) return;
+        // The parent link means the actual list, even on direct search hits.
+        if (previousIsList) {
+          back(todayHome);
+        } else {
+          replace(route.page === 'desk'
+            ? { page: 'desk', list: listLocation, customerId: null }
+            : { page: 'campaigns', activityId: null });
+        }
+      } else if (target === 'desk') {
+        const nextList = listLocation.fromTodayQuery ? lastLiveDesk.current : listLocation;
+        open({ page: 'desk', list: nextList, customerId: null }, via);
+      } else {
+        setCampaignsMounted(true);
+        open({ page: 'campaigns', activityId: null }, via);
+      }
+      return;
+    }
+    const view = target === 'today' ? 'home' : target;
+    if (route.page !== 'today' || route.location.view !== view) {
+      open({ page: 'today', location: { view } }, via);
     }
   }
   const activeNav:NavId=currentPage==='today' ? (displayedToday.view==='home'?'today':displayedToday.view) : currentPage;
@@ -401,10 +445,12 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const isSubpage =
     (currentPage === 'desk' && route.page === 'desk' && Boolean(route.customerId)) ||
     (route.page==='campaigns' && Boolean(route.activityId));
+  const showReturn = !cachedOnly && (isSubpage || (fromAction && !!previous)) &&
+    !(route.page === 'today' && route.location.detail);
   const handleTopBack = () => {
     if (route.page === 'desk' && route.customerId) {
       back({ page: 'desk', list: listLocation, customerId: null });
-    } else if (route.page === 'campaigns') {
+    } else if (route.page === 'campaigns' && route.activityId) {
       back({page:'campaigns',activityId:null});
     } else {
       back(todayHome);
@@ -451,10 +497,14 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       ],
     },
   ];
-  const hasDrafts = () => Boolean(callDrafts.length || todayQuery.text.trim() || todayQuery.mentions.length || todayQuery.files.length ||
+  const hasDrafts = () => Boolean(profileDrafts.current.size || callDrafts.length || todayQuery.text.trim() || todayQuery.mentions.length || todayQuery.files.length ||
     ['crm.v1.composer', 'crm.v2.task-drafts', 'crm.classic.pendingCall', 'crm.classic.composer']
       .some(key => sessionStorage.getItem(key)));
   const sq = settingsSearch.trim().toLowerCase();
+  const settingsResults = settingsNavGroups.map(group => ({
+    ...group,
+    items: group.items.filter(it => (it.label + ' ' + it.keywords).toLowerCase().includes(sq)),
+  })).filter(group => group.items.length);
   const activeSettingsTitle =
     settingsNavGroups.flatMap((g) => g.items).find((i) => i.id === settingsSection)?.label ?? '连接与同步';
 
@@ -467,11 +517,11 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             <div className="ac-settings-sidebar-top">
               <button
                 type="button"
-                className="ac-settings-back"
+                className="ac-back-link ac-settings-back"
                 onClick={() => back(todayHome)}
               >
                 <ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />
-                <span>返回应用</span>
+                <span>{previous ? backLabel : '返回应用'}</span>
               </button>
               <h2 className="ac-settings-sidebar-title">全部设置</h2>
               <label className="ac-settings-search-wrap">
@@ -490,15 +540,18 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             </div>
 
             <nav className="ac-settings-nav-scroll" aria-label="设置分类">
-              {settingsNavGroups.map((group) => {
-                const visible = sq
-                  ? group.items.filter((it) => `${it.label} ${it.keywords}`.toLowerCase().includes(sq))
-                  : group.items;
-                if (visible.length === 0) return null;
+              {!settingsResults.length && <div className="crm-actions px-2 text-[13px]" role="status">
+                未找到相关设置
+                <button type="button" className="crm-link" onClick={() => {
+                  setSettingsSearch('');
+                  settingsSearchRef.current?.focus();
+                }}>清空搜索</button>
+              </div>}
+              {settingsResults.map((group) => {
                 return (
                   <div key={group.label} className="ac-settings-nav-group">
                     <div className="ac-settings-nav-label">{group.label}</div>
-                    {visible.map((item) => {
+                    {group.items.map((item) => {
                       const Icon = item.icon;
                       return (
                         <button
@@ -577,7 +630,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         {sidebarOpen && <div className="ac-sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
         <aside inert={mobile&&!sidebarOpen} className="ac-sidebar" data-collapsed={!sidebarOpen} aria-label="侧边导航">
           <div className="ac-sidebar-head">
-            <button type="button" className="ac-sidebar-workspace" aria-label="太平洋保险 · 返回助手" onClick={() => navigateTo(cachedOnly?'today':'assistant')}>
+            <button type="button" className="ac-sidebar-workspace" aria-label="太平洋保险 · 返回助手" onClick={() => navigateTo(cachedOnly?'today':'assistant', 'sidebar')}>
               <img src={cpicLogo} alt="太平洋保险 CPIC" className="ac-sidebar-logo" />
             </button>
             <button
@@ -595,7 +648,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           <div className="ac-sidebar-body">
             <div className="ac-sidebar-groups">
               <button type="button" className="ac-sidebar-item" aria-label="全局搜索" aria-keyshortcuts="Meta+k Control+k"
-                disabled={cachedOnly} onClick={e=>{e.currentTarget.focus({preventScroll:true});closeMobileSidebar();setSearchOpen(true)}}>
+                disabled={cachedOnly} onClick={e=>{fromMenu.current=mobile;e.currentTarget.focus({preventScroll:true});closeMobileSidebar();setSearchOpen(true)}}>
                 <Search size={16}/><span className="ac-sidebar-label">搜索</span>
                 <kbd className="v2-hint">⌘ K</kbd><span className="ac-rail-tip" role="tooltip">搜索　⌘ K</span>
               </button>
@@ -604,7 +657,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                 <nav aria-label={g.name} className="ac-sidebar-nav">
                   {g.items.map(([key,title,Icon])=><button key={key} type="button" aria-label={title} className="ac-sidebar-item"
                     disabled={cachedOnly&&['assistant','desk','inbox','campaigns'].includes(key)}
-                    aria-current={activeNav===key?'page':undefined} onClick={()=>navigateTo(key)}>
+                    aria-current={activeNav===key?'page':undefined} onClick={()=>navigateTo(key,'sidebar')}>
                     <Icon size={16} aria-hidden="true"/><span className="ac-sidebar-label truncate">{title}</span>
                     {key==='inbox'&&callDrafts.length>0&&<span className="v2-hint" title="本机待补录通话">{callDrafts.length} 待补</span>}
                     <span className="ac-rail-tip" role="tooltip">{title}</span>
@@ -630,52 +683,28 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         <div className="ac-app-main" inert={mobile&&sidebarOpen}>
           <header className="crm-bar" data-subpage={isSubpage ? 'true' : undefined}>
             <div className="crm-bar-left">
-              {!isSubpage && (
-                <button
-                  type="button"
-                  className="ac-bar-icon-btn ac-mobile-sidebar-toggle"
-                  aria-label="展开侧栏"
-                  onClick={() => setSidebarOpen(true)}
-                >
-                  <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
+              <button type="button" ref={menuButton} className="ac-bar-icon-btn ac-mobile-sidebar-toggle"
+                aria-label="展开侧栏" aria-expanded={mobile && sidebarOpen} onClick={() => setSidebarOpen(true)}>
+                <PanelLeft size={16} strokeWidth={2} aria-hidden="true" />
+              </button>
+              {showReturn && <>
+                <button type="button" className="ac-back-link" onClick={handleTopBack}>
+                  <ArrowLeft size={14} strokeWidth={2} aria-hidden="true" />
+                  {backLabel}
                 </button>
-              )}
-              {isSubpage && (
-                <>
-                  <button
-                    type="button"
-                    className="ac-bar-icon-btn ac-desktop-back"
-                    aria-label={previous ? backLabel : '返回'}
-                    title={previous ? backLabel : '返回'}
-                    onClick={handleTopBack}
-                  >
-                    <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="ac-mobile-back"
-                    onClick={handleTopBack}
-                  >
-                    <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
-                    返回
-                  </button>
-                </>
-              )}
+                <span className="ac-bar-divider" aria-hidden="true" />
+              </>}
               <nav aria-label="当前位置" className="ac-bar-breadcrumb">
                 <BreadcrumbIcon size={16} strokeWidth={2} aria-hidden="true" />
-                {breadcrumb.parent && (
-                  <>
-                    <button
-                      type="button"
-                      className="cursor-pointer text-[13px] text-[color:var(--muted-foreground)] transition-colors hover:text-[color:var(--foreground)]"
-                      onClick={handleTopBack}
-                    >
+                {breadcrumb.parent && !previousIsList && (
+                  <span className="ac-bar-parent">
+                    <button type="button" onClick={() => navigateTo(route.page === 'desk' ? 'desk' : 'campaigns')}>
                       {breadcrumb.parent}
                     </button>
                     <span className="ac-bar-sep" aria-hidden="true">/</span>
-                  </>
+                  </span>
                 )}
-                <span className="ac-bar-current">{breadcrumb.current}</span>
+                <span className="ac-bar-current" aria-current="page">{breadcrumb.current}</span>
               </nav>
             </div>
 
@@ -707,10 +736,12 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               list:{filters:todayScreeningToDeskFilters(filters),offset:0,screening:null,fromTodayQuery:{selectionKey}}})}
             onContinue={sessionStorage.getItem('crm.v2.lastDesk') || listLocation.screening || deskVisited ?
               ()=>open({page:'desk',list:lastDesk.current,customerId:null}):undefined}
-            onToday={()=>navigateTo('today')} onDesk={()=>navigateTo('desk')} onNewTask={()=>setTaskOpen(true)}
+            onToday={()=>navigateTo('today')}
+            onDesk={()=>open({page:'desk', list:lastLiveDesk.current, customerId:null})}
+            onNewTask={()=>setTaskOpen(true)}
             onPending={()=>navigateTo('inbox')} pendingCount={callDrafts.length} onOpenIntake={setIntake} onSaved={changed}/>
         </div>}
-        {currentPage==='inbox'&&<ReviewInbox callDrafts={callDrafts} onResume={resumeCall} onChanged={()=>{changed();void refreshMeta()}}
+        {currentPage==='inbox'&&<ReviewInbox entryId={entryId} positions={inboxPositions.current} callDrafts={callDrafts} onResume={resumeCall} onChanged={()=>{changed();void refreshMeta()}}
           onToast={toast} onSettings={()=>navigateTo('sync')} onCustomer={customer}/>}
         {(todayActive || todayVisited) && <div hidden={!todayActive}>
           <TodayPage
@@ -736,25 +767,21 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onSource={setSource}
             onSaved={changed}
             revision={revision}
-            backLabel={previous ? backLabel : '返回今日'}
             onBack={() => back(todayHome)}
           />
         </div>}
         {!cachedOnly && (deskVisited || page==='desk') && <div hidden={page !== 'desk'}>
           <DeskPage
+            entryId={entryId}
             location={listLocation}
             listRef={list}
             onListReady={onListReady}
             active={page === 'desk'}
             customerId={route.page === 'desk' ? route.customerId : null}
-            backLabel={previous ? backLabel : '返回客户列表'}
-            canReturn={!!previous}
-            onReturn={() => back(todayHome)}
-            onCloseCustomer={() => {
-              if (route.page === 'desk' && route.customerId) {
-                back({ page: 'desk', list: listLocation, customerId: null });
-              }
-            }}
+            standalone={standalone}
+            profileDrafts={profileDrafts.current}
+            backToLive={backToLive}
+            onCloseCustomer={handleTopBack}
             onCustomer={customer}
             onListChange={list => {
               if (route.page === 'desk') replace({ ...route, list });
@@ -766,8 +793,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onCampaign={activity}
             callDrafts={callDrafts} onResume={resumeCall} progress={callProgress} onProgressHandled={consumeProgress}
             onStepCustomer={id=>{if(route.page==='desk') replace({...route,customerId:id});}}
-            onCall={(c,o,cursor)=>startCall(c,o,listLocation,cursor)}
-            onDial={(c,cursor)=>dial(c,listLocation,cursor)} onCancelDial={cancelDial}
+            onCall={(c,o,cursor)=>startCall(c,o,cursor ? listLocation : undefined,cursor)}
+            onDial={(c,cursor)=>dial(c,cursor ? listLocation : undefined,cursor)} onCancelDial={cancelDial}
             syncStatus={syncStatus}
             kjgxState={kjgx.state}
             onToast={toast}
@@ -778,7 +805,12 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           <div hidden={page !== 'campaigns'}>
             <CampaignsPage active={page==='campaigns'} revision={revision} onChanged={changed}
               selectedId={route.page === 'campaigns' ? route.activityId : null}
-              onSelect={activityId => replace({ page: 'campaigns', activityId }, entryId)}
+              onSelect={activityId => {
+                if (route.page !== 'campaigns' || route.activityId === activityId) return;
+                const next = { page: 'campaigns', activityId } as const;
+                if (route.activityId) replace(next, entryId);
+                else open(next, 'action', entryId);
+              }}
               onCustomer={customer}
               onToast={toast}
               onUnauthorized={onUnauthorized}
@@ -790,7 +822,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         onSaved={msg=>{changed();toast(msg)}} onStandalone={(text,item)=>{setTaskOpen(false);setIntake({text,item,provider:"manual"})}}/>}
       {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={(draft,next,skipped)=>{
         if(!closeCall(draft,next,skipped) || !next || !draft.origin || !draft.person)return;
-        if(route.page!=='desk' || route.list!==draft.origin || (route.customerId && route.customerId!==draft.person.id)){
+        if (standalone && previous?.page === 'desk' && !previous.customerId && previous.list === draft.origin) {
+          back(previous);
+        } else if (standalone || route.page!=='desk' || route.list!==draft.origin || (route.customerId && route.customerId!==draft.person.id)){
           open({page:'desk',list:draft.origin,customerId:null});
         }
       }} onSaved={changed} />}
@@ -840,7 +874,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       />}
 
       </Suspense>
-      <WorkspaceSearch open={searchOpen&&!cachedOnly} onClose={()=>setSearchOpen(false)} onPick={choose}/>
+      <WorkspaceSearch open={searchOpen&&!cachedOnly} onClose={closeSearch} onPick={choose}/>
       </Suspense>
       <BottomToastHost />
     </MotionConfig>

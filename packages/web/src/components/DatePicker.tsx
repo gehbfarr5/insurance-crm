@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import { dayKey, dayOffset } from '../lib/today-date.js';
@@ -119,6 +119,9 @@ export function MiniMonthCalendar({
                 data-outside={c.outside || undefined}
                 data-today={isToday || undefined}
                 data-selected={isSel || undefined}
+                aria-label={c.key}
+                aria-pressed={isSel}
+                aria-current={isToday ? 'date' : undefined}
                 onClick={() => onSelect(c.key)}
               >
                 {isSel && <motion.span layoutId={`mini-glide-${glideId}`} className="ac-cal-day-pill" transition={GLIDE_SPRING} />}
@@ -155,6 +158,12 @@ export function DatePickerPopover({
   const parsed = parseYmd(draft || today);
   const [view, setView] = useState({ year: parsed.year, month: parsed.month, dir: 0 });
   const wrapRef = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const moveFocus = useRef(false);
+  const dismiss = () => {
+    setOpen(false);
+    trigger.current?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -166,19 +175,31 @@ export function DatePickerPopover({
 
   useEffect(() => {
     if (!open) return;
-    const onDoc = (e: MouseEvent) => {
+    const onDoc = (e: Event) => {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+    const onBack = (event: Event) => {
+      const wrap = wrapRef.current;
+      if (event.defaultPrevented || !wrap?.getClientRects().length ||
+          !wrap.contains(document.activeElement)) return;
+      event.preventDefault();
+      dismiss();
     };
     document.addEventListener('mousedown', onDoc);
-    window.addEventListener('keydown', onKey);
+    document.addEventListener('focusin', onDoc);
+    window.addEventListener('crm:back', onBack);
     return () => {
       document.removeEventListener('mousedown', onDoc);
-      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('focusin', onDoc);
+      window.removeEventListener('crm:back', onBack);
     };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !moveFocus.current) return;
+    moveFocus.current = false;
+    wrapRef.current?.querySelector<HTMLButtonElement>('.ac-dp-grid button[aria-pressed=true]')?.focus();
+  }, [draft, open]);
 
   const cells = buildMonthCells(view.year, view.month);
   const monthKey = `${view.year}-${view.month}`;
@@ -188,20 +209,28 @@ export function DatePickerPopover({
       return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, dir: delta };
     });
   };
-  const commit = (next: string) => {
-    onChange(next);
-    setOpen(false);
-  };
+  const firstInMonth = cells.find(cell => !cell.outside)!.key;
+  const tabStop = cells.some(cell => cell.key === draft) ? draft : firstInMonth;
 
   return (
-    <div ref={wrapRef} className="ac-dp-wrap">
+    <div ref={wrapRef} className="ac-dp-wrap" onKeyDown={e => {
+      if (!open || e.key !== 'Escape' || e.nativeEvent.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dismiss();
+    }}>
       <button
+        ref={trigger}
         type="button"
         disabled={disabled}
         aria-label={ariaLabel}
+        aria-haspopup="dialog"
         aria-expanded={open}
         className="crm-control ac-dp-trigger tnum"
-        onClick={() => setOpen((v) => !v)}
+        onClick={event => {
+          event.currentTarget.focus({ preventScroll:true });
+          setOpen(v => !v);
+        }}
       >
         <CalendarDays size={14} strokeWidth={2} aria-hidden="true" />
         <span>{value || placeholder}</span>
@@ -273,6 +302,21 @@ export function DatePickerPopover({
                     data-outside={c.outside || undefined}
                     data-today={c.key === today || undefined}
                     data-selected={isSel || undefined}
+                    aria-label={c.key}
+                    aria-pressed={isSel}
+                    aria-current={c.key === today ? 'date' : undefined}
+                    tabIndex={c.key === tabStop ? 0 : -1}
+                    onKeyDown={e => {
+                      if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+                      const delta = {ArrowLeft:-1, ArrowRight:1, ArrowUp:-7, ArrowDown:7}[e.key];
+                      if (!delta) return;
+                      e.preventDefault();
+                      const next = dayOffset(c.key, delta);
+                      const {year, month} = parseYmd(next);
+                      moveFocus.current = true;
+                      setView({year, month, dir: 0});
+                      setDraft(next);
+                    }}
                     onClick={() => setDraft(c.key)}
                   >
                     {isSel && <motion.span layoutId={`dp-glide-${glideId}`} className="ac-cal-day-pill" transition={GLIDE_SPRING} />}
@@ -285,7 +329,7 @@ export function DatePickerPopover({
 
           <div className="ac-dp-foot">
             <span className="ac-dp-val tnum">{draft}</span>
-            <button type="button" className="crm-control crm-control--primary" onClick={() => commit(draft)}>
+            <button type="button" className="crm-control crm-control--primary" onClick={() => { onChange(draft); dismiss(); }}>
               确定
             </button>
           </div>

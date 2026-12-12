@@ -24,6 +24,20 @@ const campaign:CampaignListItem={
 const noop=()=>{};
 
 describe('CRM 2.0 场次、追踪和待办',()=>{
+  it.each(['archived','cancelled'] as const)('冻结场次 %s 只在可以操作时显示登记或更正通知',status=>{
+    const frozen={...campaign,status,members:[member,other,
+      {...other,id:'m-c',customer_id:'c',invite_reply:null,stage:'screened_in' as const},
+      {...other,id:'m-d',customer_id:'d',invite_reply:'declined' as const},
+      {...member,id:'m-e',customer_id:'e',notified_at:stamp}]};
+    const save=vi.fn();
+    const roster=renderToStaticMarkup(<CampaignRoster campaign={frozen} campaigns={[frozen]} busy={false} readOnly={false}
+      onSaveMember={save} onAttendance={save} onCustomer={noop} onUnauthorized={noop} onSelect={noop} reload={async()=>{}} issue=""/>);
+    expect(roster.match(/>登记通知</g)).toHaveLength(1);
+    expect(roster.match(/>更正通知</g)).toHaveLength(1);
+    expect(roster.match(/>补充说明</g)).toHaveLength(3);
+    expect(roster).not.toMatch(/加入客户|编辑邀约|记会后沟通|记未到场/);
+    expect(save).not.toHaveBeenCalled();
+  });
   it('保留日期精度，不把零点误作未定时间',()=>{
     expect(dueAt('','')).toBeNull();
     expect(dueAt('2026-12-12','')).toBe('2026-12-12');

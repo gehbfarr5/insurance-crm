@@ -1,5 +1,5 @@
 import { ChevronRight, FileInput, GitCompareArrows, Phone, RefreshCw, ScrollText, Settings2, Smartphone } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { AppleDeliveryList, ImportStagingItem, KjgxWritebackJob, SyncConflict } from '@insurance-crm/shared';
 import { req, type KjgxWorkerStatusResponse, type SyncStatusResponse } from '../api.js';
 import { type CallDraft, callLabels } from '../lib/call-queue.js';
@@ -10,6 +10,8 @@ import { ImportReviewIntake } from './ImportReviewIntake.js';
 import './inbox.css';
 
 interface Props {
+  entryId?:string;
+  positions?:Map<string,InboxPosition>;
   callDrafts: CallDraft[];
   onResume: (draft:CallDraft)=>void;
   onChanged: ()=>void;
@@ -20,6 +22,7 @@ interface Props {
 
 const labels = {all:'全部', calls:'待补录', imports:'导入待审', conflicts:'资料冲突', logs:'写入回执', jobs:'科技个险'};
 type Group = keyof typeof labels;
+export type InboxPosition = {group:Group; record?:string};
 const icons = {calls:Phone, imports:FileInput, conflicts:GitCompareArrows, logs:ScrollText, jobs:Smartphone};
 const fields:Record<string,string> = {name:'姓名',fullName:'姓名',phones:'电话',primary_phone:'主号码',phone:'电话',
   birthday:'生日',address:'地址',company:'单位',company_or_occupation:'单位',gender:'性别',note:'备注',carddav_etag:'原卡版本'};
@@ -139,8 +142,9 @@ function Section({group,visible,children,aside}:{group:Exclude<Group,'all'>;visi
     {children}
   </section>;
 }
-function RecordRow({name,detail,status,children}:{name:string;detail:string;status:string;children:ReactNode}) {
-  return <details className="inbox-record">
+type ReturnTarget = {sourceRef?:Ref<HTMLDetailsElement>};
+function RecordRow({sourceRef,name,detail,status,children}:ReturnTarget & {name:string;detail:string;status:string;children:ReactNode}) {
+  return <details className="inbox-record" ref={sourceRef}>
     <summary><ChevronRight aria-hidden="true" size={14}/><span><strong>{name}</strong><small>{detail}</small></span>
       <span className="inbox-state">{status}</span></summary>
     <div className="inbox-detail">{children}</div>
@@ -163,7 +167,7 @@ function Decide({options,busy,apply}:{options:Array<[string,string,Decision]>} &
     type="button" disabled={busy} onClick={()=>select(i)}>{label}</button>)}</div>;
 }
 
-export function ImportRecord({row,onCustomer,...controls}:{row:ImportStagingItem;onCustomer:Props['onCustomer']} & Controls) {
+export function ImportRecord({row,onCustomer,sourceRef,...controls}:{row:ImportStagingItem;onCustomer:Props['onCustomer']} & Controls & ReturnTarget) {
   const {blocked,label}=importPlan(row), d=row.normalized_draft;
   const match=row.matched_customer_id, phone=d.primary_phone ?? d.phone;
   const line=row.source_ref?.match(/^crm2:row:(\d+)$/)?.[1];
@@ -173,7 +177,7 @@ export function ImportRecord({row,onCustomer,...controls}:{row:ImportStagingItem
     ? '请确认是同一人。只将备注追加到现有档案，不覆盖原资料。'
     : '确认「'+name+'」是独立客户并新建档案？'+(!phone?'电话需稍后补充。':''),{kind:'import',row,action:'commit'}]);
   options.push(['跳过','将拒绝此行，本批重复导入也不会再次建档。',{kind:'import',row,action:'reject'}]);
-  return <RecordRow name={name} detail={[origin[row.source_kind],line?'第 '+line+' 行':'',phone || '无电话',time(row.created_at)].filter(Boolean).join(' · ')} status={label}>
+  return <RecordRow sourceRef={sourceRef} name={name} detail={[origin[row.source_kind],line?'第 '+line+' 行':'',phone || '无电话',time(row.created_at)].filter(Boolean).join(' · ')} status={label}>
     <Values pairs={Object.entries(d).map(([key,v])=>[fields[key] ?? key,v])}/>
     <p className="inbox-meta">批次 {row.batch_id}{!line && row.source_ref && ' · '+row.source_ref}</p>
     {row.validation_warnings.map((w,i)=><p className="inbox-warning" key={i}>{w}</p>)}
@@ -182,8 +186,8 @@ export function ImportRecord({row,onCustomer,...controls}:{row:ImportStagingItem
     <Decide {...controls} options={options}/>
   </RecordRow>;
 }
-export function ConflictRecord({row,onCustomer,onSettings,...controls}:{row:SyncConflict} & Pick<Props,'onCustomer'|'onSettings'> & Controls) {
-  return <RecordRow name={(row.customer_name || row.entity_id)+' · '+(fields[row.field_name] ?? row.field_name)}
+export function ConflictRecord({row,onCustomer,onSettings,sourceRef,...controls}:{row:SyncConflict} & Pick<Props,'onCustomer'|'onSettings'> & Controls & ReturnTarget) {
+  return <RecordRow sourceRef={sourceRef} name={(row.customer_name || row.entity_id)+' · '+(fields[row.field_name] ?? row.field_name)}
     detail={provider[row.source_system]+' · '+time(row.created_at)} status="内容不一致">
     <Values pairs={[[ '上次一致', row.base_value ],['CRM 当前值',row.crm_value],['原件内容',row.remote_value]]}/>
     {row.entity_type==='customer' && <button type="button" className="crm-link" onClick={()=>onCustomer(row.entity_id)}>查看客户档案</button>}
@@ -194,8 +198,24 @@ export function ConflictRecord({row,onCustomer,onSettings,...controls}:{row:Sync
   </RecordRow>;
 }
 
-export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,onCustomer}:Props) {
-  const [group,setGroup]=useState<Group>('all');
+export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,onCustomer,entryId,positions}:Props) {
+  // Keep a location in the workspace only. Decisions and row data must be reloaded.
+  const saved=entryId ? positions?.get(entryId) : undefined;
+  const [group,setGroup]=useState<Group>(saved?.group ?? 'all');
+  const [returning,setReturning]=useState(saved?.record);
+  const source=useRef<HTMLDetailsElement>(null);
+  const activeFilter=useRef<HTMLButtonElement>(null);
+  function remember(next:InboxPosition) {
+    setReturning(undefined);
+    if(entryId)positions?.set(entryId,next);
+  }
+  function navigation(record?:string) {
+    return {
+      sourceRef:record && record===returning ? source : undefined,
+      onCustomer:(id:string)=>{remember({group,record});onCustomer(id)},
+      onSettings:()=>{remember({group,record});onSettings()},
+    };
+  }
   const [epoch,setEpoch]=useState(0);
   const [importEpoch,refreshImports]=useState(0);
   const [conflictEpoch,refreshConflicts]=useState(0);
@@ -212,6 +232,14 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
   const reminders=useSource<SyncStatusResponse>('sync/reminders/status',epoch);
   const pending=useSource<AppleDeliveryList>('apple-deliveries?status=needs_review&limit=25',epoch+logEpoch);
   const blocked=useSource<AppleDeliveryList>('apple-deliveries?status=blocked&limit=25',epoch+logEpoch);
+  useLayoutEffect(()=>{
+    const row=source.current;
+    if(!row)return;
+    setReturning(undefined);
+    row.open=true;
+    row.querySelector('summary')?.focus({preventScroll:true});
+    row.scrollIntoView({block:'nearest',inline:'nearest'});
+  },[drafts.data,conflicts.data,jobs.data]);
   function reload() {
     setEpoch(v=>v+1);
     setNotice('');
@@ -278,20 +306,29 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
   counts.conflicts=count([conflicts],open.length);
   counts.logs=count([pending,blocked,google,reminders],logItems.length+alerts.length,moreLogs);
   counts.jobs=count([jobs,worker],tasks.length+problems.length);
+  useLayoutEffect(()=>{
+    // The filter strip is independently scrollable on phones. Leave the page at the source record.
+    const button=activeFilter.current, strip=button?.parentElement;
+    if(!button || !strip || strip.scrollWidth<=strip.clientWidth)return;
+    const left=button.getBoundingClientRect().left-strip.getBoundingClientRect().left;
+    if(left<0 || left+button.offsetWidth>strip.clientWidth){
+      strip.scrollLeft+=left+(button.offsetWidth-strip.clientWidth)/2;
+    }
+  },[group,counts.calls,counts.imports,counts.conflicts,counts.logs,counts.jobs]);
   const show=(id:Group)=>group==='all'||group===id;
-  const controls={busy,onCustomer,apply:decide};
-  const settings=<button type="button" className="crm-link" onClick={onSettings}>查看连接与队列</button>;
+  const controls={busy,apply:decide};
+  const settings=<button type="button" className="crm-link" onClick={navigation().onSettings}>查看连接与队列</button>;
   return <section className="review-inbox" aria-labelledby="inbox-title">
     <header className="inbox-top">
       <h1 id="inbox-title">待核对</h1>
       <div className="inbox-tools">
-        <button type="button" className={btnGhost} onClick={onSettings}><Settings2 size={14} aria-hidden="true"/>连接设置</button>
+        <button type="button" className="crm-link" onClick={navigation().onSettings}><Settings2 size={14} aria-hidden="true"/>连接设置</button>
         <button type="button" className={btn} disabled={busy} onClick={reload}><RefreshCw size={13} aria-hidden="true"/>刷新</button>
       </div>
     </header>
     <div className="inbox-filters" role="group" aria-label="按类别筛选">
-      {(Object.keys(labels) as Group[]).map(id=><button type="button" key={id} aria-pressed={group===id}
-        onClick={()=>setGroup(id)}>{labels[id]}{counts[id] && <span>{counts[id]}</span>}</button>)}
+      {(Object.keys(labels) as Group[]).map(id=><button type="button" key={id} aria-pressed={group===id} ref={group===id?activeFilter:undefined}
+        onClick={()=>{remember({group:id});setGroup(id)}}>{labels[id]}{counts[id] && <span>{counts[id]}</span>}</button>)}
     </div>
     {notice && <p className="inbox-alert" role="alert">{notice}</p>}
     <Section visible={show('calls')} group="calls" aside={<span className="inbox-meta">本设备 · 当前会话</span>}>
@@ -309,13 +346,13 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
       <ImportReviewIntake onToast={onToast} onChanged={()=>{refreshImports(v=>v+1);onChanged();}}/>
       <Source label="导入待审" feed={drafts} retry={reload}/>
       {drafts.data && !staging.length && <p className="inbox-empty">没有待审的导入草稿</p>}
-      {staging.map(row=><ImportRecord key={row.id} row={row} {...controls}/>)}
+      {staging.map(row=><ImportRecord key={row.id} row={row} {...navigation('imports:'+row.id)} {...controls}/>)}
     </Section>
 
     <Section visible={show('conflicts')} group="conflicts">
       <Source label="资料冲突" feed={conflicts} retry={reload}/>
       {conflicts.data && !open.length && <p className="inbox-empty">暂无需要核对的资料冲突</p>}
-      {open.map(row=><ConflictRecord key={row.id} row={row} onSettings={onSettings} {...controls}/>)}
+      {open.map(row=><ConflictRecord key={row.id} row={row} {...navigation('conflicts:'+row.id)} {...controls}/>)}
     </Section>
 
     <div ref={logSection}>
@@ -343,14 +380,19 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
       {problems.map(text=><p className="inbox-warning" key={text}>{text}</p>)}
       <Source label="科技个险回写" feed={jobs} retry={reload}/>
       {jobs.data && worker.data && !tasks.length && !problems.length && <p className="inbox-empty">暂无异常或待审核的回写任务</p>}
-      {tasks.map(j=><RecordRow key={j.id} name={j.customer_name || j.customer_id}
+      {tasks.map(j=>{
+        const links=navigation('jobs:'+j.id);
+        return <RecordRow key={j.id} sourceRef={links.sourceRef} name={j.customer_name || j.customer_id}
         detail={jobNames[j.job_type]+' · '+time(j.updated_at)}
         status={j.execution_status==='blocked_ota'?'已停写':j.execution_status==='failed'?'回写失败':'待审核'}>
         <p className="inbox-meta">任务 {j.id} · 已尝试 {j.attempts} 次</p>
         {j.field_diff.map((diff,i)=><p key={i}>{fields[diff.field] ?? diff.field}　{diff.before || '空'} → {diff.after || '空'}</p>)}
         {j.receipt && <p>{j.receipt.error || j.receipt.route_result} · {j.receipt.readback_matched?'读回一致':'读回尚未匹配'}</p>}
-        <div className="inbox-tools"><button type="button" className={btn} onClick={()=>onCustomer(j.customer_id)}>查看客户档案</button>{settings}</div>
-      </RecordRow>)}
+        <div className="inbox-tools">
+          <button type="button" className="crm-link" onClick={()=>links.onCustomer(j.customer_id)}>查看客户档案</button>
+          <button type="button" className="crm-link" onClick={links.onSettings}>查看连接与队列</button>
+        </div>
+      </RecordRow>})}
     </Section>
   </section>;
 }

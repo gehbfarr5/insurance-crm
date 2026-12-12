@@ -141,7 +141,7 @@ export function QueryContent({
         : items.length === 0 ? <p className="today-query-message">这段时间没有已约日程。</p>
           : <ul className="today-rows">{items.map(event => <li key={eventKey(event)}>
             <button className="today-result-row" onClick={trigger => actions.onEvent(event, trigger)}>
-              <span><strong>{event.title}</strong><small>{monthDay(eventDay(event))} · {eventTime(event)}
+              <span><strong>{event.title || '未命名日程'}</strong><small>{monthDay(eventDay(event))} · {eventTime(event)}
                 {event.status === 'cancelled' && ' · 已取消'}</small></span>
               <ChevronRight size={16} absoluteStrokeWidth aria-hidden="true" />
             </button>
@@ -202,7 +202,9 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
     let timer:number|undefined;
     const schedule=()=>{
       window.clearInterval(timer);
-      if (!media.matches && !document.hidden) timer=window.setInterval(()=>setExIdx(i=>(i+1)%ROTATING_EXAMPLES.length),4400);
+      if (!media.matches && !document.hidden) timer=window.setInterval(()=>{
+        if (!field.current?.parentElement?.matches(':focus-within, :hover')) setExIdx(i=>(i+1)%ROTATING_EXAMPLES.length);
+      },4400);
     };
     schedule();
     media.addEventListener('change',schedule);
@@ -217,20 +219,31 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
   const unavailable=availability(provider).unavailable;
   useEffect(() => {
     if (!openPop) return;
-    const onDocClick = (e: globalThis.MouseEvent) => {
-      if (!toolbarRef.current?.contains(e.target as Node)) setOpenPop(null);
+    const onOutside = (e: Event) => {
+      const anchor = toolbarRef.current?.querySelector('[data-open="true"]')?.parentElement;
+      if (!anchor?.contains(e.target as Node)) setOpenPop(null);
     };
     const trigger=toolbarRef.current?.querySelector<HTMLButtonElement>('[data-open="true"]');
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing) {
-        e.preventDefault();e.stopPropagation();setOpenPop(null);trigger?.focus({preventScroll:true});
-      }
+    const closePopover = (e: Event) => {
+      if (e.defaultPrevented || !trigger?.getClientRects().length ||
+          document.querySelector('dialog[open]:modal') || trigger.closest('[inert]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpenPop(null);
+      trigger.focus({preventScroll:true});
     };
-    document.addEventListener('mousedown', onDocClick);
-    window.addEventListener('keydown', onEsc,true);
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.isComposing) closePopover(e);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('focusin', onOutside);
+    window.addEventListener('keydown', onEsc);
+    window.addEventListener('crm:back', closePopover);
     return () => {
-      document.removeEventListener('mousedown', onDocClick);
-      window.removeEventListener('keydown', onEsc,true);
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('focusin', onOutside);
+      window.removeEventListener('keydown', onEsc);
+      window.removeEventListener('crm:back', closePopover);
     };
   }, [openPop]);
 
@@ -495,7 +508,6 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
           {!text && (
             <div className="today-placeholder-layer" aria-hidden="true">
               <span key={exIdx} className="today-placeholder-text">{ROTATING_EXAMPLES[exIdx]}</span>
-              <kbd className="today-tab-hint">Tab</kbd>
             </div>
           )}
           <label htmlFor={prompt} className="sr-only">自然语言指令：记日程、写跟进、查日程或筛客户</label>
@@ -517,17 +529,18 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
               if (pastedFiles.length > 0) addFileList(pastedFiles);
             }}
             onKeyDown={(event) => {
-              if (event.key === 'Tab' && !event.shiftKey && !occupied && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                setText(ROTATING_EXAMPLES[exIdx].replace(/…$/, ''));
-                return;
-              }
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
                 handleSubmit();
               }
             }}
           />
+          {!occupied && !disabled && (
+            <button type="button" className="today-example" onClick={() => {
+              setText(ROTATING_EXAMPLES[exIdx].replace(/…$/, ''));
+              field.current?.focus({ preventScroll: true });
+            }}>填入示例</button>
+          )}
         </div>
 
         {/* Bottom Toolbar (Accordee Exact: +, @, |, 指令, 模型 —— Mic, Send) */}
@@ -547,7 +560,17 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
             </div>
           </div>
         ) : (
-          <div ref={toolbarRef} className="today-composer-bar">
+          <div ref={toolbarRef} className="today-composer-bar" onKeyDown={event => {
+            if (!openPop || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+                !['ArrowUp','ArrowDown'].includes(event.key)) return;
+            const items = event.currentTarget.querySelectorAll<HTMLButtonElement>('.today-pop-item:enabled');
+            if (!items.length) return;
+            event.preventDefault();
+            const index = Array.from(items).findIndex(item => item === document.activeElement);
+            const up = event.key === 'ArrowUp';
+            const next = index === -1 ? (up ? items.length - 1 : 0) : (index + (up ? -1 : 1) + items.length) % items.length;
+            items[next].focus();
+          }}>
             <div className="today-bar-left">
               {/* + Add Attachment / Quick Action */}
               <div className="today-pop-anchor">
@@ -555,6 +578,8 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                   type="button"
                   className="today-tool-btn today-tool-btn--icon"
                   data-open={openPop === 'plus' ? 'true' : undefined}
+                  aria-expanded={openPop === 'plus'}
+                  aria-haspopup="menu"
                   disabled={disabled}
                   title="添加附件或快捷内容"
                   aria-label="添加附件或快捷内容"
@@ -630,6 +655,7 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                   type="button"
                   className="today-tool-btn today-tool-btn--icon"
                   data-open={openPop === 'mention' ? 'true' : undefined}
+                  aria-expanded={openPop === 'mention'}
                   disabled={disabled}
                   title="提及客户 (@)"
                   aria-label="提及客户"
@@ -638,13 +664,18 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                   <AtSign size={15} strokeWidth={2} aria-hidden="true" />
                 </button>
                 {openPop === 'mention' && (
-                  <div className="today-popover today-popover--wide" role="menu">
+                  <div className="today-popover today-popover--wide" role="group" aria-label="关联客户上下文">
                     <input
                       type="search"
                       autoFocus
                       value={mentionQuery}
                       onChange={(e) => {setMentionResults([]);setMentionQuery(e.target.value);}}
-                      onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();if(!e.nativeEvent.isComposing) e.currentTarget.parentElement?.querySelector<HTMLButtonElement>('.today-pop-item')?.focus();}}}
+                      onKeyDown={e=>{
+                        if (e.key!=='Enter' || e.nativeEvent.isComposing || e.keyCode===229) return;
+                        e.preventDefault();
+                        e.currentTarget.parentElement?.querySelector<HTMLButtonElement>('.today-pop-item')?.focus();
+                      }}
+                      aria-label="搜索客户姓名"
                       placeholder="搜索客户姓名…"
                       className="today-pop-search"
                     />
@@ -684,6 +715,8 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                   type="button"
                   className="today-tool-btn"
                   data-open={openPop === 'skills' ? 'true' : undefined}
+                  aria-expanded={openPop === 'skills'}
+                  aria-haspopup="menu"
                   disabled={disabled}
                   title="常用指令模板"
                   onClick={() => setOpenPop((v) => (v === 'skills' ? null : 'skills'))}
@@ -720,6 +753,8 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                   type="button"
                   className="today-tool-btn"
                   data-open={openPop === 'model' ? 'true' : undefined}
+                  aria-expanded={openPop === 'model'}
+                  aria-haspopup="menu"
                   disabled={disabled}
                   title="自然语言整理模型"
                   onClick={() => setOpenPop((v) => (v === 'model' ? null : 'model'))}
@@ -741,6 +776,7 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                           setProvider(opt.id);
                           localStorage.setItem(providerKey, opt.id);
                           window.dispatchEvent(new Event('crm:provider-changed'));
+                          toolbarRef.current?.querySelector<HTMLButtonElement>('[data-open="true"]')?.focus({preventScroll:true});
                           setOpenPop(null);
                         }}
                       >

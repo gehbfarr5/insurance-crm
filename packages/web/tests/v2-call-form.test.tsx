@@ -42,6 +42,24 @@ function success(){
   vi.mocked(api.getCustomer360).mockResolvedValue({interactions:[row]} as unknown as Awaited<ReturnType<typeof api.getCustomer360>>);
 }
 describe('外呼登记的实际提交路径',()=>{
+  const render=(draft:CallDraft)=>renderToStaticMarkup(<CallRecorder draft={draft} onChange={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()}/>);
+  it('快捷记通话和换人后的草稿没有原名单，未接只保存本次，不提示下一位',async()=>{
+    const d=newCall(c);
+    const replacement=changeCall(newCall(c,'',origin),{person:{...c,id:crypto.randomUUID()}});
+    for(const draft of [d,replacement,newCall(null,'',origin)])expect(render(draft)).not.toContain('下一位');
+    expect(form(d,'稍后补录').close).toHaveBeenCalledWith(d,false);
+    expect(req).not.toHaveBeenCalled();
+    success();
+    const result=form(d,'保存为未接');
+    await vi.waitFor(()=>expect(result.close).toHaveBeenCalledWith(expect.objectContaining({id:d.id,verified:true,outcome:'no_answer'}),false));
+  });
+  it('只有原名单中的待补通话才提示稍后补录并下一位，待核对不自动前进',()=>{
+    const d=newCall(c,'connected',origin);
+    expect(render(d)).toContain('稍后补录并下一位');
+    const pending={...d,pending:true,requestId:crypto.randomUUID()};
+    expect(render(pending)).not.toContain('稍后补录并下一位');
+    expect(form(pending,'稍后核对').close).toHaveBeenCalledWith(pending,false);
+  });
   it('未拨出不提交，稍后补录保留同一次尝试',()=>{
     const d=newCall(c,'',origin);
     expect(form(d,'未拨出／跳过').close).toHaveBeenCalledWith(d,false,true);

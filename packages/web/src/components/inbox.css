@@ -18,6 +18,7 @@
 }
 .inbox-top, .inbox-section > header, .inbox-row { justify-content: space-between; }
 .inbox-top h1 { font-size: 21px; font-weight: 500; line-height: 30px; letter-spacing: -.015em; }
+.inbox-top .crm-link { display: inline-flex; align-items: center; gap: 5px; }
 .inbox-tools, .inbox-confirm, .inbox-log-links, .inbox-top { flex-wrap: wrap; }
 .inbox-filters {
   gap: 20px;
@@ -62,6 +63,7 @@
 .inbox-section > header h2 { font-size: 14px; font-weight: 500; }
 .inbox-section > header h2 svg, .inbox-record > summary > svg { color: var(--muted-foreground); }
 .inbox-row, .inbox-record, .inbox-log-links { border-block-start: .5px solid var(--card-border); }
+.inbox-record { scroll-margin-block-start: 52px; }
 .inbox-row, .inbox-record > summary { padding: 10px 20px; min-height: 52px; }
 .inbox-row > div { min-width: 0; }
 .inbox-row > button, .inbox-row > .crm-link { flex: none; }

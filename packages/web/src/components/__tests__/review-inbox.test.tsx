@@ -19,6 +19,17 @@ const conflict:SyncConflict={id:'record',entity_id:'target',entity_type:'custome
   status:'open',base_value:'旧址',crm_value:'本地地址',remote_value:'原卡地址',remote_etag:'v2',
   resolved_at:null,resolved_by:null,created_at:when};
 
+it('按历史条目恢复待核对类别，不复用旧的待办内容或确认操作',()=>{
+  const positions=new Map([['a',{group:'conflicts' as const,record:'conflicts:record'}]]);
+  const render=(entryId:string)=>renderToStaticMarkup(<ReviewInbox {...props} entryId={entryId} positions={positions} callDrafts={[]}/>);
+  const back=render('a');
+  expect(back).toContain('aria-pressed="true">资料冲突');
+  expect(back).toContain('正在读取资料冲突');
+  expect(back).not.toMatch(/核对本次操作|确认采纳原件|class="inbox-record"/);
+  expect(render('b')).toContain('aria-pressed="true">全部');
+  expect(fetchJson).not.toHaveBeenCalled();
+});
+
 it('shows drafts once, distinguishes outstanding receipts, and never portrays unloaded online sources as empty',()=>{
   const draft={id:'call',occurred:when,outcome:'connected',person:{id:'target',name:'合成来电'},summary:'补充纪要'} as const;
   const html=renderToStaticMarkup(<ReviewInbox {...props} callDrafts={[draft,draft,{...draft,id:'saved',verified:true},

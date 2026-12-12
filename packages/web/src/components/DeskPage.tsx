@@ -7,7 +7,7 @@ import { NewCustomer } from './NewCustomer.js';
 import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type DeskResponse, type FollowupView } from '@insurance-crm/shared';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ApiUnauthorizedError, type SyncStatusResponse, api, req } from '../api.js';
+import { ApiUnauthorizedError, type Customer360Response, type SyncStatusResponse, api, req } from '../api.js';
 import { DEFAULT_FILTERS, type DeskFilters, saveFilters, toDeskParams } from '../lib/desk-filters.js';
 import type { DeskLocation } from '../lib/workspace-navigation.js';
 import { RAPPORT_LABEL } from '../lib/format.js';
@@ -15,7 +15,7 @@ import type { KjgxState } from '../lib/kjgx.js';
 import { pushToast } from '../lib/toast-bus.js';
 import type { PersonRef } from './CustomerPicker.js';
 import { btn } from '../lib/ui.js';
-import { CustomerDrawer } from './CustomerDrawer.js';
+import { CustomerDrawer, type ProfileDraft, type ProfileTab } from './CustomerDrawer.js';
 import { DeskCardList } from './DeskCardList.js';
 import { DeskTable, useMobileDesk, type QuickOutcome } from './DeskTable.js';
 import { SavedScreenings } from './SavedScreenings.js';
@@ -25,7 +25,7 @@ const PAGE_SIZE = 50;
 export function DeskPage({
   syncStatus, kjgxState, callDrafts, onResume, progress, onProgressHandled, onStepCustomer,
   location, listRef, onListReady, customerId, onCustomer, onCloseCustomer, onListChange, onScreening,
-  canReturn, onReturn, backLabel,
+  entryId, standalone, profileDrafts, backToLive,
   onToast,
   onUnauthorized, active, onOpenMemo, onCalendar, onCampaign, onCall, onDial, onCancelDial, revision,
 }: {
@@ -38,13 +38,14 @@ export function DeskPage({
   listRef: RefObject<HTMLDivElement | null>;
   onListReady: () => void;
   customerId: string | null;
-  onCustomer: (id: string) => void;
+  onCustomer: (id: string, fromRow?: boolean) => void;
   onCloseCustomer: () => void;
   onListChange: (location: DeskLocation) => void;
   onScreening: (item: DeskLocation['screening']) => void;
-  canReturn: boolean;
-  onReturn: () => void;
-  backLabel: string;
+  entryId: string;
+  standalone: boolean;
+  profileDrafts: Map<string, ProfileDraft>;
+  backToLive: boolean;
   active:boolean; revision:number;
   onOpenMemo:(person:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
   onCancelDial:()=>void;
@@ -65,6 +66,10 @@ export function DeskPage({
   const [reloadKey, setReloadKey] = useState(0);
   const [drawerTick, setDrawerTick] = useState(0);
   const [selected, setSelected] = useState<DeskCustomer | null>(null);
+  const tabs = useRef(new Map<string, { id: string; tab: ProfileTab }>());
+  const savedTab = tabs.current.get(entryId);
+  const [profileError, setProfileError] = useState<{ entry: string; id: string; message: string } | null>(null);
+  const [direct, setDirect] = useState<{ id: string; row: DeskCustomer; detail: Customer360Response } | null>(null);
   const [pointerEntry, setPointerEntry] = useState<string | null>(null);
   const lastTriggerRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -99,29 +104,35 @@ export function DeskPage({
   }
   useLayoutEffect(()=>onCancelDial,[onCancelDial,active,customerId,location,items,revision,reloadKey,presentation,newCustomer,participants]);
   function cursorFor(c:DeskCustomer):CallDraft['cursor']{
+    if (standalone) return;
     const index=visible.findIndex(row=>row.id===c.id);
     if(index<0)return;
     return {index,previousId:visible[index-1]?.id,originalPosition:c.original_position,nextId:nextRow(visible,c.id,history[batch],callDrafts)?.id};
   }
   const onDialCustomer=(c:DeskCustomer)=>{
-    if(!active || loading || error || loaded?.location!==location || (customerId && customerId!==c.id)
-      || ((snapshot || !customerId) && !items.includes(c)) || phoneRestriction(c)){
+    const inList = ready && visible.includes(c);
+    if (!active || (customerId && customerId !== c.id) || phoneRestriction(c)
+      || (standalone ? direct?.row !== c : !inList)) {
       onCancelDial();
       onToast('请先刷新名单，重新核对号码。');
       return false;
     }
-    selectRow(c);return onDial(c,cursorFor(c));
+    const cursor = cursorFor(c);
+    if (cursor) selectRow(c);
+    return onDial(c,cursor);
   };
   const onQuickCall=(c:DeskCustomer,o?:QuickOutcome)=>{
-    selectRow(c);onCall(c,o,cursorFor(c));
+    const cursor = cursorFor(c);
+    if (cursor) selectRow(c);
+    onCall(c,o,cursor);
   };
   useEffect(()=>{
-    if(!active)return;
+    if(!active || standalone)return;
     saveOrigin(deskStorageKey,location);
     const saved=readAnchor(location);
     setAnchor(saved);
     wantedFocus.current=saved;
-  },[location,active]);
+  },[location,active,standalone]);
   useEffect(()=>{if(!active)setNewCustomer(false);setParticipants(null)},[active,location]);
 
 
@@ -131,7 +142,7 @@ export function DeskPage({
 
   useEffect(() => {
     const reqId = ++reqRef.current;
-    if (!active) return;
+    if (!active || standalone) return;
     setLoading(true);
     // Debounce filter edits only. Refreshes after a verified call and page
     // changes must not pay a typing delay before the next row is usable.
@@ -162,7 +173,7 @@ export function DeskPage({
       }
     }, delay);
     return () => window.clearTimeout(t);
-  }, [active, location, filters, snapshot, offset, reloadKey, onUnauthorized, revision]);
+  }, [active, standalone, location, filters, snapshot, offset, reloadKey, onUnauthorized, revision]);
 
   const listReady = loaded?.location===location;
   const ready = listReady && !loading && !error && loaded.revision===revision;
@@ -178,7 +189,7 @@ export function DeskPage({
   },[active,detailOpen,listReady,onListReady]);
 
   useLayoutEffect(() => {
-    if (wasOpenRef.current && !detailOpen && active) {
+    if (wasOpenRef.current && !detailOpen && active && !wantedFocus.current) {
       const target = lastTriggerRef.current;
       requestAnimationFrame(() => {
         if (target && target.isConnected) target.focus({ preventScroll: true });
@@ -189,6 +200,7 @@ export function DeskPage({
 
   useEffect(()=>{
     if(!progress || progress===handled.current)return;
+    if (standalone && progress.next) return; // Await the original list after a restored draft.
     const origin=progress.draft.origin;
     const matching=active && origin && batchKey(origin)===batch && origin.offset===offset;
     // A restored draft can arrive in the same render as the list request.
@@ -214,7 +226,7 @@ export function DeskPage({
       else if(offset+PAGE_SIZE<total)movePage(1,true);
       else onToast('已到本批末尾，可核对待补录或返回名单。');
     }
-  },[progress,active,location,history,batch,visible,callDrafts,ready,customerId,offset,total,onProgressHandled,onListChange,onStepCustomer,onToast]);
+  },[progress,standalone,active,location,history,batch,visible,callDrafts,ready,customerId,offset,total,onProgressHandled,onListChange,onStepCustomer,onToast]);
   useLayoutEffect(()=>{
     const step=pageStep.current;
     if(step && (!active || step.destination!==location || step.customerId!==customerId)){
@@ -249,17 +261,26 @@ export function DeskPage({
       el.querySelector<HTMLElement>('.desk-customer-name')?.focus({preventScroll:true});
     }
   });
-  const drawerCustomer=items.find(row=>row.id===customerId) ?? (selected?.id===customerId?selected:null);
+  const listCustomer = !standalone && listReady ? items.find(row => row.id === customerId) : null;
+  const profile = direct?.id === entryId && direct.row.id === customerId ? direct : null;
+  const drawerCustomer = listCustomer ?? profile?.row ?? (!standalone && selected?.id === customerId ? selected : null);
   useEffect(() => {
-    if (!active || !customerId || items.some(c=>c.id===customerId)) return;
-    let current=true;
-    api.getCustomer360(customerId).then(d=>{
-      if (!current) return;
+    if (!active || !customerId || listCustomer) return;
+    const ctrl = new AbortController();
+    setProfileError(null);
+    api.getCustomer360(customerId, undefined, ctrl.signal).then(d => {
+      if (ctrl.signal.aborted) return;
+      if (d.customer.id !== customerId) throw new Error('客户档案与所选客户不符，请重试。');
       const stats=aggregateCallStats(d.interactions.filter(i=>i.channel==='phone')).get(d.customer.id) ?? EMPTY_CALL_STATS;
-      setSelected({...d.customer,...stats,age:ageFromBirthday(d.customer.birthday,d.customer.age_override),id_no:d.customer.id_no??null});
-    }).catch(e=>{ if(current) onToast(e instanceof Error?e.message:String(e)); });
-    return ()=>{current=false;};
-  },[active,customerId,items,onToast,revision,reloadKey]);
+      const row = {...d.customer,...stats,age:ageFromBirthday(d.customer.birthday,d.customer.age_override),id_no:d.customer.id_no??null};
+      setDirect({id:entryId, row, detail:d});
+    }).catch(e => {
+      if (ctrl.signal.aborted) return;
+      if (e instanceof ApiUnauthorizedError) return onUnauthorized();
+      setProfileError({ entry: entryId, id: customerId, message: e instanceof Error ? e.message : String(e) });
+    });
+    return () => ctrl.abort();
+  },[active,customerId,listCustomer,revision,reloadKey,onUnauthorized,entryId]);
 
   const updateCustomerField = useCallback(
     async (
@@ -267,7 +288,7 @@ export function DeskPage({
       patch: Partial<Pick<Customer, 'rapport_tag' | 'visit_priority' | 'next_followup_at'>>,
       successText?: string,
     ) => {
-      const prevRow = items.find((x) => x.id === c.id) ?? c;
+      const prevRow = standalone ? c : items.find((x) => x.id === c.id) ?? c;
       const oldRequest=reqRef.current;
       setItems((curr) => curr.map((x) => (x.id === c.id ? { ...x, ...patch } : x)));
       try {
@@ -283,7 +304,7 @@ export function DeskPage({
         onToast(`更新失败：${err instanceof Error ? err.message : String(err)}`);
       }
     },
-    [items, onToast],
+    [items, standalone, onToast],
   );
 
   const handleChangeStage = useCallback(
@@ -347,16 +368,55 @@ export function DeskPage({
     selectRow(c);
     setSelected(c);
     setPointerEntry(pointer ? c.id : null);
-    onCustomer(c.id);
+    onCustomer(c.id, true);
   };
   const patchFilters = (patch: Partial<DeskFilters>) => onListChange({
     ...location, filters: {...filters,...patch}, offset: 0, fromTodayQuery: fromTodayQuery && {},
   });
 
-  const showDetail = Boolean(drawerCustomer && active && !(pageStep.current && error));
+  const showDetail = detailOpen && !(pageStep.current && error);
+  const detailError = !listCustomer && profileError?.entry === entryId && profileError.id === customerId ? profileError.message : null;
+  useEffect(() => {
+    if (!showDetail || (drawerCustomer && !detailError)) return;
+    const dismiss = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && !document.querySelector('dialog[open]')) {
+        e.preventDefault();
+        onCloseCustomer();
+      }
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [showDetail, drawerCustomer, detailError, onCloseCustomer]);
 
   // Keep the tab order in sync with the visual order without remounting the filter editor.
   const mobile = useMobileDesk();
+  const columns = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const menu = columns.current;
+    if (!menu || !active || detailOpen) return;
+    const close = () => { menu.open = false; };
+    const outside = (event: Event) => {
+      if (menu.open && event.target instanceof Node && !menu.contains(event.target)) close();
+    };
+    const dismiss = (event: Event) => {
+      if (!menu.open || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (event instanceof KeyboardEvent && (event.key !== 'Escape' || event.isComposing)) return;
+      event.preventDefault();
+      close();
+      menu.querySelector('summary')?.focus();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    window.addEventListener('keydown', dismiss);
+    window.addEventListener('crm:back', dismiss);
+    return () => {
+      close();
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+      window.removeEventListener('keydown', dismiss);
+      window.removeEventListener('crm:back', dismiss);
+    };
+  }, [active, detailOpen, presentation]);
   const counts = <div key="counts" className="v2-view-counts" aria-label="客户工作概览">
     {([['all','符合条件'],['overdue','已逾期'],['today','今日跟进'],['next_week','下周联系']] as const).map(([key,label])=>
       <button key={key} type="button" aria-pressed={filters.view===key} onClick={()=>patchFilters({view:key})}>
@@ -375,17 +435,14 @@ export function DeskPage({
   return (
     <div ref={scopeRef} className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)]">
       <div className="flex min-h-0 flex-1 flex-col" hidden={showDetail}>
-        <div className="crm-desk-header"><div>
-          {canReturn && <button className={btn} onClick={onReturn}>
-            <ChevronLeft size={15} aria-hidden="true" /> {backLabel}
-          </button>}
-          <h1>客户</h1></div>
+        <div className="crm-desk-header">
+          <h1 className="sr-only">客户</h1>
           <div className="crm-actions">
             <div className="crm-segmented" aria-label="客户显示方式">
               <button aria-pressed={presentation==='table'} className="crm-choice" onClick={()=>setPresentation('table')}>表格</button>
               <button aria-pressed={presentation==='list'} className="crm-choice" onClick={()=>setPresentation('list')}>列表</button>
             </div>
-            {presentation==='table'&&<details className="v2-columns">
+            {presentation==='table'&&<details ref={columns} className="v2-columns">
               <summary className={btn}>显示列</summary><div>
                 <button className={btn} onClick={()=>showColumns(['总保费','沟通感受'])}>连续邀约</button>
                 <button className={btn} onClick={()=>showColumns(['快捷登记','居住地区'])}>服务回访</button>
@@ -404,7 +461,7 @@ export function DeskPage({
           </button>)}
         </div>}
         {!snapshot && (mobile ? [filterBar, counts] : [counts, filterBar])}
-        <SavedScreenings current={snapshot} filters={filters} total={listReady ? total : 0}
+        <SavedScreenings current={snapshot} backToLive={backToLive} filters={filters} total={listReady ? total : 0}
           selectionKey={listReady && !loading && !error && !snapshot ? loaded?.key ?? null : null}
           onConditions={value=>onListChange({...location,filters:value,offset:0,fromTodayQuery:undefined})}
           onBatch={listReady&&!loading&&!error&&visible.length?()=>setParticipants(visible):undefined}
@@ -470,13 +527,22 @@ export function DeskPage({
 
       {participants&&active&&<DeskBatch rows={participants} onClose={()=>setParticipants(null)} onSaved={msg=>{onToast(msg);setReloadKey(k=>k+1)}}/>}
       {newCustomer&&active&&<NewCustomer onClose={()=>setNewCustomer(false)} onOpen={id=>{setNewCustomer(false);onCustomer(id)}} onSaved={()=>setReloadKey(k=>k+1)}/>}
+      {showDetail && !drawerCustomer && !detailError && <p className="p-4" role="status">正在打开客户档案…</p>}
+      {showDetail && detailError && <div className="crm-actions p-4" role="alert">
+        无法读取客户档案 · {detailError}
+        <button type="button" className={btn} onClick={() => setReloadKey(k=>k+1)}>重试</button>
+      </div>}
       <CustomerDrawer key={customerId??'empty'}
         previous={ready&&currentIndex>=0&&(currentIndex>0||offset>0)?()=>step(-1):undefined}
         next={ready&&currentIndex>=0&&(currentIndex+1<visible.length||offset+PAGE_SIZE<total)?()=>step(1):undefined}
         customer={drawerCustomer}
-        open={showDetail}
+        open={showDetail && !detailError}
         pointer={customerId !== null && pointerEntry === customerId}
-        backLabel={backLabel}
+        standalone={standalone}
+        initialDetail={profile?.detail}
+        initialTab={savedTab?.id === customerId ? savedTab.tab : 'overview'}
+        onTab={tab => { if (customerId) tabs.current.set(entryId,{id:customerId,tab}); }}
+        drafts={profileDrafts}
         onClose={onCloseCustomer}
         onQuick={onQuickCall}
         onDial={onDialCustomer}

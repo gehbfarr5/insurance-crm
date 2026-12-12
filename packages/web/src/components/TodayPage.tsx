@@ -16,6 +16,7 @@ import { beijingTime, rescheduledDue } from '../lib/campaign-workflow.js';
 import { type TodayDetail as Detail, type TodayLocation } from '../lib/workspace-navigation.js';
 import { pushToast } from '../lib/toast-bus.js';
 import { DatePickerPopover } from './DatePicker.js';
+import { Segmented } from './Motion.js';
 import { WorkCalendar } from './WorkCalendar.js';
 import { TaskCheck } from './TaskCheck.js';
 import { RecentWorkPanel } from './RecentWorkPanel.js';
@@ -80,7 +81,7 @@ function CardHead({ id, title, extra, action }: {
 }) {
   return <header className="today-card-head">
     <div className="today-card-title">
-      <h2 id={id}>{title}</h2>
+      <h2 id={id} tabIndex={-1}>{title}</h2>
       {extra}
     </div>
     {action}
@@ -104,7 +105,6 @@ export function TodayPage({
   revision: number;
   readOnly?: boolean;
   active: boolean;
-  backLabel: string;
   onBack: () => void;
   onSaved?: () => void;
 }) {
@@ -130,7 +130,7 @@ export function TodayPage({
     setCalDir(dir);
     onViewChange({ view: 'calendar', date, mode });
   };
-  const openCalendar = (date: string) => onView({ view: 'calendar', date });
+  const openDay = (date: string) => onView({ view: 'calendar', date, mode: '日' });
   const filter = view === 'tasks' ? location.filter ?? '未完成' : '未完成';
 
   const [saveError, setSaveError] = useState('');
@@ -165,8 +165,11 @@ export function TodayPage({
   }, [active, liveSource, onSource]);
   useLayoutEffect(() => {
     if (detailOrigin.current?.detail === detail && detailOrigin.current) detailOrigin.current.pointer = false;
-    if (!active || readOnly) afterClose.current = null;
-    if (!detail && afterClose.current) {
+    if (!active || !detail) setNextDue(null);
+    // A direct result from the assistant or search returns to another workspace.
+    // The hidden TodayPage keeps its last detail, but its dialog is already gone.
+    if (readOnly) afterClose.current = null;
+    if ((!active || !detail) && afterClose.current) {
       const start = afterClose.current;
       afterClose.current = null;
       onIntake(start);
@@ -281,7 +284,7 @@ export function TodayPage({
   const eventRow = (event: CalendarEntry, dated = false) => <li key={eventKey(event)}>
     <button className="today-result-row today-agenda-row" onClick={trigger => openDetail({ kind: 'event', event }, trigger)}>
       <time dateTime={event.start}>{eventTime(event)}</time>
-      <span><strong>{event.title}</strong><small>{[dated && dayLabel(eventDay(event), fullDate), event.status === 'cancelled' && '已取消',
+      <span><strong>{event.title || '未命名日程'}</strong><small>{[dated && dayLabel(eventDay(event), fullDate), event.status === 'cancelled' && '已取消',
         event.location].filter(Boolean).join(' · ')}</small></span>
       <ChevronRight size={16} absoluteStrokeWidth aria-hidden="true" />
     </button>
@@ -298,10 +301,7 @@ export function TodayPage({
         label={(task.done ? '已完成：' : task.native ? '预览完成原提醒：' : '完成 CRM 待办：') + task.title}
         onComplete={() => task.native ? nativeTask(task, 'done', task.due) : void changeCrm(task, 'done')}
       />
-      <button className="today-result-row" onClick={trigger => {
-        setNextDue(null);
-        openDetail({ kind: 'task', id: task.id }, trigger);
-      }}>
+      <button className="today-result-row" onClick={trigger => openDetail({ kind: 'task', id: task.id }, trigger)}>
         <span><strong>{task.title}</strong><small>{task.native ? 'iCloud 提醒事项' : 'CRM 待办'}{exactTime}</small></span>
         <span className="today-tag" data-tone={group === '逾期' ? 'amber' : undefined}>
           {group === '逾期' || task.done ? group : caption}
@@ -335,7 +335,7 @@ export function TodayPage({
       const event = events.find(item => eventKey(item) === eventKey(selection.event)) ?? selection.event;
       const binding = campaigns.find(c => c.event_binding?.calendar_id === event.calendar_id &&
         c.event_binding?.event_uid === event.uid && (c.event_binding?.recurrence_id ?? '') === (event.recurrence_id ?? ''));
-      return { title: event.title, body: <>
+      return { title: event.title || '未命名日程', body: <>
         <p className="today-meta">{dayLabel(eventDay(event), fullDate)} · {eventTime(event)} · iCloud 工作日历</p>
         {event.location && <p className="today-detail-text">{event.location}</p>}
         {event.status === 'cancelled' && <span className="today-tag">已取消</span>}
@@ -417,7 +417,7 @@ export function TodayPage({
     {detail?.kind !== 'task' && saveFailure}
     {view === 'home' && (
       <div className="today-dash-grid">
-        <button type="button" className="today-kpi-card" onClick={() => openCalendar(today)}>
+        <button type="button" className="today-kpi-card" onClick={() => openDay(today)}>
           <span className="today-kpi-label">今日日程</span>
           <strong className="today-kpi-val">{todayKnown ? todayEvents.length : '—'}</strong>
           <span className="today-kpi-sub">
@@ -435,7 +435,9 @@ export function TodayPage({
         </button>
         <button type="button" className="today-kpi-card" onClick={() => {
           setCareFilter('policy_anniversary'); setCareLimit(5);
-          document.getElementById('today-care-title')?.scrollIntoView({block:'center'});
+          const target = document.getElementById('today-care-title');
+          target?.scrollIntoView({ block: 'center' });
+          target?.focus({ preventScroll: true });
         }}>
           <span className="today-kpi-label">未来 30 天保单周年</span>
           <strong className="today-kpi-val">{insights?.upcoming_anniversaries_30d ?? '—'}</strong>
@@ -511,15 +513,19 @@ export function TodayPage({
               animate={{ opacity: 1, x: 0 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             >
-              {homeWeekDays.map((day) => {
+              {homeWeekDays.map((day, index) => {
                 const dayEvents = weekEvents.filter((ev) => eventOverlaps(ev, day));
                 const isToday = day === today;
                 return (
                   <div key={day} className="ac-week-col" data-today={isToday || undefined}>
-                    <div className="ac-week-day-head">
+                    <button type="button" className="ac-week-day-head"
+                      aria-label={'查看' + dayLabel(day, fullDate) + '日程'}
+                      aria-current={isToday ? 'date' : undefined} onClick={() => openDay(day)}>
                       <span className="ac-week-day-num">{Number(day.slice(-2))}</span>
+                      <span className="ac-week-day-name">周{weekdays[index]}</span>
                       {isToday && <span className="ac-week-today-tag">今天</span>}
-                    </div>
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </button>
                     {dayEvents.slice(0, 3).map((ev, idx) => (
                       <motion.button
                         key={eventKey(ev)}
@@ -531,12 +537,12 @@ export function TodayPage({
                         transition={{ duration: 0.2, delay: idx * 0.04, ease: [0.16, 1, 0.3, 1] }}
                         onClick={(trigger) => openDetail({ kind: 'event', event: ev }, trigger)}
                       >
-                        <span className="ac-ev-pill-title">{ev.title}</span>
+                        <span className="ac-ev-pill-title">{ev.status === 'cancelled' && '已取消 · '}{ev.title || '未命名日程'}</span>
                         <span className="ac-ev-pill-time">{eventTime(ev)}</span>
                       </motion.button>
                     ))}
                     {dayEvents.length > 3 && (
-                      <button type="button" className="ac-week-more" onClick={() => openCalendar(day)}>
+                      <button type="button" className="ac-week-more" onClick={() => openDay(day)}>
                         +{dayEvents.length - 3} 项…
                       </button>
                     )}
@@ -575,23 +581,13 @@ export function TodayPage({
             id="today-care-title"
             title="即将到来 · 生日与保单周年"
             action={
-              <div className="today-mini-seg" role="tablist" aria-label="筛选关怀类型">
-                {([
-                  ['all', '全部'],
-                  ['birthday', '生日'],
-                  ['policy_anniversary', '保单周年'],
-                ] as const).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={careFilter === id}
-                    onClick={() => {setCareFilter(id); setCareLimit(5);}}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <Segmented label="筛选关怀类型" value={careFilter}
+                options={[
+                  { value: 'all', label: '全部' },
+                  { value: 'birthday', label: '生日' },
+                  { value: 'policy_anniversary', label: '保单周年' },
+                ] as const}
+                onChange={value => { setCareFilter(value); setCareLimit(5); }} />
             }
           />
           <div className="today-card-body">
@@ -711,6 +707,8 @@ export function TodayPage({
             action={<button className="today-card-link" onClick={() => onView({view:'notes'})}>
               全部备忘<ChevronRight size={14} aria-hidden="true" /></button>} />
           <div className="today-card-body">
+            {sourceStatus(freshness.memos, 'CRM 工作备忘')}
+            {sourceStatus(freshness.appleNotes, 'iCloud 备忘录')}
             {notes.length > 0 && <ul className="today-rows">{notes.slice(0, 2).map(note => <li key={note.source + note.id}>
               <button className="today-result-row today-note-row" onClick={trigger => openDetail({ kind: 'note', id: note.id, source: note.source }, trigger)}>
                 <span><strong>{note.title}</strong><small>{note.body}</small></span>
@@ -722,7 +720,7 @@ export function TodayPage({
           </div>
         </section>
 
-        <RecentWorkPanel report={recentWork} status={null}
+        <RecentWorkPanel report={recentWork} status={sourceStatus(freshness.recentWork, '近期工作')}
           active={active} offline={readOnly || !navigator.onLine} onCustomer={onCustomer} onCampaign={onCampaign} onScreening={onScreening} />
       </div>
     )}

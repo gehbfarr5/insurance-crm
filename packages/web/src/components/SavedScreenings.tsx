@@ -5,8 +5,8 @@ import { toDeskParams, type DeskFilters } from '../lib/desk-filters.js';
 import { btn, inputCls } from '../lib/ui.js';
 
 type Selection = Pick<SavedScreening,'id'|'name'>;
-export function SavedScreenings({selectionKey,total,filters,current,onOpen,onRefresh,onToast,onConditions,onBatch}:{
-  selectionKey:string|null; total:number; filters:DeskFilters; current:Selection|null; onOpen:(item:Selection|null)=>void;
+export function SavedScreenings({selectionKey,total,filters,current,backToLive,onOpen,onRefresh,onToast,onConditions,onBatch}:{
+  selectionKey:string|null; total:number; filters:DeskFilters; current:Selection|null; backToLive?:boolean; onOpen:(item:Selection|null)=>void;
   onRefresh:()=>void; onToast:(text:string)=>void;onConditions:(value:DeskFilters)=>void;onBatch?:()=>void;
 }) {
   const [mode,setMode]=useState<'save'|'list'|'views'|null>(null);
@@ -52,7 +52,7 @@ export function SavedScreenings({selectionKey,total,filters,current,onOpen,onRef
   }
   return <section className="crm-screenings" aria-label="筛客名单">
     <div className="crm-actions">
-      {current ? <><strong>{current.name}</strong><button className={btn} onClick={()=>{onOpen(null);setMode(null);}}>返回实时筛选</button></>
+      {current ? <><strong>{current.name}</strong>{!backToLive && <button className="ac-back-link" onClick={()=>{onOpen(null);setMode(null);}}>返回实时筛选</button>}</>
       : <button className={btn} disabled={!selectionKey || !total || saving} aria-expanded={mode==='save'} onClick={()=>{
         setError('');setMode(mode==='save'?null:'save');
         if (!name) setName(new Date().toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric'})+' 筛客名单');

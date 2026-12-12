@@ -26,8 +26,13 @@ function hint(c:Customer) {
 function identity(m:Member){
   return m.customer_phone_last4?'尾号 '+m.customer_phone_last4:'编号 '+m.customer_id.slice(-6);
 }
+function memberAction(member:Member,frozen:boolean,filter:RosterFilter) {
+  if(!frozen && filter!=='pending' && filter!=='notified')return '编辑邀约';
+  if(member.notified_at)return '更正通知';
+  return mayNeedNotice(member)?'登记通知':'补充说明';
+}
 
-function MemberSheet({selection,campaign,busy,onSave,onClose,onSelect,issue,draft}:{
+function MemberSheet({selection,campaign,busy,onSave,onClose,onSelect,issue,draft,filter}:{
   selection:MemberSelection;
   campaign:CampaignListItem;
   busy:boolean;
@@ -36,17 +41,21 @@ function MemberSheet({selection,campaign,busy,onSave,onClose,onSelect,issue,draf
   onSelect:(s:MemberSelection)=>void;
   issue:string;
   draft?:Partial<MemberEdit>;
+  filter:RosterFilter;
 }) {
   const member=selection.existing;
-  const [stage,setStage]=useState<CampaignMember['stage']>(draft?.stage??member?.stage??'screened_in');
-  const [reply,setReply]=useState<Answer|''>(draft?.invite_reply??member?.invite_reply??'');
+  const [draftStage,setStage]=useState<CampaignMember['stage']>(draft?.stage??member?.stage??'screened_in');
+  const [draftReply,setReply]=useState<Answer|''>(draft?.invite_reply??member?.invite_reply??'');
   const [notes,setNotes]=useState(member?.invite_result??'');
   const [notice,setNotice]=useState(!!member?.notified_at);
   const current=campaign.members.find(m=>m.customer_id===selection.id);
   const conflict=current?.updated_at!==member?.updated_at;
   const canNotify=member && (member.notified_at || mayNeedNotice(member));
-  const locked=busy || conflict;
   const frozen=campaign.status==='cancelled' || campaign.status==='archived';
+  const locked=busy || conflict;
+  const stage=frozen && member ? member.stage : draftStage;
+  const reply=frozen && member ? member.invite_reply??'' : draftReply;
+  const title=member?memberAction(member,frozen,draft?'all':filter):'加入名单';
   const changed=!member || stage!==member.stage || reply!==(member.invite_reply??'') || notes.trim()!==(member.invite_result??'') || notice!==!!member.notified_at;
   async function save(){
     if(locked || !changed) return;
@@ -56,34 +65,37 @@ function MemberSheet({selection,campaign,busy,onSave,onClose,onSelect,issue,draf
     });
     if(ok)onClose();
   }
-  return <WorkflowPanel title={member?'编辑邀约':'加入名单'} busy={busy} onClose={onClose} onSubmit={()=>void save()}
+  return <WorkflowPanel title={title} busy={busy} onClose={onClose} onSubmit={()=>void save()}
     actions={<><button type="button" className={btn} disabled={busy} onClick={onClose}>取消</button>
       <button className={btnPrimary} disabled={locked || !changed}>{busy?'核对中…':member?'保存本场记录':'确认加入'}</button></>}>
     <div className="workflow-summary"><strong>{selection.name} {member? '· '+identity(member):''}</strong>
       <p>{campaign.name} · {beijingTime(campaign.event_date) || '时间待定'}</p>
+      {frozen && member && <p>{stageNames[member.stage]} · {outcomeLabel(member)}</p>}
     </div>
     {conflict && <p role="alert" className="workflow-warn">名单已更新。
       {current && <button className={btn} type="button" onClick={()=>onSelect({ ...selection,existing:current })}>读取当前记录</button>}
     </p>}
-    {!!draft && <p className="workflow-sub">已预览新的位置，确认后才会更新本场。</p>}
+    {!!draft && !frozen && <p className="workflow-sub">已预览新的位置，确认后才会更新本场。</p>}
     <fieldset className="workflow-fields" disabled={locked}>
-      <label>跟进阶段
-        <select className={inputCls} value={stage} onChange={e=>setStage(e.target.value as Member['stage'])} disabled={frozen}>
-          {Object.entries(stageNames).filter(([key])=>key!=='attended' || member?.stage==='attended').map(([key,label])=>
-            <option key={key} value={key}>{label}</option>)}
-        </select>
-      </label>
-      <label>客户对本场的答复
-        <select className={inputCls} value={reply} disabled={frozen} onChange={e=>{
-          const value=e.target.value as Answer|'';
-          setReply(value);
-          if(value && ['imported','screened_in'].includes(stage))setStage('invited');
-        }}>
-          {!member?.invite_reply && <option value="">未登记答复</option>}
-          {Object.entries(responseLabel).map(([value,label])=><option value={value} key={value}>{label}</option>)}
-        </select>
-      </label>
-      {reply==='withdrawn' && <p className="workflow-sub">只登记此人退出。其他成员、整场活动和已发生的出席不受影响。</p>}
+      {!frozen && <>
+        <label>跟进阶段
+          <select className={inputCls} value={stage} onChange={e=>setStage(e.target.value as Member['stage'])}>
+            {Object.entries(stageNames).filter(([key])=>key!=='attended' || member?.stage==='attended').map(([key,label])=>
+              <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+        <label>客户对本场的答复
+          <select className={inputCls} value={reply} onChange={e=>{
+            const value=e.target.value as Answer|'';
+            setReply(value);
+            if(value && ['imported','screened_in'].includes(stage))setStage('invited');
+          }}>
+            {!member?.invite_reply && <option value="">未登记答复</option>}
+            {Object.entries(responseLabel).map(([value,label])=><option value={value} key={value}>{label}</option>)}
+          </select>
+        </label>
+        {reply==='withdrawn' && <p className="workflow-sub">只登记此人退出。其他成员、整场活动和已发生的出席不受影响。</p>}
+      </>}
       <label>答复补充
         <textarea className={inputCls} value={notes} maxLength={2000} rows={3} onChange={e=>setNotes(e.target.value)} placeholder="保留客户的原话"/>
       </label>
@@ -91,7 +103,7 @@ function MemberSheet({selection,campaign,busy,onSave,onClose,onSelect,issue,draf
         <input type="checkbox" checked={notice} onChange={e=>setNotice(e.target.checked)}/>
         已实际告知这位客户场次变更
       </label>}
-      {member?.notified_at && <p className="workflow-sub">通知登记于 {beijingTime(member.notified_at)}</p>}
+      {member?.notified_at && <p className="workflow-sub">通知登记于 {beijingTime(member.notified_at)}。{!notice && '保存后将撤销该通知登记。'}</p>}
       <p className="workflow-sub">这里仅更新 CRM 名单。既不会联系客户，也不会自动登记签到。</p>
     </fieldset>
     {issue && <p role="alert" className="crm-error">{issue}</p>}
@@ -243,7 +255,7 @@ export function CampaignRoster({
       </div>
       <div className="roster-controls" aria-label={m.customer_name+'的名单操作'}>
         <button type="button" className={btn} disabled={busy || readOnly} onClick={()=>edit(m)}>
-          {frozen || filter==='pending' || filter==='notified' ? '登记通知':'编辑邀约'}
+          {memberAction(m,frozen,filter)}
         </button>
         {!frozen && !readOnly && <>
           <button type="button" className={btn} disabled={busy} onClick={()=>setReview(m.id)}>记会后沟通</button>
@@ -314,7 +326,7 @@ export function CampaignRoster({
       <div className="roster-head"><span>客户</span><span>答复与出席</span><span>本场操作</span></div>
       {visible.map(showPerson)}
     </div>}
-    {!readOnly && selection && <MemberSheet key={selection.id+(selection.existing?.updated_at??'')} selection={selection} campaign={campaign} busy={busy}
+    {!readOnly && selection && (!frozen || selection.existing) && <MemberSheet key={selection.id+(selection.existing?.updated_at??'')} selection={selection} campaign={campaign} busy={busy} filter={filter}
       onSave={onSaveMember} onClose={()=>setSelection(undefined)} onSelect={s=>{setDraft(undefined);setSelection(s)}} issue={issue} draft={draft}/>}
     {!readOnly && attend && <WorkflowPanel busy={busy} title={attend.member.attendance?'更正出席':'登记出席'} onClose={()=>setAttend(undefined)}
       onSubmit={()=>{if(!selectionChanged && (!attend.member.attendance || reason.trim()))void onAttendance(attend.member,attend.outcome,reason.trim()).then(ok=>{if(ok)setAttend(undefined)})}}

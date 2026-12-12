@@ -8,8 +8,9 @@ import {
   type Interaction,
   RAPPORT_TAGS,
 } from '@insurance-crm/shared';
-import { Calendar, Check, Contact, Copy, MoreHorizontal, Pencil, Phone, Star, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Calendar, Check, ChevronLeft, ChevronRight, Contact, Copy, MoreHorizontal, Pencil, Phone, Star, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ProfileDraft } from '../lib/profile-draft.js';
 import { type IcloudPreviewItem, type Customer360Response, type SyncStatusResponse, ApiRequestError, api } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
 import {
@@ -24,13 +25,15 @@ import {
   RAPPORT_LABEL,
   RAPPORT_TONE,
 } from '../lib/format.js';
-import { pushToast } from '../lib/toast-bus.js';
+import { dismissToast, pushToast } from '../lib/toast-bus.js';
 import { stateLabel } from '../lib/connection-status.js';
 import type { KjgxState } from '../lib/kjgx.js';
 import { badgeCls, btn, btnPrimary, inputCls, selectCls } from '../lib/ui.js';
 import { CallSummary, DialLink, QuickActions, type QuickOutcome } from './DeskTable.js';
 import type { PersonRef } from './CustomerPicker.js';
 import { EditCustomerDialog } from './EditCustomerDialog.js';
+
+export type { ProfileDraft } from '../lib/profile-draft.js';
 
 const NOTE_KINDS: ReadonlyArray<{
   value: string;
@@ -59,8 +62,14 @@ function PropertyRow({ label, children }: { label: string; children: React.React
   );
 }
 
+function wasRejected(error: unknown) {
+  return error instanceof ApiRequestError && error.status >= 400 && error.status < 500 && error.status !== 408;
+}
+
+export type ProfileTab = 'overview' | 'policies' | 'campaigns' | 'calls' | 'tasks';
+
 export function CustomerDrawer({
-  customer,
+  customer, drafts, standalone = false, initialDetail, initialTab, onTab,
   open,
   onClose,
   previous, next, onQuick,
@@ -76,7 +85,11 @@ export function CustomerDrawer({
   customer: DeskCustomer | null;
   open: boolean;
   pointer: boolean;
-  backLabel: string;
+  drafts: Map<string, ProfileDraft>;
+  standalone?: boolean;
+  initialDetail?: Customer360Response;
+  initialTab: ProfileTab;
+  onTab: (tab: ProfileTab) => void;
   onClose: () => void;
   previous?:()=>void; next?:()=>void;
   onQuick: (c: DeskCustomer, o?: QuickOutcome) => void;
@@ -95,34 +108,81 @@ export function CustomerDrawer({
 }) {
   const [asideWidth, setAsideWidth] = useState(391);
   const [taskTitle,setTaskTitle]=useState<string|null>(null);
-  const [detailTab, setDetailTab] = useState<'overview' | 'policies' | 'campaigns' | 'calls' | 'tasks'>('overview');
+  const [detailTab, selectTab] = useState<ProfileTab>(initialTab);
+  const setDetailTab = (tab: ProfileTab) => { selectTab(tab); onTab(tab); };
   const [moreOpen, setMoreOpen] = useState(false);
   const close = onClose;
+  const menu = useRef<HTMLDivElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const [focusTask, setFocusTask] = useState<string | null>(null);
+  const receiptToast = 'profile-receipt:' + customer?.id;
+  function notifyReceipt(message: string) {
+    if (customer) pushToast({ id: receiptToast, text: customer.name + ' · ' + message, durationMs: 3200 });
+  }
+  function showTask(id: string) {
+    // A just-resolved receipt must not cover the linked task on a short screen.
+    dismissToast(receiptToast);
+    setDetailTab('tasks');
+    setFocusTask(id);
+  }
+  useLayoutEffect(() => {
+    if (!focusTask || detailTab !== 'tasks') return;
+    const row = document.getElementById('followup-' + focusTask);
+    if (row) {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'center' });
+    } else {
+      onToast('没有找到关联待办，请刷新档案后核对。');
+    }
+    setFocusTask(null);
+  }, [focusTask, detailTab, onToast]);
   const titleId = useId();
   const [detail, setDetail] = useState<Customer360Response | null>(null);
-  const [annotation,setAnnotation]=useState<{interactionId:string;requestId:string;text:string;pending:boolean}|null>(null);
-  async function submitAnnotation(){
-    if(!annotation?.text.trim() || !customer || busy)return;
-    setBusy(true);setAnnotation({...annotation,pending:true});
-    try{
-      const res=await api.annotateCall(annotation.interactionId,annotation.requestId,annotation.text.trim(),customer.id);
-      const refreshed=await api.getCustomer360(customer.id,annotation.interactionId);
-      if(!refreshed.interaction_annotations?.some(a=>a.id===res.id && a.text===annotation.text.trim()))throw new Error('原通话补充尚未读回，请用原编号重试。');
-      setDetail(refreshed);setAnnotation(null);onToast('已在原通话读回补充');
-    }catch(e){onToast(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+  const [detailError, setDetailError] = useState('');
+  const customerId = customer?.id;
+  const draft = useMemo(() => {
+    const id = customerId ?? '';
+    return drafts.get(id) ?? new ProfileDraft(drafts, id);
+  }, [customerId, drafts]);
+  const fields = useSyncExternalStore(draft.subscribe, draft.snapshot, draft.snapshot);
+  const note = fields.get('note');
+  const noteKind = note?.kind ?? 'note';
+  const noteText = note?.text ?? '';
+  const noteAwaitingReceipt = Boolean(note?.requestId);
+  const [editingCall, setEditingCall] = useState<string | null>(null);
+  const [working, setBusy] = useState(false);
+  const busy = working || [...fields.values()].some(field => field.sending);
+
+  async function submitAnnotation(interactionId: string) {
+    if (!customer || busy) return;
+    const key = `call:${interactionId}` as const;
+    const request = draft.begin(key);
+    if (!request) return;
+    let written = false;
+    try {
+      const text = request.text.trim();
+      const res = await api.annotateCall(interactionId, request.requestId, text, customer.id);
+      written = true;
+      const refreshed = await api.getCustomer360(customer.id, interactionId);
+      if (refreshed.customer.id !== customer.id || !refreshed.interaction_annotations?.some(a =>
+        a.id === res.id && a.interaction_id === interactionId && a.text === text
+      )) throw new Error('原通话补充尚未读回，请用原编号重试。');
+      draft.finish(key, request, 'saved');
+      setEditingCall(null);
+      setDetail(refreshed);
+      onChanged();
+      notifyReceipt('已在原通话读回补充');
+    } catch (error) {
+      draft.finish(key, request, !written && wasRejected(error) ? 'rejected' : 'uncertain');
+      notifyReceipt(error instanceof Error ? error.message : String(error));
+    }
   }
   const [tick, setTick] = useState(0);
   const [copied, setCopied] = useState(false);
   const [contactPreview,setContactPreview] = useState<IcloudPreviewItem | null>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const [noteKind, setNoteKind] = useState('note');
-  const [noteText, setNoteText] = useState('');
-  const noteRequest = useRef<{ id: string; sending: boolean } | null>(null);
-  const [noteAwaitingReceipt, setNoteAwaitingReceipt] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
 
-  const customerId = customer?.id;
   const [campaigns,setCampaigns]=useState<Array<{id:string;name:string}>>([]);
   const [campaignError,setCampaignError]=useState('');
   useEffect(()=>{
@@ -136,32 +196,53 @@ export function CustomerDrawer({
 
   useEffect(() => {
     setDetail(null);
-    setNoteText('');setAnnotation(null);
-    noteRequest.current = null;
-    setNoteAwaitingReceipt(false);
-    setNoteKind('note');
+    setDetailError('');
+    setEditingCall(null);
     setCopied(false);
     setContactPreview(null);
     setEditOpen(false);
     setMoreOpen(false);
-    setDetailTab('overview');
+    selectTab(initialTab);
     setPendingDeleteIds(new Set());
   }, [customerId]);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || e.defaultPrevented ||
+          document.querySelector('dialog[open]') || moreButton.current?.closest('[inert]')) return;
+      e.preventDefault();
       if (moreOpen) {
         setMoreOpen(false);
+        moreButton.current?.focus({ preventScroll: true });
         return;
       }
-      if (document.querySelector('dialog[open]')) return;
       close();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, moreOpen, close]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const outside = (e: Event) => {
+      if (e.target instanceof Node && !menu.current?.contains(e.target)) setMoreOpen(false);
+    };
+    const back = (event: Event) => {
+      if (event.defaultPrevented || document.querySelector('dialog[open]') || menu.current?.closest('[inert]')) return;
+      event.preventDefault();
+      setMoreOpen(false);
+      moreButton.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener('crm:back', back);
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
+    return () => {
+      window.removeEventListener('crm:back', back);
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
+    };
+  }, [moreOpen]);
 
   const startResizeAside = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -178,17 +259,25 @@ export function CustomerDrawer({
 
   useEffect(() => {
     if (!open || !customerId) return;
-    let cancelled = false;
-    api
-      .getCustomer360(customerId)
-      .then((d) => {
-        if (!cancelled) setDetail(d);
+    // Direct navigation already read the entire profile to resolve the row.
+    if (initialDetail && tick === 0) {
+      setDetail(initialDetail);
+      setDetailError('');
+      return;
+    }
+    const controller = new AbortController();
+    setDetailError('');
+    api.getCustomer360(customerId, undefined, controller.signal)
+      .then(d => {
+        if (controller.signal.aborted) return;
+        if (d.customer.id !== customerId) throw new Error('客户资料不匹配');
+        setDetail(d);
       })
-      .catch((err: unknown) => onToast(err instanceof Error ? err.message : String(err)));
-    return () => {
-      cancelled = true;
-    };
-  }, [open, customerId, tick, refreshSignal, onToast]);
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setDetailError(err instanceof Error ? err.message : String(err));
+      });
+    return () => controller.abort();
+  }, [open, customerId, tick, refreshSignal, initialDetail]);
 
   const copyCard = useCallback(async () => {
     if (!detail || !customer) return;
@@ -213,36 +302,26 @@ export function CustomerDrawer({
   };
 
   const saveNote = async () => {
-    if (!customer || !noteText.trim() || busy || noteRequest.current?.sending) return;
-    const kind = NOTE_KINDS.find((k) => k.value === noteKind) ?? NOTE_KINDS[0]!;
-    const request = noteRequest.current ?? { id: crypto.randomUUID(), sending: false };
-    noteRequest.current = request;
-    request.sending = true;
-    setBusy(true);
+    if (!customer || busy) return;
+    const request = draft.begin('note');
+    if (!request) return;
+    const kind = NOTE_KINDS.find(k => k.value === request.kind) ?? NOTE_KINDS[0]!;
     try {
-      await api.logInteraction(customer.id, {
-        request_id: request.id,
-        crm_only:true,
+      const { interaction } = await api.logInteraction(customer.id, {
+        request_id: request.requestId,
+        crm_only: true,
         channel: kind.channel,
         outcome: kind.outcome,
-        summary: noteText.trim(),
+        summary: request.text.trim(),
       });
-      if (noteRequest.current !== request) return;
-      noteRequest.current = null;
-      setNoteAwaitingReceipt(false);
-      setNoteText('');
-      setTick((t) => t + 1);
+      if (interaction.customer_id !== customer.id) throw new Error('回执客户不匹配');
+      draft.finish('note', request, 'saved');
+      setTick(t => t + 1);
       onChanged();
-      onToast('已保存沟通记录');
+      notifyReceipt('已保存沟通记录');
     } catch (err) {
-      if (noteRequest.current !== request) return;
-      const rejected = err instanceof ApiRequestError && err.status >= 400 && err.status < 500 && err.status !== 408;
-      if (rejected) noteRequest.current = null;
-      setNoteAwaitingReceipt(!rejected);
-      onToast(rejected ? err.message : '尚未收到保存回执，可以用原编号重试。');
-    } finally {
-      request.sending = false;
-      setBusy(false);
+      draft.finish('note', request, wasRejected(err) ? 'rejected' : 'uncertain');
+      notifyReceipt(!request.retry && wasRejected(err) && err instanceof Error ? err.message : '尚未收到保存回执，可以用原编号重试。');
     }
   };
 
@@ -318,8 +397,10 @@ export function CustomerDrawer({
         {/* Compact Action Bar (Back/Breadcrumb lives in global topbar) */}
         <header className="ac-split-topbar">
           <div className="flex min-w-0 items-center gap-2">
-            <button className={btn} type="button" disabled={!previous || busy} aria-label="上一位客户" onClick={previous}>‹</button>
-            <button className={btn} type="button" disabled={!next || busy} aria-label="下一位客户" onClick={next}>›</button>
+            {!standalone && <>
+              <button className={btn} type="button" disabled={!previous || busy} aria-label="上一位客户" onClick={previous}><ChevronLeft size={15} aria-hidden="true"/></button>
+              <button className={btn} type="button" disabled={!next || busy} aria-label="下一位客户" onClick={next}><ChevronRight size={15} aria-hidden="true"/></button>
+            </>}
             <span className="truncate text-[13px] font-[440] text-[color:var(--foreground)]">{customer.name}</span>
           </div>
 
@@ -333,8 +414,9 @@ export function CustomerDrawer({
             <button type="button" className={`${btnPrimary} h-[28px]`} onClick={() => onQuick(customer)}>
               <Phone className="size-3.5" aria-hidden="true" /> 记通话
             </button>
-            <div className="relative">
+            <div className="relative" ref={menu}>
               <button
+                ref={moreButton}
                 type="button"
                 aria-label="更多操作"
                 aria-expanded={moreOpen}
@@ -395,6 +477,10 @@ export function CustomerDrawer({
           </div>
         </header>
 
+        {detailError && <div role="alert" className="crm-error flex flex-wrap items-center gap-2 px-4 py-2 text-[13px]">
+          {detail ? '未能刷新，当前为上次读取的档案' : '未读到客户档案'} · {detailError}
+          <button type="button" className="crm-link" onClick={() => setTick(t => t + 1)}>重新读取</button>
+        </div>}
         {/* Accordee Split Body */}
         <div className="ac-split-body">
           {/* Left Resizable Profile Column */}
@@ -454,7 +540,11 @@ export function CustomerDrawer({
               <section className="v2-commit">
                 <div className="flex items-center justify-between gap-1"><span className="flex items-center gap-1"><Calendar size={14}/> 下一步</span>
                   <button className={btn} onClick={()=>setTaskTitle('')}>建待办</button></div>
-                <p>{initialTask?initialTask.title+' · '+(initialTask.due_at?fmtShortDate(initialTask.due_at):'未定日期'):detail?'暂无未完成的承诺':'正在读取…'}</p>
+                {initialTask
+                  ? <button type="button" className="crm-link text-left" onClick={() => showTask(initialTask.id)}>
+                      {initialTask.title} · {initialTask.due_at ? fmtShortDate(initialTask.due_at) : '未定日期'}
+                    </button>
+                  : <p>{detail ? '暂无未完成的承诺' : detailError ? '待核对' : '正在读取…'}</p>}
                 {contact.next_followup_at && <small>原手填跟进日 · {fmtShortDate(contact.next_followup_at)}</small>}
                 {customer.last_call_summary && <p>上次通话 · {customer.last_call_summary}</p>}
                 {contact.tags.length>0 && <small>标签 · {contact.tags.join('、')}</small>}
@@ -528,7 +618,7 @@ export function CustomerDrawer({
               <button type="button" role="tab" aria-selected={detailTab === 'overview'} className="ac-detail-tab" onClick={() => setDetailTab('overview')}>
                 <span>概览</span>
                 <span className="tnum inline-flex h-4 items-center rounded-[4px] bg-[var(--kbd-bg)] px-1 text-[10px] text-[color:var(--link)]">
-                  {timeline.length}
+                  {detail ? detail.interactions.filter(i => !pendingDeleteIds.has(i.id)).length + detail.followups.length : '—'}
                 </span>
               </button>
               <button type="button" role="tab" aria-selected={detailTab==='calls'} className="ac-detail-tab" onClick={()=>setDetailTab('calls')}>沟通</button>
@@ -577,7 +667,7 @@ export function CustomerDrawer({
                           aria-label="记录类型"
                           disabled={busy || noteAwaitingReceipt}
                           value={noteKind}
-                          onChange={(e) => setNoteKind(e.target.value)}
+                          onChange={e => draft.edit('note', noteText, e.target.value)}
                           className={`${selectCls} h-7 leading-7`}
                         >
                           {NOTE_KINDS.map((k) => (
@@ -592,9 +682,9 @@ export function CustomerDrawer({
                         aria-label="沟通内容"
                         disabled={busy || noteAwaitingReceipt}
                         value={noteText}
-                        onChange={(e) => setNoteText(e.target.value)}
+                        onChange={e => draft.edit('note', e.target.value, noteKind)}
                         onKeyDown={(e) => {
-                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && noteText.trim() && !busy) {
+                          if (!e.nativeEvent.isComposing && e.keyCode !== 229 && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && noteText.trim() && !busy) {
                             e.preventDefault();
                             void saveNote();
                           }
@@ -604,14 +694,14 @@ export function CustomerDrawer({
                       />
                       <div className="flex items-center justify-end gap-2">
                         <button type="submit" disabled={busy || !noteText.trim()} className={btnPrimary}>
-                          {noteAwaitingReceipt ? '用原编号重试' : '保存跟进'}
+                          {note?.sending ? '保存中…' : noteAwaitingReceipt ? '用原编号重试' : '保存跟进'}
                         </button>
                       </div>
                     </form>
                   </section>}
 
                   {/* Reverse-chronological Timeline */}
-                  <section aria-label="跟进时间轴" className="space-y-2.5">
+                  <section aria-label="跟进时间轴" className={detailTab === 'tasks' ? 'space-y-2.5 max-[960px]:pb-14' : 'space-y-2.5'}>
                     <h3 className="text-[13px] font-[440] text-[color:var(--muted-foreground)]">跟进时间轴</h3>
                     {detail && timeline.length === 0 && (
                       <p className="rounded-[8px] border border-[var(--card-border)] px-4 py-6 text-center text-[13px] text-[color:var(--muted-foreground)]" style={{ borderWidth: '0.5px' }}>
@@ -623,6 +713,9 @@ export function CustomerDrawer({
                         {timeline.map((item, idx) => {
                           if (item.kind === 'interaction') {
                             const it = item.data;
+                            const callKey = `call:${it.id}` as const;
+                            const annotation = fields.get(callKey);
+                            const editing = editingCall === it.id;
                             return (
                               <li
                                 key={`it-${it.id}`}
@@ -663,19 +756,29 @@ export function CustomerDrawer({
                                       {campaigns.find(c=>c.id===l.campaign_id)?.name??'关联活动'} · 本次答复 · {replies[l.reply as Reply]??l.reply}</button>)}
                                   {detail?.followup_links?.filter(l=>l.interaction_id===it.id).map(l=>{
                                     const task=detail.followups.find(f=>f.id===l.followup_id);
-                                    return task?<button key={l.followup_id} className="crm-link text-[12px]" onClick={()=>setDetailTab('tasks')}>{task.title} · {task.status==='done'?'已履约':task.status==='cancelled'?'已取消':'待跟进'}</button>:null;
+                                    return task?<button key={l.followup_id} className="crm-link text-[12px]" onClick={()=>showTask(task.id)}>{task.title} · {task.status==='done'?'已履约':task.status==='cancelled'?'已取消':'待跟进'}</button>:null;
                                   })}
                                   {it.campaign_id && <button className="crm-link text-[12px]" onClick={()=>onCampaign(it.campaign_id!)}>原活动</button>}
                                   {detail?.campaign_review_links?.filter(l=>l.interaction_id===it.id && l.followup_id).map(l=>{
                                     const f=detail.followups.find(t=>t.id===l.followup_id);
-                                    return f && <a className="crm-link text-[12px]" key={f.id} href={'#followup-'+f.id} onClick={e=>{
-                                      e.preventDefault();
-                                      document.getElementById('followup-'+f.id)?.scrollIntoView({block:'nearest'});
-                                    }}>原待办 · {f.title}</a>;
+                                    return f && <button type="button" className="crm-link text-[12px]" key={f.id}
+                                      onClick={() => showTask(f.id)}>原待办 · {f.title}</button>;
                                   })}
-                                  {it.channel==='phone' && <button className="crm-link text-[12px]" onClick={()=>setAnnotation({interactionId:it.id,requestId:crypto.randomUUID(),text:'',pending:false})}>补充原通话</button>}
+                                  {it.channel === 'phone' && <button type="button" className="crm-link text-[12px]"
+                                    aria-expanded={editing} onClick={() => setEditingCall(editing ? null : it.id)}>
+                                    {editing ? '收起补充' : annotation?.sending ? '保存补充中…' : annotation?.requestId ? '补充待核对' : annotation?.text ? '继续补充' : '补充原通话'}
+                                  </button>}
                                 </div>
-                                {annotation?.interactionId===it.id && <div className="crm-review mt-2"><label>补充原通话<textarea className={inputCls} value={annotation.text} disabled={busy || annotation.pending} onChange={e=>setAnnotation({...annotation,text:e.target.value})}/></label><div className="crm-actions"><button className={btn} disabled={busy} onClick={()=>setAnnotation(null)}>收起</button><button className={btnPrimary} disabled={busy || !annotation.text.trim()} onClick={()=>void submitAnnotation()}>{annotation.pending?'用原编号重试':'保存补充'}</button></div></div>}
+                                {editing && <div className="crm-review mt-2">
+                                  <label>补充原通话<textarea className={inputCls} value={annotation?.text ?? ''}
+                                    disabled={busy || !!annotation?.requestId} onChange={e => draft.edit(callKey, e.target.value)} /></label>
+                                  <div className="crm-actions">
+                                    <button className={btn} onClick={() => setEditingCall(null)}>收起</button>
+                                    <button className={btnPrimary} disabled={busy || !annotation?.text.trim()} onClick={() => void submitAnnotation(it.id)}>
+                                      {annotation?.sending ? '保存中…' : annotation?.requestId ? '用原编号重试' : '保存补充'}
+                                    </button>
+                                  </div>
+                                </div>}
                                 {it.attitude_note && it.attitude_note!==it.summary && <p className="mt-1 text-[12px] text-[color:var(--muted-foreground)]">顾问判断 · {it.attitude_note}</p>}
                                 {detail?.interaction_annotations?.filter(a=>a.interaction_id===it.id).map(a=><p key={a.id} className="mt-1.5 rounded-md bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[12px] text-[color:var(--link)]">补充 · {a.text}</p>)}
                               </li>
@@ -687,7 +790,8 @@ export function CustomerDrawer({
                             <li
                               id={'followup-'+fu.id}
                               key={`fu-${fu.id}`}
-                              className="ac-fade-in-up px-4 py-3.5"
+                              tabIndex={-1}
+                              className="ac-fade-in-up px-4 py-3.5 focus:bg-[var(--hover)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--foreground)]"
                               style={{ animationDelay: `${Math.min(idx * 35, 180)}ms` }}
                             >
                               <div className="flex items-center justify-between gap-2">

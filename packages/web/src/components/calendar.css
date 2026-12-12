@@ -268,6 +268,7 @@
   grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 .ac-week-col {
+  container-type: inline-size;
   min-height: 128px;
   padding: 8px 6px 10px;
   border-inline-end: 0.5px solid var(--card-border);
@@ -286,8 +287,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  border-radius:6px;
   padding: 0 2px 2px;
+  cursor:pointer;
 }
+.ac-week-day-head:hover { background:var(--hover); }
+.ac-week-day-head svg, .ac-week-day-name { display:none; }
 .ac-week-day-num {
   width: 24px;
   height: 24px;
@@ -348,6 +353,10 @@
   font-size: 10.5px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
+}
+@container (max-width: 150px) {
+  .ac-ev-pill { flex-direction:column; align-items:flex-start; gap:2px; }
+  .ac-ev-pill-title, .ac-ev-pill-time { flex:none; max-inline-size:100%; }
 }
 .ac-week-more {
   padding: 2px 4px;
@@ -604,9 +613,21 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .ac-week-col {
-    min-height: 92px;
+    min-height: 0;
+    padding: 4px 10px;
     border-bottom: 0.5px solid var(--card-border);
   }
+  .ac-week-day-head {
+    justify-content:flex-start;
+    gap:8px;
+    min-height:36px;
+    padding:0 4px;
+    color:var(--muted-foreground);
+    font-size:12px;
+  }
+  .ac-week-day-name { display:inline; }
+  .ac-week-day-head svg { display:block; margin-inline-start:auto; }
+  .ac-ev-pill { min-height:36px; }
   .ac-full-cal {
     grid-template-columns: 1fr;
   }

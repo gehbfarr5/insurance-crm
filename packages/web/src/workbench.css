@@ -549,31 +549,49 @@
   cursor: not-allowed;
 }
 
-/* Mobile-only simplified Back button (hides breadcrumb on <768px subpages) */
-.ac-mobile-back {
-  display: none;
+/* Route changes use the same quiet text navigation as Settings. */
+.ac-back-link,
+.ac-bar-parent button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 0 4px;
+  min-height: 28px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-fast) var(--ui-ease);
 }
+.ac-back-link:hover, .ac-bar-parent button:hover { color: var(--foreground); }
+.ac-back-link:focus-visible, .ac-bar-parent button:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 1px;
+}
+.ac-bar-parent { display: inline-flex; gap: 8px; align-items: center; }
+.ac-bar-parent button { padding: 0; }
 @media (max-width: 767px) {
-  .ac-mobile-back {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 28px;
-    padding: 0 8px 0 4px;
-    border-radius: var(--control-radius);
-    border: 0;
-    background: transparent;
-    color: var(--foreground);
-    font-size: 13px;
-    font-weight: 440;
-    cursor: pointer;
+  .ac-back-link { min-height: 40px; }
+  .ac-bar-parent, .ac-ai-trigger .ac-kbd-pair { display: none; }
+  .crm-bar-left:has(.ac-back-link) .ac-bar-breadcrumb { padding: 0; }
+  .crm-bar-left:has(.ac-back-link) .ac-bar-breadcrumb svg { display: none; }
+  .crm-bar .ac-bar-icon-btn, .crm-bar .ac-ai-trigger { position: relative; }
+  .crm-bar .ac-bar-icon-btn::after, .crm-bar .ac-ai-trigger::after {
+    content: '';
+    position: absolute;
+    inset: -6px -2px;
   }
-  .ac-mobile-back:hover { background: var(--hover); }
-  .crm-bar[data-subpage='true'] .ac-bar-breadcrumb,
-  .crm-bar[data-subpage='true'] .ac-desktop-back {
-    display: none;
-  }
-  .ac-ai-trigger .ac-kbd-pair { display: none; }
+}
+@media (max-width: 360px) {
+  .crm-bar-left { gap: 2px; }
+  .crm-bar-left .ac-bar-divider { margin-inline: 2px; }
+  .crm-bar-left .ac-back-link { gap: 3px; padding-inline: 1px; }
 }
 
 /* Accordee 700px 居中 Agent 命令面板（不压暗背景，自然语言零预设自动路由） */

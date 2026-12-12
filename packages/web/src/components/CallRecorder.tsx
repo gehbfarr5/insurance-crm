@@ -164,6 +164,9 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
     }finally{lock.current=false;setBusy(false)}
   }
   const canSave=!!d.person && !!(d.interactionId?(d.annotation?.trim()||linked):d.outcome) && !busy;
+  // Quick entry and changing the customer have no list to advance through.
+  const hasList=!!(d.origin && d.person);
+  const advanceOnDefer=hasList && !locked;
   const selected=d.members??[];
   const memberOptions=choices?.id===personId?choices?.campaigns:[];
   const isOpen=!!d.interactionId;
@@ -181,7 +184,9 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
         </div>
         {dates && <Dates/>}
         {d.person && !isOpen && !d.outcome && !d.summary && !linked && <div className="v2-call-fast">
-          <button className={btnPrimary} onClick={()=>void save(true,true)}>未接并下一位 <ArrowRight size={14}/></button>
+          <button className={btnPrimary} onClick={()=>void save(hasList,true)}>
+            {hasList?'未接并下一位':'保存为未接'}{hasList && <ArrowRight aria-hidden size={14}/>}
+          </button>
           <button className={btn} onClick={()=>patch({outcome:'connected'})}>接通登记</button>
         </div>}
         {!isOpen && <><label>实际通话时间 · 设备本地
@@ -241,9 +246,9 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
       <small>仅写入 CRM · 不会自动触达客户或修改出席</small>
       <div className="crm-actions v2-call-buttons">
         {!locked&&<button className={btn} onClick={()=>onClose(d,false,true)}>{isOpen?'放弃补充':'未拨出／跳过'}</button>}
-        <button className={btn} onClick={()=>onClose(d,!!d.person&&!locked)}>{d.pending?'稍后核对':'稍后补录'}</button>
-        <button className={btn} disabled={!canSave} onClick={()=>void save()}>{busy?'核对中…':d.pending?'按原编号核对':isOpen?'保存补充':'保存'}</button>
-        {d.origin && <button className={btnPrimary} disabled={!canSave} onClick={()=>void save(true)}>{d.pending?'按原编号核对并下一位':'保存并下一位'}</button>}
+        <button className={btn} onClick={()=>onClose(d,advanceOnDefer)}>{d.pending?'稍后核对':'稍后补录'}{advanceOnDefer && '并下一位'}</button>
+        <button className={hasList?btn:btnPrimary} disabled={!canSave} onClick={()=>void save()}>{busy?'核对中…':d.pending?'按原编号核对':isOpen?'保存补充':'保存'}</button>
+        {hasList && <button className={btnPrimary} disabled={!canSave} onClick={()=>void save(true)}>{d.pending?'按原编号核对并下一位':'保存并下一位'}</button>}
       </div>
     </div>
   </dialog>
