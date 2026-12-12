@@ -10,6 +10,42 @@ import { PostgresStore } from '../services/store.js';
 const database = process.env.CRM_SCREENING_TEST_DATABASE;
 
 describe.skipIf(!database)('PostgreSQL screening snapshots', () => {
+  it('T12 persists phone marks without a text search, retaining the baseline across retries and restarts',async()=>{
+    const {db,pool}=createDbClient(database!);
+    const vault=new IdVault('66'.repeat(32),'22'.repeat(32));
+    const store=new PostgresStore(db,vault);
+    const work=new RecentWorkService(store,pool);
+    const id=randomUUID(), actor='human_fixture';
+    const filters={address_query:'原名单'+id};
+    try {
+      await migrateCrmDatabase(pool);
+      await pool.query(`INSERT INTO customers(name,address,primary_phone,total_premium) VALUES
+        ('合成甲',$1,'10000000001',2),('合成乙',$1,'10000000002',1)`,[filters.address_query]);
+      const list=await queryDesk(store,filters);
+      expect(list.total).toBe(2);
+      const input={id,name:'双人名单',filters,selection_key:list.selection_key!};
+      await work.save(input,actor);
+      const restarted=new RecentWorkService(store,pool);
+      const saved=await restarted.snapshot(id,actor);
+      expect(saved.phone_marks).toEqual(list.items.map(c=>vault.screeningPhoneMark(c)));
+      await pool.query("UPDATE customers SET primary_phone='10000000003' WHERE id=$1",[saved.customer_ids[0]]);
+      await pool.query("UPDATE customers SET primary_phone='100-0000-0002' WHERE id=$1",[saved.customer_ids[1]]);
+      await restarted.save(input,actor);
+      const retry=await restarted.snapshot(id,actor);
+      expect(retry.phone_marks).toEqual(saved.phone_marks);
+      const page=await querySavedDesk(store,retry.customer_ids,0,50,{phoneMarks:retry.phone_marks,originalPage:true});
+      expect(page.items.map(c=>c.phone_review)).toEqual(['changed',undefined]);
+      await pool.query('UPDATE crm_saved_screenings SET phone_marks=NULL WHERE id=$1',[id]);
+      const legacy=await restarted.snapshot(id,actor);
+      const oldPage=await querySavedDesk(store,legacy.customer_ids,0,50,{phoneMarks:legacy.phone_marks,originalPage:true});
+      expect(oldPage.items.map(c=>c.phone_review)).toEqual(['unknown','unknown']);
+    } finally {
+      await pool.query('DELETE FROM crm_saved_screenings WHERE id=$1',[id]);
+      await pool.query('DELETE FROM customers WHERE address=$1',[filters.address_query]);
+      await pool.end();
+    }
+  });
+
   it('saves every matching customer exactly once across tied pages and reads only the matching profiles', async () => {
     const { db, pool } = createDbClient(database!);
     const vault = new IdVault('66'.repeat(32), '22'.repeat(32));

@@ -28,7 +28,7 @@ import { pushToast } from '../lib/toast-bus.js';
 import { stateLabel } from '../lib/connection-status.js';
 import type { KjgxState } from '../lib/kjgx.js';
 import { badgeCls, btn, btnPrimary, inputCls, selectCls } from '../lib/ui.js';
-import { CallSummary, QuickActions, type QuickOutcome } from './DeskTable.js';
+import { CallSummary, DialLink, QuickActions, type QuickOutcome } from './DeskTable.js';
 import type { PersonRef } from './CustomerPicker.js';
 import { EditCustomerDialog } from './EditCustomerDialog.js';
 
@@ -485,14 +485,7 @@ export function CustomerDrawer({
                   <PropertyRow label="手机">
                     {restriction?<span>{restriction}</span>:customer.primary_phone ? (
                       <span className="inline-flex items-center justify-end gap-1.5">
-                        <a
-                          href={`tel:${customer.primary_phone}`}
-                          onClick={e => {if(!onDial(customer)) e.preventDefault();}}
-                          className="tnum inline-flex items-center gap-1.5 text-[color:var(--foreground)] hover:underline"
-                        >
-                          <Phone className="size-3 text-[color:var(--muted-foreground)]" aria-hidden="true" />
-                          {customer.primary_phone}
-                        </a>
+                        <DialLink customer={customer} onDial={onDial} compact/>
                         <button
                           type="button"
                           aria-label="复制手机号"

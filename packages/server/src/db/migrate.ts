@@ -12,6 +12,7 @@ export const crmMigrations = [
   '0008_saved_screenings',
   '0009_interaction_receipts',
   '0010_call_workflows',
+  '0011_screening_phones',
 ];
 
 export async function migrateCrmDatabase(pool: Pool): Promise<void> {

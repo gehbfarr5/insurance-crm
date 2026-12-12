@@ -24,6 +24,7 @@ const readinessQuery = {
       (SELECT result FROM crm_intake_receipts LIMIT 0),
       (SELECT status FROM crm_apple_deliveries LIMIT 0),
       (SELECT customer_ids FROM crm_saved_screenings LIMIT 0),
+      (SELECT phone_marks FROM crm_saved_screenings LIMIT 0),
       (SELECT request_id FROM crm_interaction_receipts LIMIT 0),
       (SELECT bool_and(has_table_privilege(current_user, relation, 'INSERT'))
          FROM unnest($2::text[]) AS relation)

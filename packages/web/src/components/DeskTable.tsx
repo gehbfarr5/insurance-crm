@@ -14,6 +14,7 @@ import {
 } from '../lib/format.js';
 import { badgeCls, selectCls } from '../lib/ui.js';
 import { RollingNumber } from './Motion.js';
+import { deskRows } from '../lib/desk-progress.js';
 
 import { QuickActions, type QuickOutcome } from './QuickActions.js';
 export { QuickActions, type QuickOutcome } from './QuickActions.js';
@@ -84,14 +85,15 @@ export function DialLink({
   if (reason || !customer.primary_phone) {
     return <span className="text-[color:var(--muted-foreground)]" title={reason??undefined}>{customer.primary_phone?"已暂停电话":"电话待补"}</span>;
   }
+  const verify = customer.phone_review === 'changed' ? '号码已变' : customer.phone_review ? '旧名单未记号码' : '';
   return (
-    <a
-      href={`tel:${customer.primary_phone}`}
+    <button type="button"
       onClick={(e) => {
         e.stopPropagation();
-        if (!onDial(customer)) e.preventDefault();
+        if (verify && !window.confirm(verify+'。请核对「'+customer.name+'」的现用号码 '+customer.primary_phone+'，确认无误后拨号。')) return;
+        onDial(customer);
       }}
-      title="点击直接拨号"
+      title={verify ? verify+'，请核对后拨号' : '点击直接拨号'}
       className={
         compact
           ? 'tnum inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 font-medium text-[color:var(--foreground)] transition-colors duration-120 hover:bg-[var(--primary-soft-bg)] hover:text-[color:var(--primary-soft-fg)]'
@@ -99,13 +101,20 @@ export function DialLink({
       }
     >
       <Phone className="size-3.5 shrink-0 text-[color:var(--muted-foreground)]" aria-hidden="true" />
-      <span>{customer.primary_phone}</span>
-    </a>
+      <span>{verify ? (customer.phone_review==='changed'?'改号核对':'核对号码') : customer.primary_phone}</span>
+    </button>
   );
 }
 
+export function UnavailableRow({position,onContinue}:{position:number;onContinue:(position:number)=>void}) {
+  return <div className="flex items-center gap-3 text-[color:var(--muted-foreground)]">
+    <span>第 {position} 位 · 已归档或不在档</span>
+    <button type="button" className="crm-link desk-customer-name" onClick={()=>onContinue(position)}>跳到下一位</button>
+  </div>;
+}
+
 export function DeskTable({
-  items, anchor, states, hidden,
+  items, anchor, states, hidden, unavailable, onContinue,
   loading,
   scrollRef,
   onOpen,
@@ -114,6 +123,7 @@ export function DeskTable({
   onChangeStage,
 }: {
   items: DeskCustomer[]; anchor:string|null; states:Map<string,string>;hidden:string[];
+  unavailable:number[];onContinue:(position:number)=>void;
   loading: boolean;
   scrollRef: Ref<HTMLDivElement>;
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
@@ -165,11 +175,15 @@ export function DeskTable({
           onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))resize(label,e.clientX-Number(e.currentTarget.dataset.start))}}/>
       </th>)}</tr></thead>
       <tbody aria-busy={loading}>
-        {items.map(c=><tr key={c.id} className="cursor-pointer" data-customer-id={c.id} data-current={anchor===c.id||undefined} onClick={e=>onOpen(c,e.detail>0)}>
+        {deskRows(items,unavailable).map(c=>typeof c==='number'
+          ? <tr key={'gap-'+c} data-unavailable-position={c}><td colSpan={shown.length}>
+              <UnavailableRow position={c} onContinue={onContinue}/>
+            </td></tr>
+          : <tr key={c.id} className="cursor-pointer" data-customer-id={c.id} data-current={anchor===c.id||undefined} onClick={e=>onOpen(c,e.detail>0)}>
           {shown.map(([label,,render])=><td key={label}>{render(c)}</td>)}
         </tr>)}
       </tbody>
     </table>
-    {!items.length&&!loading&&<p className="py-20 text-center">没有符合条件的客户，试试放宽筛选。</p>}
+    {!items.length&&!unavailable.length&&!loading&&<p className="py-20 text-center">没有符合条件的客户，试试放宽筛选。</p>}
   </div>
 }

@@ -1,7 +1,7 @@
 import { phoneRestriction } from '@insurance-crm/shared';
 import { deskStorageKey, saveOrigin, type CallDraft } from '../lib/call-queue.js';
 import type { CallProgress } from '../lib/useCallQueue.js';
-import { batchKey, readAnchor, rememberAnchor, markProgress, readProgress, rowState, nextRow } from '../lib/desk-progress.js';
+import { batchKey, directDial, readAnchor, readAnchorPosition, rememberAnchor, markProgress, readProgress, rowState, nextRow } from '../lib/desk-progress.js';
 import { DeskBatch } from './DeskBatch.js';
 import { NewCustomer } from './NewCustomer.js';
 import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type DeskResponse, type FollowupView } from '@insurance-crm/shared';
@@ -77,7 +77,7 @@ export function DeskPage({
     setHidden(cols);
     try{localStorage.setItem('crm.v2.hidden',JSON.stringify(cols))}catch{/* transient */}
   }
-  const [original,setOriginal]=useState<{count:number;unavailable:number[]}|null>(null);
+  const [original,setOriginal]=useState<{count:number;active:number;unavailable:number[]}|null>(null);
   const [anchor,setAnchor]=useState(()=>readAnchor(location));
   const [history,setHistory]=useState(readProgress);
   const [hide,setHide]=useState<Set<string>>(()=>new Set());
@@ -87,11 +87,19 @@ export function DeskPage({
   const batch=batchKey(location);
   const states=new Map(items.map(c=>[c.id,rowState(c,history[batch],callDrafts)]));
   const scopeRef=useRef<HTMLDivElement>(null);
+  function selectRow(c:DeskCustomer){
+    rememberAnchor(location,c.id,c.original_position);
+    setAnchor(c.id);
+  }
   const onDialCustomer=(c:DeskCustomer)=>{
-    rememberAnchor(location,c.id);setAnchor(c.id);return onDial(c);
+    if(snapshot && (loading || error || loaded?.location!==location || !items.includes(c))){
+      onToast('请先刷新名单，重新核对号码。');
+      return false;
+    }
+    selectRow(c);return onDial(c);
   };
   const onQuickCall=(c:DeskCustomer,o?:QuickOutcome)=>{
-    rememberAnchor(location,c.id);setAnchor(c.id);onCall(c,o);
+    selectRow(c);onCall(c,o);
   };
   useEffect(()=>{
     if(!active)return;
@@ -113,13 +121,15 @@ export function DeskPage({
     setLoading(true);
     const t = window.setTimeout(async () => {
       try {
-        const res = snapshot ? await req<DeskResponse>('api/v1/screenings/'+snapshot.id+'/customers?offset='+offset+'&limit='+PAGE_SIZE)
+        const res = snapshot ? await req<DeskResponse>('api/v1/screenings/'+snapshot.id+'/customers?positions=original&offset='+offset+'&limit='+PAGE_SIZE)
           : await api.getDeskCustomers(toDeskParams(filters, offset, PAGE_SIZE));
         if (reqId !== reqRef.current) return;
-        setItems(res.items);
+        const fixed=snapshot && res.original_page;
+        setItems(snapshot && !fixed ? res.items.map(c=>({...c,phone_review:'unknown' as const})) : res.items);
         setLoaded({location,key:res.selection_key});
-        setTotal(res.total);
-        setOriginal(snapshot?{count:res.original_total??res.total,unavailable:res.unavailable_positions??[]}:null);
+        setTotal(fixed ? res.original_total??res.total : res.total);
+        setOriginal(snapshot?{count:res.original_total??res.total,active:res.total,
+          unavailable:fixed?(res.unavailable_positions??[]).filter(n=>n>offset && n<=offset+PAGE_SIZE):[]}:null);
         setViewCounts(res.view_counts);
         setError(null);
       } catch (err) {
@@ -164,7 +174,7 @@ export function DeskPage({
     if(customerId && customerId!==id)return;
     const target=next?nextRow(items,id,marked[batch],callDrafts):items.find(c=>c.id===id);
     if(target){
-      rememberAnchor(location,target.id);setAnchor(target.id);
+      selectRow(target);
       wantedFocus.current=target.id;
       if(customerId && next)onStepCustomer(target.id);
     }else if(next && items.some(c=>c.id===id)){
@@ -180,12 +190,14 @@ export function DeskPage({
       nextPage.current=false;
       const first=items.find(c=>!phoneRestriction(c)&&!states.get(c.id));
       if(!first){onStepCustomer(null);onToast('本页没有可继续拨打的客户。');return;}
-      rememberAnchor(location,first.id);setAnchor(first.id);wantedFocus.current=first.id;
+      selectRow(first);wantedFocus.current=first.id;
       if(customerId)onStepCustomer(first.id);
     }
     if(!wantedFocus.current || detailOpen)return;
     const id=wantedFocus.current;
-    const el=[...(scopeRef.current?.querySelectorAll<HTMLElement>('[data-customer-id]')??[])].find(n=>n.dataset.customerId===id);
+    const position=readAnchorPosition(location,id);
+    const el=[...(scopeRef.current?.querySelectorAll<HTMLElement>('[data-customer-id]')??[])].find(n=>n.dataset.customerId===id)
+      ?? (position && scopeRef.current?.querySelector<HTMLElement>('[data-unavailable-position="'+position+'"]'));
     if(el){
       wantedFocus.current=null;
       el.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -260,10 +272,21 @@ export function DeskPage({
       });
     },[onCloseCustomer,onToast]);
   const visible=listReady?items.filter(c=>!hide.has(c.id)):[];
+  const unavailable=snapshot && listReady && original ? original.unavailable : [];
+  function continueAfter(position:number) {
+    const target=visible.find(c=>(c.original_position??0)>position && directDial(c) && !states.get(c.id));
+    if(target){
+      selectRow(target);
+      wantedFocus.current=target.id;
+    }else if(offset+PAGE_SIZE<total){
+      nextPage.current=true;
+      onListChange({...location,offset:offset+PAGE_SIZE});
+    }else onToast('已到本批末尾，可核对待补录或返回名单。');
+  }
   const currentIndex=visible.findIndex(c=>c.id===customerId);
   function step(amount:number){
     const target=visible[currentIndex+amount];
-    if(target){rememberAnchor(location,target.id);setAnchor(target.id);onStepCustomer(target.id)}
+    if(target){selectRow(target);onStepCustomer(target.id)}
   }
   const from = !listReady || total===0 ? 0 : offset+1;
   const to = listReady ? Math.min(offset+PAGE_SIZE,total) : 0;
@@ -271,7 +294,7 @@ export function DeskPage({
     if (document.activeElement instanceof HTMLElement) {
       lastTriggerRef.current = document.activeElement;
     }
-    rememberAnchor(location,c.id);setAnchor(c.id);
+    selectRow(c);
     setSelected(c);
     setPointerEntry(pointer ? c.id : null);
     onCustomer(c.id);
@@ -334,9 +357,10 @@ export function DeskPage({
           onOpen={onScreening}
           onRefresh={()=>setReloadKey(k=>k+1)} onToast={onToast} />
         {snapshot && listReady && original && <div className="v2-drafts">
-          <span>原名单 {original.count} 位 · 当前在档 {total} 位</span>
-          {original.unavailable.length>0 && <span>暂不可用 {original.unavailable.length} 位 · 原序号 {original.unavailable.join('、')}</span>}
-          <span>本页可拨 {visible.filter(c=>!phoneRestriction(c)).length} 位</span>
+          <span>原名单 {original.count} 位 · 当前在档 {original.active} 位</span>
+          <span>本页可直拨 {visible.filter(directDial).length} 位</span>
+          {visible.some(c=>c.phone_review && !phoneRestriction(c)) &&
+            <span>本页待核号 {visible.filter(c=>c.phone_review && !phoneRestriction(c)).length} 位</span>}
         </div>}
         {listReady && fromTodayQuery?.selectionKey && loaded?.key !== fromTodayQuery.selectionKey && (
           <p role="status" className="px-4 py-2 text-[var(--muted-foreground)]">客户名单已更新，正在显示同一条件的当前结果。</p>
@@ -352,6 +376,7 @@ export function DeskPage({
           <>
             {presentation==='table'? <DeskTable
               items={visible} anchor={anchor} states={states} hidden={hidden}
+              unavailable={unavailable} onContinue={continueAfter}
               scrollRef={listRef}
               loading={loading}
               onOpen={openDrawer}
@@ -359,7 +384,7 @@ export function DeskPage({
               onDial={onDialCustomer}
               onChangeStage={handleChangeStage}
             />
-            :<DeskCardList items={visible} anchor={anchor} states={states} loading={loading} onOpen={openDrawer} onQuick={onQuickCall} onDial={onDialCustomer} />}
+            :<DeskCardList items={visible} unavailable={unavailable} onContinue={continueAfter} anchor={anchor} states={states} loading={loading} onOpen={openDrawer} onQuick={onQuickCall} onDial={onDialCustomer} />}
           </>
         )}
         <footer className="mt-auto flex h-[44px] shrink-0 items-center justify-between border-t border-[var(--card-border)] bg-[var(--background)] px-4 text-[12px] text-[color:var(--muted-foreground)] md:px-6">

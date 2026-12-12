@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { maskIdNo, normalizeIdNo, validateCnIdChecksum } from '@insurance-crm/shared';
+import { maskIdNo, normalizeIdNo, normalizePhone, validateCnIdChecksum } from '@insurance-crm/shared';
 
 export interface SealedIdRecord {
   encrypted: Buffer;
@@ -68,6 +68,13 @@ export class IdVault {
   hmac(plaintext: string): string {
     const norm = normalizeIdNo(plaintext);
     return crypto.createHmac('sha256', this.hmacKey).update(norm).digest('hex');
+  }
+
+  /** Compare numbers in a saved list without retaining old phone numbers. */
+  screeningPhoneMark(customer: { id: string; primary_phone: string | null }) {
+    return crypto.createHmac('sha256', this.hmacKey)
+      .update(JSON.stringify(['screening-phone-v1', customer.id, normalizePhone(customer.primary_phone)]))
+      .digest('hex');
   }
 
   seal(rawIdNo: string | null | undefined): SealedIdRecord | null {

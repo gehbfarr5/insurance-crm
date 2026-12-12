@@ -42,7 +42,8 @@ export type DeskCandidate = Pick<Customer,
 
 /** All reads for one result (including page details) use the same database snapshot. */
 export interface DeskReader {
-  candidates(query: DeskQuery, now: Date): Promise<DeskCandidate[]>;
+  candidates(query: DeskQuery, now: Date, includePhone?: boolean): Promise<DeskCandidate[]>;
+  phoneMark(customer: Pick<Customer, 'id' | 'primary_phone'>): string;
   facts(ids: string[], now: Date, range?: ContactRange): Promise<Map<string, CustomerFacts>>;
   activeIds(ids: string[]): Promise<string[]>;
   callStats(ids: string[]): Promise<Map<string, CallStats>>;
@@ -67,7 +68,7 @@ function contactRange(query: DeskQuery): ContactRange | undefined {
  * Outbound-call desk query: multi-dimension filtering (gender / age / premium / address /
  * call history / followup view) with call-count aggregation and plaintext ID for the authenticated advisor.
  */
-async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date) {
+async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date, includePhone = false) {
   const callFilter: CallFilter = (CALL_FILTERS as readonly string[]).includes(q.call_filter ?? '')
     ? (q.call_filter as CallFilter)
     : 'all';
@@ -82,7 +83,7 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date) {
   const business = windows(nowDate);
   const range = contactRange(q);
 
-  const all = await reader.candidates(q, nowDate);
+  const all = await reader.candidates(q, nowDate, includePhone);
 
   const text = q.query?.trim().toLowerCase();
   const textDigits = q.query?.replace(/\D/g, '') ?? '';
@@ -197,9 +198,9 @@ export async function campaignSelection(
 
 export async function deskSelection(store: CrmStore, query: DeskQuery) {
   return store.withDeskSnapshot(async reader => {
-    const { rows } = await matchingRows(reader, query, new Date());
+    const { rows } = await matchingRows(reader, query, new Date(), true);
     const ids = rows.map(row => row.customer.id);
-    return { ids, key: selectionKey(ids) };
+    return { ids, key: selectionKey(ids), phoneMarks: rows.map(row => reader.phoneMark(row.customer)) };
   });
 }
 
@@ -230,15 +231,26 @@ export async function queryDesk(store: CrmStore, q: DeskQuery): Promise<DeskResp
   });
 }
 
-/** A saved screening keeps the original members and their order; archived customers stay hidden. */
-export async function querySavedDesk(store: CrmStore, ids: string[], offset: number, limit: number): Promise<DeskResponse> {
+/** Legacy clients page over active people. The new desk pages over original positions, including gaps. */
+export async function querySavedDesk(store: CrmStore, ids: string[], offset: number, limit: number,
+  options: {phoneMarks?: string[] | null; originalPage?: boolean} = {}): Promise<DeskResponse> {
   return store.withDeskSnapshot(async reader => {
     const active = new Set(await reader.activeIds(ids));
     const positions = new Map(ids.map((id,i) => [id,i + 1]));
     const available = ids.filter(id => active.has(id));
-    const page = await renderPage(reader, available, offset, limit, new Date());
-    return { ...page, original_total:ids.length, unavailable_count:ids.length - available.length,
+    const pageIds = options.originalPage
+      ? ids.slice(offset,offset+limit).filter(id => active.has(id))
+      : available.slice(offset,offset+limit);
+    const page = await renderPage(reader, pageIds, 0, limit, new Date());
+    const marks = options.phoneMarks?.length === ids.length ? options.phoneMarks : null;
+    return { ...page, offset, total:available.length, original_page:options.originalPage,
+      original_total:ids.length, unavailable_count:ids.length - available.length,
       unavailable_positions: ids.flatMap((id,i) => active.has(id) ? [] : [i+1]),
-      items:page.items.map(c => ({...c, original_position:positions.get(c.id)})) };
+      items:page.items.map((c): DeskCustomer => {
+        const position = positions.get(c.id)!;
+        const mark = marks?.[position - 1];
+        return { ...c, original_position:position,
+          phone_review: !mark ? 'unknown' : mark !== reader.phoneMark(c) ? 'changed' : undefined };
+      }) };
   });
 }

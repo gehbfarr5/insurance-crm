@@ -36,7 +36,10 @@ export const EMPTY_CALL_STATS: CallStats = {
 };
 
 /** Customer row for the outbound-call desk (plaintext phone/ID, age and call stats included). */
-export type DeskCustomer = Customer & CallStats & { age: number | null; id_no: string | null; last_contact_at?: string | null; original_position?: number };
+export type DeskCustomer = Customer & CallStats & {
+  age: number | null; id_no: string | null; last_contact_at?: string | null; original_position?: number;
+  phone_review?: 'changed' | 'unknown';
+};
 
 export interface DeskResponse {
   selection_key?: string;
@@ -44,6 +47,7 @@ export interface DeskResponse {
   original_total?: number;
   unavailable_count?: number;
   unavailable_positions?: number[];
+  original_page?: boolean;
   items: DeskCustomer[];
   total: number;
   limit: number;

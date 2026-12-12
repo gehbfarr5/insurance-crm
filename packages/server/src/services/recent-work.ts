@@ -13,6 +13,7 @@ interface Snapshot extends SavedScreening {
   filters: DeskQuery;
   selection_key: string;
   customer_ids: string[];
+  phone_marks: string[] | null;
 }
 
 type SnapshotRow = Omit<Snapshot,'created_at'|'count'> & { created_at: string | Date };
@@ -97,18 +98,18 @@ export class RecentWorkService {
       const {rows} = await this.pool.query<SnapshotRow>('SELECT * FROM crm_saved_screenings WHERE id=$1',[input.id]);
       if (rows[0]) return check(fromDb(rows[0]));
     } else if (this.memory.has(input.id)) return check(this.memory.get(input.id)!);
-    const {key,ids} = await deskSelection(this.store, input.filters);
+    const {key,ids,phoneMarks} = await deskSelection(this.store, input.filters);
     if (key !== input.selection_key) throw new ConflictError('筛选结果已经改变，请刷新后核对人数，再保存');
     if (!ids.length) throw new ValidationError('当前没有符合条件的客户');
     if (this.pool) {
-      const {rows} = await this.pool.query<SnapshotRow>('INSERT INTO crm_saved_screenings (id, actor_id,name,filters,selection_key,customer_ids) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING *',
-        [input.id,actor,input.name,input.filters,key,ids]);
+      const {rows} = await this.pool.query<SnapshotRow>('INSERT INTO crm_saved_screenings (id, actor_id,name,filters,selection_key,customer_ids,phone_marks) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING *',
+        [input.id,actor,input.name,input.filters,key,ids,phoneMarks]);
       if (rows.length) return summary(fromDb(rows[0]));
       return check(await this.snapshot(input.id,actor));
     }
     const previous = this.memory.get(input.id);
     if (previous) return check(previous);
-    const item = { ...input, actor_id:actor, customer_ids:ids, count:ids.length, created_at:new Date().toISOString() };
+    const item = { ...input, actor_id:actor, customer_ids:ids, phone_marks:phoneMarks, count:ids.length, created_at:new Date().toISOString() };
     this.memory.set(input.id,item);
     return summary(item);
   }

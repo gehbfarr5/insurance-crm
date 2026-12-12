@@ -1,16 +1,18 @@
 import type { DeskCustomer } from '@insurance-crm/shared';
 import { Star } from 'lucide-react';
 import { fmtMoney } from '../lib/format.js';
-import { CallSummary, DialLink, FollowupStageCell, QuickActions, type QuickOutcome } from './DeskTable.js';
+import { deskRows } from '../lib/desk-progress.js';
+import { CallSummary, DialLink, FollowupStageCell, QuickActions, UnavailableRow, type QuickOutcome } from './DeskTable.js';
 
 export function DeskCardList({
-  items, anchor, states,
+  items, anchor, states, unavailable, onContinue,
   loading,
   onOpen,
   onQuick,
   onDial,
 }: {
   items: DeskCustomer[]; anchor:string|null;states:Map<string,string>;
+  unavailable:number[];onContinue:(position:number)=>void;
   loading: boolean;
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
@@ -21,7 +23,11 @@ export function DeskCardList({
       className={`v2-card-scroll space-y-2.5 px-3.5 py-3 min-h-0 flex-1 overflow-y-auto ${loading ? 'opacity-60 transition-opacity duration-120' : 'transition-opacity duration-120'}`}
       aria-busy={loading}
     >
-      {items.map((c) => {
+      {deskRows(items,unavailable).map((c) => {
+        if(typeof c==='number')return <article key={'gap-'+c} data-unavailable-position={c}
+          className="rounded-lg border border-[var(--card-border)] p-3.5">
+          <UnavailableRow position={c} onContinue={onContinue}/>
+        </article>;
         const bio = [c.gender !== '未知' ? c.gender : '', c.age != null ? `${c.age}岁` : ''].filter(Boolean).join(' · ');
         return (
           <article
@@ -69,7 +75,7 @@ export function DeskCardList({
           </article>
         );
       })}
-      {items.length === 0 && !loading && (
+      {items.length === 0 && !unavailable.length && !loading && (
         <div className="py-16 text-center text-[color:var(--muted-foreground)]">没有符合条件的客户，试试切换视图或放宽筛选</div>
       )}
     </div>

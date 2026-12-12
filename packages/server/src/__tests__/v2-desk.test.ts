@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-async function add(name:string, data:Partial<Pick<Customer,'birthday'|'visit_priority'|'tags'|'age_override'>> = {}) {
+async function add(name:string, data:Partial<Pick<Customer,'birthday'|'visit_priority'|'tags'|'age_override'|'primary_phone'>> = {}) {
   const created = await store.createCustomer({source_type:'manual', name, ...data},actor);
   if (!created.created) throw new Error('Expected synthetic profile');
   return created.customer;
@@ -136,6 +136,52 @@ describe('R08–R11 · 顾问业务口径',() => {
     expect(phoneRestriction({...b,primary_phone:'0000'})).toContain('暂停');
     expect(phoneRestriction({...c,primary_phone:'0000'})).toBeNull();
     expect(phoneRestriction(c)).toContain('号码');
+  });
+
+  it('T12 keeps all 100 positions across pages, with 97 reachable numbers and 96 eligible for direct dialing',async()=>{
+    const work=new RecentWorkService(store);
+    const filters={query:'外呼快照样本'};
+    for(let i=1;i<=100;i++){
+      const number=String(i).padStart(3,'0');
+      await add(filters.query+number,{primary_phone:'10000000'+number});
+    }
+    const list=await queryDesk(store,{...filters,limit:100});
+    const input={id:randomUUID(),name:'固定顺序',selection_key:list.selection_key!,filters};
+    const summary=await work.save(input,actor.actorId);
+    expect(summary.count).toBe(100);
+    expect(summary).not.toHaveProperty('phone_marks');
+    const saved=await work.snapshot(input.id,actor.actorId);
+    expect(saved.customer_ids).toEqual(list.items.map(c=>c.id));
+    expect(saved.phone_marks).toHaveLength(100);
+
+    const at=(position:number)=>list.items[position-1]!;
+    await store.deleteCustomer(at(38).id,actor);
+    await store.updateCustomer(at(39).id,{expected_version:at(39).version,tags:['暂停电话']},actor);
+    await store.updateCustomer(at(50).id,{expected_version:at(50).version,primary_phone:null},actor);
+    await store.updateCustomer(at(51).id,{expected_version:at(51).version,primary_phone:'10000000999'},actor);
+    await store.logInteraction(at(52).id,{channel:'phone',outcome:'rejected',summary:'只谢绝上次活动'},actor);
+    await store.updateCustomer(at(53).id,{expected_version:at(53).version,address:'新地址'},actor);
+
+    expect(await work.save(input,actor.actorId)).toEqual(summary);
+    const retry=await work.snapshot(input.id,actor.actorId);
+    expect(retry.phone_marks).toEqual(saved.phone_marks);
+    const page=(offset:number)=>querySavedDesk(store,retry.customer_ids,offset,50,{phoneMarks:retry.phone_marks,originalPage:true});
+    const [first,second]=await Promise.all([page(0),page(50)]);
+    expect(first).toMatchObject({original_total:100,original_page:true,total:99,unavailable_positions:[38]});
+    expect(first.items).toHaveLength(49);
+    expect(second.items[0]).toMatchObject({id:at(51).id,original_position:51,phone_review:'changed'});
+    const rows=[...first.items,...second.items];
+    expect(rows.map(c=>[c.original_position,c.id])).toEqual(
+      saved.customer_ids.map((id,i)=>[i+1,id]).filter(([n])=>n!==38));
+    const available=rows.filter(c=>!phoneRestriction(c));
+    expect(available).toHaveLength(97);
+    expect(available.filter(c=>c.phone_review).map(c=>c.original_position)).toEqual([51]);
+    const direct=available.filter(c=>!c.phone_review);
+    expect(direct).toHaveLength(96);
+    expect(direct.find(c=>c.id===at(52).id)?.ever_rejected).toBe(true);
+    expect(direct.some(c=>c.id===at(53).id)).toBe(true);
+    const legacy=await querySavedDesk(store,saved.customer_ids,50,2,{phoneMarks:null,originalPage:true});
+    expect(legacy.items.map(c=>c.phone_review)).toEqual(['unknown','unknown']);
   });
 
   it('uses China civil dates, rejects impossible birthdays and excludes one-way reminders and attendance',()=>{

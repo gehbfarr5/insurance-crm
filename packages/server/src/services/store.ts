@@ -1108,6 +1108,7 @@ export class InMemoryDemoStore implements CrmStore {
     return read({
       facts:async (_ids,now,range) => memoryFacts(snapshot,policyFlags,tasks,now,range),
       candidates: async () => [...active.values()],
+      phoneMark: customer => this.vault.screeningPhoneMark(customer),
       activeIds: async ids => ids.filter(id => active.has(id)),
       callStats: async ids => {
         const members = new Set(ids);
@@ -2556,7 +2557,7 @@ export class PostgresStore implements CrmStore {
 
   withDeskSnapshot<T>(read: (reader: DeskReader) => Promise<T>): Promise<T> {
     return this.db.transaction(tx =>
-      read(postgresDeskReader(tx, row => ({ ...mapCustomerRow(row), id_no: this.decryptId(row.id_no_encrypted) }))),
+      read(postgresDeskReader(tx, row => ({ ...mapCustomerRow(row), id_no: this.decryptId(row.id_no_encrypted) }), this.vault)),
       { isolationLevel: 'repeatable read', accessMode: 'read only' });
   }
 
@@ -3423,7 +3424,7 @@ export class PostgresStore implements CrmStore {
       const query = tx.select().from(campaignMembers);
       const members = params.campaign_id
         ? await query.where(eq(campaignMembers.campaign_id,params.campaign_id)) : await query;
-      const reader = postgresDeskReader(tx, row => ({...mapCustomerRow(row),id_no:null}));
+      const reader = postgresDeskReader(tx, row => ({...mapCustomerRow(row),id_no:null}), this.vault);
       const {page,selected} = await campaignSelection(reader,params,members.map(mapCampaignMemberRow));
       if (!page.length) return [];
       const rows = await tx.select().from(customers).where(inArray(customers.id,page));

@@ -4,7 +4,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import {CallResultInputSchema} from '@insurance-crm/shared';
 import {api,req} from '../src/api.js';
 import {CallRecorder} from '../src/components/CallRecorder.js';
-import {newCall,type CallDraft} from '../src/lib/call-queue.js';
+import {changeCall,newCall,type CallDraft} from '../src/lib/call-queue.js';
 import {DEFAULT_FILTERS} from '../src/lib/desk-filters.js';
 
 vi.mock('../src/api.js',async orig=>{
@@ -79,6 +79,26 @@ describe('外呼登记的实际提交路径',()=>{
     expect(callbacks.change).toHaveBeenLastCalledWith(expect.objectContaining({id:d.id,pending:true,requestId:expect.any(String)}));
     expect(callbacks.close).not.toHaveBeenCalled();
     expect(callbacks.saved).not.toHaveBeenCalled();
+  });
+  it('同一分钟内选择秒数不同的原通话，保留补充内容，只写原编号，手动改时则清空匹配',async()=>{
+    const draft={...newCall(c,'connected',origin),occurred:'2026-12-12T01:01:02.000Z',summary:'回电时间已确认'};
+    const selected=changeCall(draft,{interactionId,annotation:draft.summary,outcome:'connected',occurred:'2026-12-12T01:01:35.100Z'});
+    expect(selected).toMatchObject({interactionId,annotation:draft.summary,occurred:'2026-12-12T01:01:35.100Z'});
+    const edited=changeCall(selected,{occurred:'2026-12-12T01:01:36.000Z'});
+    expect(edited.interactionId).toBeUndefined();
+    expect(edited.annotation).toBeUndefined();
+
+    const row={id:interactionId,customer_id:c.id,channel:'phone'};
+    vi.mocked(api.annotateCall).mockImplementationOnce(async (interaction_id,id,text)=>{
+      const annotation={interaction_id,id,text};
+      vi.mocked(api.getCustomer360).mockResolvedValueOnce({interactions:[row],interaction_annotations:[annotation]} as unknown as Awaited<ReturnType<typeof api.getCustomer360>>);
+      return annotation;
+    });
+    const callbacks=form(selected,'保存补充');
+    await vi.waitFor(()=>expect(callbacks.close).toHaveBeenCalledWith(expect.objectContaining({interactionId,verified:true}),false));
+    expect(api.annotateCall).toHaveBeenCalledWith(interactionId,expect.any(String),draft.summary,c.id);
+    expect(api.getCustomer360).toHaveBeenCalledWith(c.id,interactionId);
+    expect(req).not.toHaveBeenCalled();
   });
   it('补充旧通话时将当前客户编号传给服务端，禁止跨人补充',async()=>{
     const d={...newCall(c,'connected',origin),interactionId,annotation:'已核对'};

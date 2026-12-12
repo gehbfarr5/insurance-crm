@@ -1,6 +1,7 @@
 import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { businessDay, type CallStats, type Customer, type Followup } from '@insurance-crm/shared';
 import type { DbClient } from '../db/client.js';
+import type { IdVault } from '../crypto/id-vault.js';
 import { customers } from '../db/schema.js';
 import type { DeskReader } from './desk.js';
 import { factFor, type ContactRange, type CustomerFacts } from './desk-facts.js';
@@ -55,11 +56,13 @@ type PhoneStatsRow = Omit<CallStats, 'last_call_at'> & { customer_id: string; la
 export function postgresDeskReader(
   db: Pick<DbClient, 'select' | 'execute'>,
   mapCustomer: (row: typeof customers.$inferSelect) => Customer & {id_no: string | null},
+  vault: IdVault,
 ): DeskReader {
   const active = and(eq(customers.status, 'active'), isNull(customers.deleted_at));
   return {
     facts: (ids,now,range) => postgresFacts(db,ids,now,range),
-    async candidates(q, now) {
+    phoneMark: customer => vault.screeningPhoneMark(customer),
+    async candidates(q, now, includePhone) {
       const where = [active];
       const text = q.query?.trim().toLowerCase();
       const addr = q.address_query?.trim().toLowerCase();
@@ -100,7 +103,7 @@ export function postgresDeskReader(
         tags: customers.tags, rapport_tag: customers.rapport_tag,
         age_override: customers.age_override, total_premium: customers.total_premium,
         next_followup_at: customers.next_followup_at, visit_priority: customers.visit_priority,
-        primary_phone: text ? customers.primary_phone : sql<null>`null`,
+        primary_phone: text || includePhone ? customers.primary_phone : sql<null>`null`,
         address: text || addr ? customers.address : sql<null>`null`,
         manual_summary: text ? customers.manual_summary : sql<null>`null`,
       }).from(customers).where(and(...where));

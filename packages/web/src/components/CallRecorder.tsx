@@ -3,13 +3,17 @@ import { ArrowRight, CalendarDays, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, ApiRequestError, req } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
+import { eventKey } from '../lib/today-date.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
 import { callLabels, changeCall, followupRequest, fortnight, replies, type CallDraft, type CallOutcome, type Reply } from '../lib/call-queue.js';
 import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
 
 type Candidate = Pick<Interaction,'id'|'occurred_at'|'outcome'>;
 type Preview = {status:'ready'|'already_recorded'|'needs_review';customer?:PersonRef;interaction?:Candidate;candidates?:Candidate[]};
-const format=(s:string, dateOnly=false)=>new Date(s).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',...(dateOnly?{}:{hour:'2-digit',minute:'2-digit'})});
+const format=(s:string, dateOnly=false, seconds=false)=>new Date(s).toLocaleString('zh-CN',{
+  timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',
+  ...(dateOnly?{}:{hour:'2-digit',minute:'2-digit',second:seconds?'2-digit':undefined}),
+});
 const message=(e:unknown)=>e instanceof Error?e.message:String(e);
 const campaignTitle=(c:CampaignListItem)=>c.name+' · '+(c.event_date?format(c.event_date):'时间待定');
 
@@ -27,7 +31,7 @@ function Dates(){
     <strong>{format(range.from,true)} – {format(new Date(Date.parse(range.to)-1).toISOString(),true)} · 北京时间</strong>
     {error || result?.status==='unavailable'? <p role="alert">日历未读全，空档未知。{error||result?.message}</p>
       : !result ? <p role="status">正在核对工作日历…</p> :
-      result.items.length ? <ol>{result.items.slice().sort((a,b)=>a.start.localeCompare(b.start)).map(e=><li key={e.id}>
+      result.items.length ? <ol>{result.items.slice().sort((a,b)=>a.start.localeCompare(b.start)).map(e=><li key={eventKey(e)}>
         <time>{format(e.start,e.all_day)}{e.all_day?' 全天':' – '+format(e.end).split(' ').pop()}</time>
         <span>{e.title}{e.status.toLowerCase()==='cancelled'?' · 已取消':''}{e.location?' · '+e.location:''}</span>
       </li>)}</ol>:<p>工作日历这两周暂无已登记的安排。</p>}
@@ -172,7 +176,8 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
             onChange={e=>patch(isOpen?{annotation:e.target.value}:{summary:e.target.value})}/>
         </label>
         {candidates.map(c=><button key={c.id} className={btn} onClick={()=>{setExpand(true);patch({interactionId:c.id,annotation:d.summary,outcome:c.outcome as CallOutcome,occurred:c.occurred_at,...(c.outcome==='no_answer'?{members:[]}: {})})}}>
-          补充原通话 · {format(c.occurred_at)} · {callLabels[c.outcome as CallOutcome]??c.outcome}
+          补充原通话 · {format(c.occurred_at,false,true)} 北京时间 · {callLabels[c.outcome as CallOutcome]??c.outcome}
+          {candidates.length>1 && ' · 编号末六位 '+c.id.slice(-6)}
         </button>)}
         {isOpen && !linked && !d.annotation?.trim() && <button className={btn} onClick={()=>onClose({...d,verified:true})}>沿用原通话，不新增记录</button>}
         {d.person && (d.outcome||d.interactionId) && <>

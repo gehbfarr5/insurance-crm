@@ -42,7 +42,8 @@ export function registerRecentWorkRoutes(v1: FastifyInstance, store: CrmStore, p
   v1.post('/screenings',human((req,actor)=>work.save(save.parse(req.body),actor)));
   v1.get('/screenings/:id/customers',human(async(req,actor)=>{
     const list=await work.snapshot(params.parse(req.params).id,actor);
-    const page=z.object({offset,limit:z.coerce.number().int().min(1).max(200).default(50)}).parse(req.query);
-    return querySavedDesk(store,list.customer_ids,page.offset,page.limit);
+    const page=z.object({offset,positions:z.literal('original').optional(),limit:z.coerce.number().int().min(1).max(200).default(50)}).parse(req.query);
+    return querySavedDesk(store,list.customer_ids,page.offset,page.limit,
+      {phoneMarks:list.phone_marks,originalPage:page.positions==='original'});
   }));
 }

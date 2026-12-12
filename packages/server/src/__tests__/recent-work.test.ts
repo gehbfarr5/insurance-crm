@@ -59,6 +59,10 @@ describe('advisor work report',()=>{
       expect((await save({...input,id:randomUUID()})).statusCode).toBe(409);
       const saved=await get<DeskResponse>('/screenings/'+input.id+'/customers');
       expect(saved.items.map(c=>c.id)).toEqual([one]);
+      const original=await get<DeskResponse>('/screenings/'+input.id+'/customers?positions=original');
+      expect(original).toMatchObject({original_page:true,original_total:1,items:[{id:one,original_position:1}]});
+      expect(original.items[0].phone_review).toBeUndefined();
+      expect(original).not.toHaveProperty('phone_marks');
       expect((await get<RecentWork>('/recent-work')).week.screenings).toBe(1);
       expect((await app.inject({method:'GET',url:prefix+'/screenings/'+input.id+'/customers',headers:{authorization:'Bearer '+options.human_b}})).statusCode).toBe(404);
       expect((await app.inject({method:'GET',url:prefix+'/recent-work',headers:{authorization:'Bearer '+options.agent}})).statusCode).toBe(403);

@@ -38,8 +38,10 @@ export function changeCall(d:CallDraft, value:Partial<CallDraft>):CallDraft {
   const changedPerson='person' in value && (value.person?.id!==d.person?.id || value.person?.phone!==d.person?.phone);
   if(changedPerson) return {...newCall(value.person??null), id:d.id, occurred:d.occurred};
   const changedTime='occurred' in value && d.occurred!==value.occurred;
-  const reset=changedTime ? {interactionId:undefined,annotation:undefined,annotationId:undefined,annotated:false} : {};
-  return {...d,...value,...reset,requestId:undefined};
+  const changedMatch='interactionId' in value && value.interactionId!==d.interactionId;
+  // Clear the prior match first. Choosing a candidate sets its exact time and ID together.
+  const reset=changedTime || changedMatch ? {interactionId:undefined,annotation:undefined,annotationId:undefined,annotated:false} : {};
+  return {...d,...reset,...value,requestId:undefined};
 }
 export function decodeQueue(raw:string|null):CallDraft[] {
   if (!raw) return [];
