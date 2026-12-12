@@ -13,7 +13,11 @@ RUN pnpm install --frozen-lockfile
 COPY packages/ packages/
 COPY scripts/ scripts/
 
-RUN pnpm build
+# Optional dual UI release. Before the build, supply the pinned source with
+# git archive --format=tar f5a8916 > packages/web/classic-source.tar
+# and set --build-arg CRM_CLASSIC_REQUIRED=true.
+ARG CRM_CLASSIC_REQUIRED=false
+RUN pnpm build && node scripts/classic-web.mjs merge
 
 FROM node:22-alpine AS runner
 WORKDIR /app

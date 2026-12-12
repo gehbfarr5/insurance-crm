@@ -162,11 +162,11 @@
 /* Input Area + Animated Rotating Example Placeholder */
 .today-input-wrap {
   position: relative;
-  min-block-size: 48px;
+  min-block-size: 47px;
 }
 .today-placeholder-layer {
   position: absolute;
-  inset: 4px 6px auto 6px;
+  inset: 2px 6px auto 6px;
   z-index: 1;
   pointer-events: none;
   display: flex;
@@ -205,10 +205,10 @@
   z-index: 2;
   display: block;
   inline-size: 100%;
-  min-block-size: 48px;
+  min-block-size: 47px;
   max-block-size: min(180px, 33dvh);
   border: 0;
-  padding: 4px 6px;
+  padding: 2px 6px 3px;
   outline: 0;
   resize: none;
   background: transparent;

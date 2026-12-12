@@ -35,6 +35,7 @@ import {
   TOKEN_STORAGE_KEY,
   ApiRequestError,
 } from './api.js';
+import { ClassicWorkspace } from './components/ClassicWorkspace.js';
 import { BottomToastHost } from './components/BottomToastHost.js';
 const KjgxCapsule = lazy(async()=>({default:(await import('./components/KjgxPanel.js')).KjgxCapsule}));
 const KjgxPanel = lazy(async()=>({default:(await import('./components/KjgxPanel.js')).KjgxPanel}));
@@ -80,6 +81,8 @@ export function App() {
   useEffect(() => {
     const reset = (event: Event) => {
       clearDialSession();
+      for (const key of ['crm.classic.pendingCall', 'crm.classic.intake', 'crm.classic.composer']) sessionStorage.removeItem(key);
+      localStorage.removeItem('crm_desk_filters_classic');
       sessionStorage.removeItem('crm.v1.intake');
       sessionStorage.removeItem('crm.v2.task-drafts');
       sessionStorage.removeItem('crm.v1.composer');
@@ -432,7 +435,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     {
       label: '常规与连接',
       items: [
-        { id: 'all', label: '连接与同步', keywords: '全部 概览 常规 general', icon: SlidersHorizontal },
+        { id: 'all', label: '连接与同步', keywords: '全部 概览 常规 外观 工作区 版本 经典版 旧版 1.8.2 general', icon: SlidersHorizontal },
         { id: 'ai', label: '自然语言整理', keywords: 'ai 模型 llm provider', icon: Sparkles },
         { id: 'kjgx', label: '科技个险回写', keywords: 'kjgx 回写 队列 指纹', icon: RefreshCw },
       ],
@@ -446,6 +449,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       ],
     },
   ];
+  const hasDrafts = () => Boolean(callDrafts.length || todayQuery.text.trim() ||
+    ['crm.v1.composer', 'crm.v2.task-drafts', 'crm.classic.pendingCall', 'crm.classic.composer']
+      .some(key => sessionStorage.getItem(key)));
   const sq = settingsSearch.trim().toLowerCase();
   const activeSettingsTitle =
     settingsNavGroups.flatMap((g) => g.items).find((i) => i.id === settingsSection)?.label ?? '连接与同步';
@@ -516,8 +522,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                   type="button"
                   className="ac-settings-nav-item"
                   onClick={() => {
-                    const unsaved=callDrafts.length||todayQuery.text.trim()||sessionStorage.getItem('crm.v1.composer')||sessionStorage.getItem('crm.v2.task-drafts');
-                    if(!unsaved||window.confirm('退出登录会清除此设备上的待补录和未提交草稿。确定退出？'))clearBearerToken();
+                    if(!hasDrafts()||window.confirm('退出登录会清除此设备上的待补录和未提交草稿。确定退出？'))clearBearerToken();
                   }}
                 >
                   <LogOut size={15} strokeWidth={2} aria-hidden="true" />
@@ -551,6 +556,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                       <option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option>
                     </select>
                   </label>}
+                  {settingsSection === 'all' && <ClassicWorkspace hasDrafts={hasDrafts()} />}
                   <ConnectionDetails active={page === 'sync'} section={settingsSection} />
                   <SyncPage
                     sync={syncStatus}
@@ -802,6 +808,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         onToast={toast}
       />}
 
+      <Suspense fallback={null}>
       {!cachedOnly && (aiOpen||chatVisited) && <QuickAgentOverlay
         open={aiOpen}
         onExpand={()=>navigateTo('assistant')} onStartIntake={setIntake}
@@ -822,6 +829,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         onOpenIntake={(initialText) => { if (!cachedOnly) setIntake(initialText ? { text: initialText } : {}); }}
       />}
 
+      </Suspense>
       <WorkspaceSearch open={searchOpen&&!cachedOnly} onClose={()=>setSearchOpen(false)} onPick={choose}/>
       </Suspense>
       <BottomToastHost />

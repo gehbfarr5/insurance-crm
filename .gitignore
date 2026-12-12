@@ -27,3 +27,7 @@ migration-reports/
 /docs/muse-writing-standards-2026-12-02.md
 
 __pycache__/
+
+# Optional, generated 1.8.2 workspace assets
+/packages/web/classic-dist/
+/packages/web/classic-source.tar
