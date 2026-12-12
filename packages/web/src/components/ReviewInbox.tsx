@@ -1,4 +1,6 @@
-import { ChevronRight, FileInput, GitCompareArrows, Phone, RefreshCw, ScrollText, Settings2, Smartphone } from 'lucide-react';
+import { Asterisk, ChevronRight, FileInput, GitCompareArrows, Phone, RefreshCw, ScrollText, Settings2, Smartphone } from 'lucide-react';
+import type { AgentProposal } from '@insurance-crm/shared';
+import { AgentProposalReview, isClosed, sourceLabel, statusLabels } from './AgentProposalReview.js';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { AppleDeliveryList, ImportStagingItem, KjgxWritebackJob, SyncConflict } from '@insurance-crm/shared';
 import { req, type KjgxWorkerStatusResponse, type SyncStatusResponse } from '../api.js';
@@ -10,6 +12,8 @@ import { ImportReviewIntake } from './ImportReviewIntake.js';
 import './inbox.css';
 
 interface Props {
+  linkedProposal?:string;
+  clearLink?:(value:undefined)=>void;
   entryId?:string;
   positions?:Map<string,InboxPosition>;
   callDrafts: CallDraft[];
@@ -20,10 +24,10 @@ interface Props {
   onCustomer: (id:string)=>void;
 }
 
-const labels = {all:'全部', calls:'待补录', imports:'导入待审', conflicts:'资料冲突', logs:'写入回执', jobs:'科技个险'};
+const labels = {all:'全部', calls:'待补录', proposals:'外部建议', imports:'导入待审', conflicts:'资料冲突', logs:'写入回执', jobs:'科技个险'};
 type Group = keyof typeof labels;
 export type InboxPosition = {group:Group; record?:string};
-const icons = {calls:Phone, imports:FileInput, conflicts:GitCompareArrows, logs:ScrollText, jobs:Smartphone};
+const icons = {calls:Phone, proposals:Asterisk, imports:FileInput, conflicts:GitCompareArrows, logs:ScrollText, jobs:Smartphone};
 const fields:Record<string,string> = {name:'姓名',fullName:'姓名',phones:'电话',primary_phone:'主号码',phone:'电话',
   birthday:'生日',address:'地址',company:'单位',company_or_occupation:'单位',gender:'性别',note:'备注',carddav_etag:'原卡版本'};
 const origin = {excel_upload:'名单导入', legacy_812_migration:'旧档迁移', family_card_ocr:'家庭卡', agent_note_extract:'笔记提取'};
@@ -40,10 +44,10 @@ function display(v:unknown):string {
   return String(v);
 }
 
-type Feed<T> = { data?:T; error?:string; revision:number };
+type Feed<T> = { data?:T; error?:string; revision:number|string };
 // Each source can fail independently. Never show a previous response as an
 // actionable list after a refresh, including during the render before useEffect.
-function useSource<T>(path:string, revision:number):Feed<T> {
+function useSource<T>(path:string, revision:number|string):Feed<T> {
   const [snapshot,setSnapshot] = useState<Feed<T>>({revision:-1});
   useEffect(()=>{
     const controller=new AbortController();
@@ -198,7 +202,7 @@ export function ConflictRecord({row,onCustomer,onSettings,sourceRef,...controls}
   </RecordRow>;
 }
 
-export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,onCustomer,entryId,positions}:Props) {
+export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onChanged,onToast,onSettings,onCustomer,entryId,positions}:Props) {
   // Keep a location in the workspace only. Decisions and row data must be reloaded.
   const saved=entryId ? positions?.get(entryId) : undefined;
   const [group,setGroup]=useState<Group>(saved?.group ?? 'all');
@@ -217,11 +221,23 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
     };
   }
   const [epoch,setEpoch]=useState(0);
+  const [proposalEpoch,refreshProposals]=useState(0);
+  const [review,setReview]=useState<AgentProposal>();
+  const proposals=useSource<{proposals:AgentProposal[]}>('assistant/proposals',[entryId,epoch,proposalEpoch].join('/'));
+  const suggestions=proposals.data?.proposals??[];
   const [importEpoch,refreshImports]=useState(0);
   const [conflictEpoch,refreshConflicts]=useState(0);
   const [logEpoch,refreshLogs]=useState(0);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
+  useEffect(()=>{
+    if(!linkedProposal || !proposals.data || review)return;
+    const target=proposals.data.proposals.find(row=>row.proposal_id===linkedProposal);
+    setGroup('proposals');
+    setNotice(target?'':'当前账户未找到这条建议，请核对来源和登录身份。');
+    setReview(target);
+    clearLink?.(undefined);
+  },[linkedProposal,proposals.data,clearLink,review]);
   const lock=useRef(false);
   const logSection=useRef<HTMLDivElement>(null);
   const drafts=useSource<ImportStagingItem[]>('staging?status=pending_review',epoch+importEpoch);
@@ -239,7 +255,7 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
     row.open=true;
     row.querySelector('summary')?.focus({preventScroll:true});
     row.scrollIntoView({block:'nearest',inline:'nearest'});
-  },[drafts.data,conflicts.data,jobs.data]);
+  },[drafts.data,conflicts.data,jobs.data,proposals.data]);
   function reload() {
     setEpoch(v=>v+1);
     setNotice('');
@@ -303,6 +319,7 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
     return feeds.every(f=>f.data!==undefined) ? String(n)+(more?'+':'') : '…';
   }
   counts.imports=count([drafts],staging.length);
+  counts.proposals=count([proposals],suggestions.filter(row=>!isClosed(row)).length);
   counts.conflicts=count([conflicts],open.length);
   counts.logs=count([pending,blocked,google,reminders],logItems.length+alerts.length,moreLogs);
   counts.jobs=count([jobs,worker],tasks.length+problems.length);
@@ -314,7 +331,7 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
     if(left<0 || left+button.offsetWidth>strip.clientWidth){
       strip.scrollLeft+=left+(button.offsetWidth-strip.clientWidth)/2;
     }
-  },[group,counts.calls,counts.imports,counts.conflicts,counts.logs,counts.jobs]);
+  },[group,counts.calls,counts.proposals,counts.imports,counts.conflicts,counts.logs,counts.jobs]);
   const show=(id:Group)=>group==='all'||group===id;
   const controls={busy,apply:decide};
   const settings=<button type="button" className="crm-link" onClick={navigation().onSettings}>查看连接与队列</button>;
@@ -342,6 +359,21 @@ export function ReviewInbox({callDrafts,onResume,onChanged,onToast,onSettings,on
       </div>)}
     </Section>
 
+    <Section visible={show('proposals')} group="proposals" aside={<span className="inbox-meta">含保顾助手草稿</span>}>
+      <Source label="助手建议" feed={proposals} retry={reload}/>
+      {proposals.data && !suggestions.some(row=>!isClosed(row)) && <p className="inbox-empty">暂无待核对的建议</p>}
+      {suggestions.filter(row=>group==='proposals'||!isClosed(row)).map(row=>{
+        const links=navigation('proposals:'+row.proposal_id);
+        return <RecordRow key={row.proposal_id} sourceRef={links.sourceRef} name={row.customer_name}
+          detail={sourceLabel(row.connection)+' · '+time(row.created_at)} status={statusLabels[row.status]}>
+          <p className="inbox-note">{row.original.text}</p>
+          <button type="button" className={btn} onClick={()=>setReview(row)}>{isClosed(row)?'查看处理结果':'核对建议'}</button>
+          <button type="button" className="crm-link" onClick={()=>links.onCustomer(row.customer_id)}>查看客户档案</button>
+        </RecordRow>;
+      })}
+    </Section>
+    {review && <AgentProposalReview key={review.proposal_id} initial={review} onChanged={onChanged}
+      onClose={()=>{setReview(undefined);refreshProposals(v=>v+1)}} onCustomer={navigation('proposals:'+review.proposal_id).onCustomer}/>}
     <Section visible={show('imports')} group="imports">
       <ImportReviewIntake onToast={onToast} onChanged={()=>{refreshImports(v=>v+1);onChanged();}}/>
       <Source label="导入待审" feed={drafts} retry={reload}/>

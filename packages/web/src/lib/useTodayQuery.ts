@@ -1,5 +1,5 @@
 import type { TodayQueryRequest, TodayQueryResult } from '@insurance-crm/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
 import { req } from '../api.js';
 import type { PersonRef } from '../components/CustomerPicker.js';
 
@@ -37,7 +37,7 @@ type QueryState =
 
 export function useTodayQuery() {
   const [composer, setComposer] = useState<Composer>({ text: '', mentions: [] });
-  const [files, setFiles] = useState<AttachedFile[]>([]);
+  const [files, replaceFiles] = useState<AttachedFile[]>([]);
   const filesRef = useRef(files);
   filesRef.current = files;
   const focusComposer = useRef(false);
@@ -46,9 +46,11 @@ export function useTodayQuery() {
   }, []);
 
   function setText(text: string) {
+    dismiss();
     setComposer(prev => editComposer(prev, text));
   }
   function setMentions(change: (prev: Mention[]) => Mention[]) {
+    dismiss();
     setComposer(prev => ({ ...prev, mentions: change(prev.mentions) }));
   }
   function clearComposer() {
@@ -94,11 +96,15 @@ export function useTodayQuery() {
     }
   }
 
-  function dismiss() {
+  const dismiss = useCallback(() => {
     pending.current?.controller.abort();
     pending.current = null;
-    setState({ status: 'idle' });
-  }
+    setState(state => state.status==='idle' ? state : {status:'idle'});
+  }, []);
+  const setFiles = useCallback((change:SetStateAction<AttachedFile[]>) => {
+    dismiss();
+    replaceFiles(change);
+  }, [dismiss]);
 
   return { ...composer, setText, setMentions, files, setFiles, filesRef, clearComposer,
     prefill, focusComposer, state, run, dismiss };

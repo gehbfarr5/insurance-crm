@@ -1,0 +1,164 @@
+{
+  "localDate": "2026-12-13 Asia/Shanghai",
+  "system": "macOS 27.2.1 arm64",
+  "driver": "Node.js 24.18.0",
+  "scope": "Isolated CLI processes, synthetic identities, in-process memory CRM, no cloud model or production accounts.",
+  "generator": {
+    "clientIds": 10,
+    "tests": 3,
+    "result": "PASS"
+  },
+  "clients": [
+    {
+      "date": "2026-12-12T18:47:48.825Z",
+      "target": "memory CRM",
+      "client": "codex",
+      "version": "codex-cli 0.172.0",
+      "result": "Codex app-server tool call; no model turn",
+      "methods": [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/call"
+      ],
+      "advertised": [
+        "customer_brief",
+        "find_customers",
+        "open_followups",
+        "proposal_status",
+        "propose_followup"
+      ],
+      "authenticated": true,
+      "transport": "PASS",
+      "mock": "PASS",
+      "offBeforeAndAfter": 401,
+      "lastSeen": true,
+      "revocation": "PASS"
+    },
+    {
+      "date": "2026-12-12T18:47:49.052Z",
+      "target": "memory CRM",
+      "client": "claude-code",
+      "version": "2.1.332 (Claude Code)",
+      "result": "MCP health check",
+      "methods": [
+        "server/discover",
+        "tools/list"
+      ],
+      "advertised": [
+        "customer_brief",
+        "find_customers",
+        "open_followups",
+        "proposal_status"
+      ],
+      "authenticated": true,
+      "transport": "PASS",
+      "mock": "PASS",
+      "offBeforeAndAfter": 401,
+      "lastSeen": true,
+      "revocation": "PASS"
+    },
+    {
+      "date": "2026-12-12T18:47:50.210Z",
+      "target": "memory CRM",
+      "client": "gemini",
+      "version": "0.71.1",
+      "result": "MCP health check",
+      "methods": [
+        "initialize",
+        "notifications/initialized",
+        "ping"
+      ],
+      "authenticated": true,
+      "transport": "PASS",
+      "mock": "PASS",
+      "offBeforeAndAfter": 401,
+      "lastSeen": true,
+      "revocation": "PASS"
+    },
+    {
+      "date": "2026-12-12T18:47:50.467Z",
+      "target": "memory CRM",
+      "client": "antigravity",
+      "version": "1.5.30",
+      "result": "MCP only; ACP model session BLOCKED (Authentication required)",
+      "methods": [
+        "server/discover",
+        "tools/list",
+        "notifications/roots/list_changed"
+      ],
+      "advertised": [
+        "customer_brief",
+        "find_customers",
+        "open_followups",
+        "proposal_status"
+      ],
+      "authenticated": true,
+      "transport": "PASS",
+      "mock": "PASS",
+      "offBeforeAndAfter": 401,
+      "lastSeen": true,
+      "revocation": "PASS"
+    },
+    {
+      "date": "2026-12-12T18:47:52.114Z",
+      "target": "memory CRM",
+      "client": "openclaw",
+      "version": "OpenClaw 2026.12.10 (0f68edc)",
+      "result": "OpenClaw probe, 4 tools; local health-state persistence BLOCKED",
+      "methods": [
+        "server/discover",
+        "tools/list"
+      ],
+      "advertised": [
+        "customer_brief",
+        "find_customers",
+        "open_followups",
+        "proposal_status"
+      ],
+      "authenticated": true,
+      "transport": "PASS",
+      "mock": "PASS",
+      "offBeforeAndAfter": 401,
+      "lastSeen": true,
+      "revocation": "PASS"
+    }
+  ],
+  "scenarios": [
+    {
+      "client": "codex",
+      "tools": 5,
+      "deliveries": 10,
+      "proposals": 1,
+      "calls": 1,
+      "replies": 2,
+      "reusedTasks": 1,
+      "externalSync": false,
+      "reviewUrlMatched": true,
+      "receipt": "verified",
+      "scenario": "PASS"
+    },
+    {
+      "client": "codex",
+      "source": "legacy MUSE protocol replay",
+      "reusedCalls": 1,
+      "annotations": 1,
+      "originalPreserved": true,
+      "replies": 2,
+      "reusedTasks": 1,
+      "receipt": "verified",
+      "scenario": "PASS"
+    }
+  ],
+  "notVerified": [
+    "Production deployment and accounts",
+    "Real OAuth authorization",
+    "Codex Desktop",
+    "Claude Desktop and mobile",
+    "ChatGPT Web",
+    "MUSE client",
+    "Bailian",
+    "Dify",
+    "Model turns and real customer data"
+  ]
+}

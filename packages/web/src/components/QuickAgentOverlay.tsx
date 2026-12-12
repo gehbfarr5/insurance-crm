@@ -9,10 +9,14 @@ import {AgentSendButton} from './AgentSendButton.js';
 import {IntakePanel, type IntakeStart} from './IntakePanel.js';
 import {chosenProvider, providerKey, useProviderAvailability, type Provider} from './ProviderChoice.js';
 import {QueryContent} from './TodayAgent.js';
+import {assistantIntent, type AssistantSession} from '../lib/assistant.js';
+import {AssistantActions} from './AssistantActions.js';
 
 interface Props {
   open: boolean;
   query: TodayQuery;
+  session?:AssistantSession;
+  currentId?:string;
   disabled: boolean;
   onClose: () => void;
   onEvent: (event: CalendarEntry) => void;
@@ -29,7 +33,7 @@ interface Props {
 
 export function QuickAgentOverlay({
   open,query,disabled,onClose,onEvent,onCustomer,onScreening,onCalendar,onNavigate,
-  onQuickCall,onOpenIntake,onStartIntake,onExpand,onSaved,
+  onQuickCall,onOpenIntake,onStartIntake,onExpand,onSaved,session,currentId,
 }:Props) {
   const {ref,close}=useDialogControl(open,onClose);
   const field=useRef<HTMLTextAreaElement>(null);
@@ -76,6 +80,8 @@ export function QuickAgentOverlay({
   const queryLimit=!looksLikeWriteIntent(text) && payload.length>600;
   function submit(){
     if(!canSend || queryLimit)return;
+    const intent=assistantIntent(text,mentions.length>1?undefined:mentions[0]?.id??currentId??session?.selected?.customer_id);
+    if(intent&&session){dismiss();session.start(intent);return;}
     if(looksLikeWriteIntent(text)) write();
     else void run({text:payload,provider});
   }
@@ -99,6 +105,7 @@ export function QuickAgentOverlay({
               <button disabled={disabled || occupied} className="today-quick-pill" onClick={()=>fill('查一下未来两周有哪些日程')}><CalendarDays size={14}/>查日程</button>
               <button disabled={disabled || occupied} className="today-quick-pill" onClick={()=>fill('筛选近七天没有外呼的客户')}><UsersRound size={14}/>筛客户</button>
             </div>
+            <AssistantActions query={query} session={session} currentId={currentId} disabled={disabled}/>
           </div>}
           {state.status!=='idle' && <p className="agent-message">{state.request.text}</p>}
           {editor.busy && <p>正在整理，稍后请核对原文…</p>}

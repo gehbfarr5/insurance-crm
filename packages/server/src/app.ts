@@ -1,3 +1,6 @@
+import { registerAssistantMcp } from './routes/assistant-mcp.js';
+import { AgentService } from './services/agent-service.js';
+import { AssistantConnectionsStore, type AssistantOptions } from './services/assistant-connections.js';
 import type {Pool} from 'pg';
 import {AppleDeliveryJournal} from './services/apple-deliveries.js';
 import {ContactDeliveryWorker} from './services/contact-delivery.js';
@@ -40,6 +43,7 @@ export interface BuildAppOptions {
   databaseUrl?: string;
   authMode?: 'bearer' | 'dev';
   agentKeys?: Record<string, string>;
+  assistant?: AssistantOptions;
   expectedBundleHash?: string;
   icloudTransport?: IcloudMcpTransport;
   cardDav?: CardDavTransport;
@@ -209,6 +213,19 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   const kjgxService = new KjgxWritebackService(store, opts.expectedBundleHash ?? process.env.KJGX_EXPECTED_BUNDLE_HASH ?? '');
   await kjgxService.hydrateFromStore();
 
+  let connections:AssistantConnectionsStore;
+  try {
+    connections=new AssistantConnectionsStore(opts.assistant,poolForWork,keyMap,authMode,[
+      opts.notesWorkerToken,opts.notesBridgeToken,opts.remindersBridgeToken,process.env.CRM_INTAKE_WORKER_TOKEN,
+      process.env.CRM_NOTES_WORKER_TOKEN,process.env.PYICLOUD_BRIDGE_TOKEN,process.env.ICLOUD_ACCESS_KEY,
+      process.env.CRM_MODEL_KEY,process.env.CRM_DEEPSEEK_API_KEY,process.env.CRM_MODEL_WORKER_TOKEN,
+    ]);
+  } catch(error) {
+    remindersSync.stopAutoSync();
+    if(pgPoolEnd)await pgPoolEnd();
+    throw error;
+  }
+  const assistant={connections,service:new AgentService(store,poolForWork)};
   const app = Fastify({ logger: opts.logger ?? false });
   await app.register(cors, { origin: true });
   registerHealthRoutes(app, poolForWork);
@@ -249,11 +266,12 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   planner.startQueue(interval);
   contactWorker.start(interval);
   campaignWorker.start(interval);
-  registerApiRoutes(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,
+  registerApiRoutes(app, { assistant,store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,
     todayQueryPrompt:preferred=>opts.todayQueryPrompt??configuredJsonPrompt(preferred),deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
   const { version: serverVersion } = JSON.parse(
     fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
   ) as { version: string };
+  registerAssistantMcp(app, connections, assistant.service, serverVersion);
   registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap, planner, serverVersion });
 
   // Serve built React PWA when present
@@ -262,7 +280,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   if (fs.existsSync(webDist)) {
     await app.register(fastifyStatic, { root: webDist, prefix: '/' });
     app.setNotFoundHandler(async (req, reply) => {
-      if (req.url.startsWith('/api/') || req.url.startsWith('/crm-mcp')) {
+      if (req.url.startsWith('/api/') || req.url.startsWith('/crm-mcp') || req.url.startsWith('/crm-agent-mcp') || req.url.startsWith('/.well-known/')) {
         return reply.code(404).send({ error: 'NOT_FOUND' });
       }
       return reply.sendFile('index.html');

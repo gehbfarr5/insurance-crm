@@ -1,3 +1,4 @@
+import { registerAssistantRoutes, type AssistantDeps } from './assistant.js';
 import { InvalidCallChoice, MissingCallChoice, StaleCallChoice } from '../services/call-workflows.js';
 import type {Pool} from 'pg';
 import type {IntakeJournal} from '../services/intake-journal.js';
@@ -99,6 +100,7 @@ function handleRouteError(err: unknown, reply: FastifyReply) {
 export function registerApiRoutes(
   app: FastifyInstance,
   deps: {
+    assistant: AssistantDeps;
     store: CrmStore;
     icloudSync: IcloudSyncService;
     remindersSync: RemindersSyncService;
@@ -142,6 +144,7 @@ export function registerApiRoutes(
     });
 
     const actorOf = (req: FastifyRequest) => (req as FastifyRequest & { crmActor: ActorContext }).crmActor;
+    registerAssistantRoutes(v1,deps.assistant,actorOf,handleRouteError,deps.todayQueryPrompt);
     registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError,
       input => runTodayQuery(input, store, deps.planner, deps.todayQueryPrompt));
     registerAppleDeliveryRoutes(v1,deps.deliveries,deps.contactWorker,deps.campaignWorker,icloudSync,remindersSync,actorOf,handleRouteError);

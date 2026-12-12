@@ -8,3 +8,5 @@ export * from './crm-workflow.js';
 export * from './recent-work.js';
 export * from './apple-delivery.js';
 export * from './today-query.js';
+export * from './agent.js';
+export * from './assistant-connections.js';

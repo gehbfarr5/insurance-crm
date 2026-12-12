@@ -51,6 +51,8 @@ import { pushToast } from './lib/toast-bus.js';
 import { btnPrimary, inputCls } from './lib/ui.js';
 import { todayScreeningToDeskFilters } from './lib/desk-filters.js';
 import { useTodayQuery } from './lib/useTodayQuery.js';
+import { useAssistantSession } from './lib/assistant.js';
+import { readAnchor, readAnchorPosition } from './lib/desk-progress.js';
 import { useWorkspaceNavigation, workspaceBackLabel, type DeskLocation, type TodayLocation } from './lib/workspace-navigation.js';
 
 import { WorkspaceSearch, type SearchTarget } from './components/WorkspaceSearch.js';
@@ -65,6 +67,8 @@ const IntakePanel = lazy(async () => ({default:(await import('./components/Intak
 const ReviewInbox = lazy(async () => ({default:(await import('./components/ReviewInbox.js')).ReviewInbox}));
 const TaskPanel = lazy(async () => ({default:(await import('./components/TaskPanel.js')).TaskPanel}));
 const QuickAgentOverlay = lazy(async () => ({default:(await import('./components/QuickAgentOverlay.js')).QuickAgentOverlay}));
+const AssistantWorkspace = lazy(async()=>({default:(await import('./components/AssistantWorkspace.js')).AssistantWorkspace}));
+const AssistantConnectionsPanel = lazy(async()=>({default:(await import('./components/AssistantConnections.js')).AssistantConnectionsPanel}));
 
 type NavId = Extract<SearchTarget,{kind:'page'}>['page'];
 const assistant = { page: 'assistant' } as const;
@@ -116,6 +120,21 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [todayVisited, setTodayVisited] = useState(false);
   const [deskVisited, setDeskVisited] = useState(page==='desk');
   const inboxPositions = useRef(new Map<string, InboxPosition>());
+  const [linkedProposal,setLinkedProposal]=useState<string>();
+  // A link identifies a suggestion only. Resolve it in the signed-in advisor's inbox.
+  useEffect(()=>{
+    if(auth!=='ok' || showCall)return;
+    function openLink(){
+      const match=/^#inbox\/proposal\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.exec(window.location.hash);
+      if(!match)return;
+      window.history.replaceState(window.history.state,'',window.location.pathname+window.location.search);
+      setLinkedProposal(match[1].toLowerCase());
+      open({page:'inbox'});
+    }
+    openLink();
+    window.addEventListener('hashchange',openLink);
+    return ()=>window.removeEventListener('hashchange',openLink);
+  },[auth,showCall,open]);
   const profileDrafts = useRef(new Map<string, ProfileDraft>());
   const [taskOpen, setTaskOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -136,12 +155,15 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   useEffect(()=>{if(page==='desk')setDeskVisited(true)},[page]);
   const lastToday = useRef<TodayLocation>(todayHome.location);
   const todayQuery = useTodayQuery();
+  const session=useAssistantSession();
   useEffect(() => {
     if (todayActive) setTodayVisited(true);
   }, [todayActive]);
   const lastDesk = useRef(initialDesk);
   const lastLiveDesk = useRef<DeskLocation>(initialDesk.screening ? {...initialDesk,screening:null,offset:0,fromTodayQuery:undefined}:initialDesk);
   const listLocation = route.page === 'desk' ? route.list : lastDesk.current;
+  const lastAnchor=page==='assistant'?readAnchor(listLocation):null;
+  const lastPosition=lastAnchor?readAnchorPosition(listLocation,lastAnchor):undefined;
   useLayoutEffect(() => {
     if (route.page === 'today') lastToday.current = route.location;
     if (route.page !== 'desk') return;
@@ -218,7 +240,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google'>('all');
+  const [settingsSection, setSettingsSection] = useState<'all' | 'ai' | 'agents' | 'kjgx' | 'contacts' | 'reminders' | 'google'>('all');
   const [settingsSearch, setSettingsSearch] = useState('');
   const [appearance,setAppearance]=useState(()=>localStorage.getItem('crm.appearance')??'system');
   useLayoutEffect(()=>{
@@ -474,7 +496,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const settingsNavGroups: ReadonlyArray<{
     label: string;
     items: ReadonlyArray<{
-      id: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google';
+      id: 'all' | 'ai' | 'agents' | 'kjgx' | 'contacts' | 'reminders' | 'google';
       label: string;
       keywords: string;
       icon: typeof Settings;
@@ -485,6 +507,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       items: [
         { id: 'all', label: '连接与同步', keywords: '全部 概览 常规 外观 工作区 版本 经典版 旧版 1.8.2 general', icon: SlidersHorizontal },
         { id: 'ai', label: '自然语言整理', keywords: 'ai 模型 llm provider', icon: Sparkles },
+        { id: 'agents', label: '外部助手', keywords: 'agent mcp muse codex claude chatgpt gemini openclaw 百炼 dify antigravity', icon: Asterisk },
         { id: 'kjgx', label: '科技个险回写', keywords: 'kjgx 回写 队列 指纹', icon: RefreshCw },
       ],
     },
@@ -497,7 +520,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       ],
     },
   ];
-  const hasDrafts = () => Boolean(profileDrafts.current.size || callDrafts.length || todayQuery.text.trim() || todayQuery.mentions.length || todayQuery.files.length ||
+  const hasDrafts = () => Boolean(profileDrafts.current.size || Object.keys(session.drafts).length || callDrafts.length || todayQuery.text.trim() || todayQuery.mentions.length || todayQuery.files.length ||
     ['crm.v1.composer', 'crm.v2.task-drafts', 'crm.classic.pendingCall', 'crm.classic.composer']
       .some(key => sessionStorage.getItem(key)));
   const sq = settingsSearch.trim().toLowerCase();
@@ -612,6 +635,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     </select>
                   </label>}
                   {settingsSection === 'all' && <ClassicWorkspace hasDrafts={hasDrafts()} />}
+                  {settingsSection==='agents'?<AssistantConnectionsPanel/>:<>
                   <ConnectionDetails active={page === 'sync'} section={settingsSection} />
                   <SyncPage
                     sync={syncStatus}
@@ -619,6 +643,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     onToast={toast}
                     onChanged={() => { void refreshMeta(); void refreshSync(); }}
                   />
+                  </>}
                 </div>
               )}
             </div>
@@ -729,7 +754,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       </div>}
       <main className="crm-content" data-workspace={workspace}>
         {currentPage==='assistant'&&<div className="today-workspace v2-assistant">
-          <TodayAgent query={todayQuery} disabled={cachedOnly}
+          <TodayAgent query={todayQuery} disabled={cachedOnly} session={session}
+            continueLabel={' · '+(listLocation.screening?.name??'实时筛选')+(lastPosition?' · 第 '+lastPosition+' 位':'')}
             onEvent={(event)=>open({page:'today',location:{view:'home',detail:{kind:'event',event}}})}
             onCustomer={customer} onCalendar={date=>open({page:'today',location:{view:'calendar',date}})}
             onScreening={(filters,selectionKey)=>open({page:'desk',customerId:null,
@@ -741,7 +767,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onNewTask={()=>setTaskOpen(true)}
             onPending={()=>navigateTo('inbox')} pendingCount={callDrafts.length} onOpenIntake={setIntake} onSaved={changed}/>
         </div>}
-        {currentPage==='inbox'&&<ReviewInbox entryId={entryId} positions={inboxPositions.current} callDrafts={callDrafts} onResume={resumeCall} onChanged={()=>{changed();void refreshMeta()}}
+        {currentPage==='inbox'&&<ReviewInbox linkedProposal={linkedProposal} clearLink={setLinkedProposal} entryId={entryId} positions={inboxPositions.current} callDrafts={callDrafts} onResume={resumeCall} onChanged={()=>{changed();void refreshMeta()}}
           onToast={toast} onSettings={()=>navigateTo('sync')} onCustomer={customer}/>}
         {(todayActive || todayVisited) && <div hidden={!todayActive}>
           <TodayPage
@@ -855,6 +881,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       <Suspense fallback={null}>
       {!cachedOnly && (aiOpen||chatVisited) && <QuickAgentOverlay
         open={aiOpen}
+        session={session} currentId={route.page==='desk'?route.customerId??undefined:undefined}
         onExpand={()=>navigateTo('assistant')} onStartIntake={setIntake}
         query={todayQuery}
         disabled={cachedOnly}
@@ -874,6 +901,10 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       />}
 
       </Suspense>
+      {!cachedOnly && session.launch && <Suspense fallback={null}>
+        <AssistantWorkspace query={todayQuery} session={session} onChanged={()=>{changed();void refreshMeta()}}
+          onCustomer={id=>{session.close();setAiOpen(false);customer(id)}}/>
+      </Suspense>}
       <WorkspaceSearch open={searchOpen&&!cachedOnly} onClose={closeSearch} onPick={choose}/>
       </Suspense>
       <BottomToastHost />

@@ -14,6 +14,13 @@ import {
 } from '../today-cache.js';
 
 const token = 'synthetic-browser-token';
+it('only invalidates business records after a human assistant confirmation',()=>{
+  const prefix='api/v1/assistant/';
+  for(const path of ['customer_brief','propose_followup','proposals/id/preview','proposals/id/reject','interpret','workflow']){
+    expect(affectedTodayParts(prefix+path,'POST')).toEqual([]);
+  }
+  expect(affectedTodayParts(prefix+'proposals/id/confirm','POST')).toEqual(['campaigns','tasks','memos','reminders','recentWork']);
+});
 const now = () => new Date().toISOString();
 const monday = '2026-12-07',
   tuesday = '2026-12-08',

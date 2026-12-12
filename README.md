@@ -1,13 +1,22 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **当前版本**　`v2.0.1` 限定试用 · [改动记录](./CHANGELOG.md) · [验证与回退](docs/crm-2.0.1-verification.md)
+> **当前分支**　`2.1.0-dev.1` 本地开发 · **线上基线**　`v2.0.1` 限定试用 · [改动记录](./CHANGELOG.md) · [验证与回退](docs/crm-2.0.1-verification.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.1 开发版 · 内置助手与外部 Agent
+
+从助手「查客户」查看最近一次外呼、最近有效联系和已有承诺。可在「整理跟进」核对原通话、逐场答复和原待办。提到多位客户时重新选人。关闭窗口不自动保存，未提交文字仅留在当前工作区。
+
+「设置 → 外部助手」分别管理各端查询和建议权限。客户查找与摘要共用业务规则，外部只返回限定字段。顾问在「待核对 → 外部建议」确认，回到原连接查处理结果。新入口 `/crm-agent-mcp` 与旧 `/crm-mcp` 隔离，旧连接继续按原有配置运行。
+
+- [十种客户端、OAuth 与 Dify 接入](docs/agent-connect.md) · [客户端实测记录](docs/agent-connect.results.json)
+- [本地验证、数据库变动与回退](docs/assistant-verification.md)
 
 ## CRM 2.0 工作区
 

@@ -8,6 +8,10 @@ const readinessQuery = {
   // The subqueries check the same schema and column privileges as the runtime, without reading customer data.
   text: `SELECT
       (SELECT count(*) FROM crm_schema_migrations WHERE name = ANY($1::text[])) = cardinality($1::text[]) AS migrated,
+      (SELECT mode FROM crm_assistant_connections LIMIT 0),
+      (SELECT expires_at FROM crm_agent_claims LIMIT 0),
+      (SELECT owner FROM crm_agent_selections LIMIT 0),
+      (SELECT generation FROM crm_agent_proposals LIMIT 0),
       (SELECT version FROM customers LIMIT 0),
       (SELECT id FROM interactions LIMIT 0),
       (SELECT version FROM followups LIMIT 0),
@@ -29,11 +33,13 @@ const readinessQuery = {
       (SELECT bool_and(has_table_privilege(current_user, relation, 'INSERT'))
          FROM unnest($2::text[]) AS relation)
       AND (SELECT bool_and(has_table_privilege(current_user, relation, 'UPDATE'))
-         FROM unnest($3::text[]) AS relation) AS writable`,
-  values: [crmMigrations, ['customers', 'interactions', 'followups', 'external_links', 'kjgx_writeback_jobs',
+         FROM unnest($3::text[]) AS relation)
+      AND has_table_privilege(current_user, 'crm_agent_selections', 'DELETE')
+      AND has_table_privilege(current_user, 'crm_agent_claims', 'DELETE') AS writable`,
+  values: [crmMigrations, ['crm_agent_claims', 'crm_assistant_connections', 'crm_agent_selections', 'crm_agent_proposals', 'customers', 'interactions', 'followups', 'external_links', 'kjgx_writeback_jobs',
     'audit_logs', 'crm_intake_drafts', 'crm_intake_receipts', 'crm_apple_deliveries',
     'crm_saved_screenings', 'crm_interaction_receipts', 'crm_call_members', 'crm_followup_links',
-    'crm_workflow_receipts', 'campaign_members'], ['customers', 'campaign_members', 'crm_call_members', 'followups', 'external_links',
+    'crm_workflow_receipts', 'campaign_members'], ['crm_agent_claims', 'crm_assistant_connections', 'crm_agent_proposals', 'customers', 'campaign_members', 'crm_call_members', 'followups', 'external_links',
     'kjgx_writeback_jobs', 'crm_intake_drafts', 'crm_intake_receipts', 'crm_apple_deliveries']],
   query_timeout: queryTimeoutMs,
 };

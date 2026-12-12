@@ -41,6 +41,8 @@ import { AgentSendButton } from './AgentSendButton.js';
 import { IntakePanel, intakeDraftSummaries, type IntakeStart } from './IntakePanel.js';
 import { composeText, looksLikeWriteIntent, TEXT_LIMIT } from '../lib/intake-draft.js';
 import { useAgentDraft } from '../lib/useAgentDraft.js';
+import { assistantIntent, type AssistantSession } from '../lib/assistant.js';
+import { AssistantActions, CommitmentLinks } from './AssistantActions.js';
 import './today-workspace.css';
 import { chosenProvider, providerKey, useProviderAvailability, type Provider } from './ProviderChoice.js';
 
@@ -92,6 +94,8 @@ type PopoverKind = null | 'plus' | 'mention' | 'skills' | 'model';
 
 type Props = {
   query: TodayQuery;
+  session?: AssistantSession;
+  continueLabel?:string;
   disabled: boolean;
   onEvent: (event: CalendarEntry, trigger: MouseEvent<HTMLButtonElement>) => void;
   onCustomer: (id: string) => void;
@@ -409,6 +413,8 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
   function handleSubmit() {
     if (!canSend || unavailable || state.status==='loading') return;
     setOpenPop(null);
+    const intent=!files.length&&assistantIntent(text,mentions.length>1?undefined:mentions[0]?.id??actions.session?.selected?.customer_id);
+    if(intent&&actions.session){dismiss();actions.session.start(intent);return;}
     if (looksLikeWriteIntent(text) || files.some(f=>f.textExcerpt)) runWritePreview();
     else void run({text:payload,provider});
   }
@@ -830,11 +836,12 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
           if(hasText)runWritePreview();
           else if(actions.onOpenIntake){actions.onOpenIntake({person:mentions.length===1?mentions[0]:undefined,people:mentions.length>1?mentions:undefined});resetContext();}
           else {setText('记一笔跟进');field.current?.focus();}
-        }}><NotebookPen size={14}/>记跟进</button>
+        }}><NotebookPen size={14}/>记一笔</button>
         <button className="today-quick-pill" disabled={disabled} onClick={()=>actions.onDesk?actions.onDesk():actions.onScreening({})}><Filter size={14}/>筛客户</button>
         <button className="today-quick-pill" disabled={disabled} onClick={()=>actions.onCalendar(dayKey(new Date()))}><CalendarDays size={14}/>查日程</button>
         {actions.onNewTask && <button className="today-quick-pill" disabled={disabled} onClick={actions.onNewTask}><CheckSquare size={14}/>建待办</button>}
       </div>
+      <AssistantActions query={query} session={actions.session} disabled={disabled||editor.busy||dictating||state.status==='loading'}/>
       {disabled && <p className="today-meta today-query-offline">联网后可查询和整理记录。</p>}
       {unavailable && <p className="crm-error" role="alert">{activeProviderLabel} · {availability(provider).message}。请切换整理方式或选用手动整理。</p>}
       {overflow>0 && <p className="crm-error" role="alert">每次最多附 6 个文件，另有 {overflow} 个文件未添加。</p>}
@@ -890,7 +897,8 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
       {(actions.onContinue || actions.onToday || drafts.length>0) && (
         <section className="assistant-recent">
           <h2>继续工作</h2>
-          {actions.onContinue && <button disabled={disabled} onClick={actions.onContinue}><History size={16}/>继续上次名单<ChevronRight size={15}/></button>}
+          {!disabled&&actions.session&&<CommitmentLinks session={actions.session}/>}
+          {actions.onContinue && <button disabled={disabled} onClick={actions.onContinue}><History size={16}/><span className="truncate">继续上次名单{actions.continueLabel}</span><ChevronRight size={15}/></button>}
           {actions.onPending && !!actions.pendingCount && <button disabled={disabled} onClick={actions.onPending}><NotebookPen size={16}/>通话待补录 · {actions.pendingCount}<ChevronRight size={15}/></button>}
           {actions.onOpenIntake && drafts.map(d=><button key={d.id} disabled={disabled} onClick={()=>actions.onOpenIntake?.({resume:d.id})}>
             <FileText size={16}/><span className="truncate">继续草稿 · {d.title} · {d.status}</span><ChevronRight size={15}/>
