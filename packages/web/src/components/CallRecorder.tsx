@@ -103,11 +103,20 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
       const append=original && next.annotation?.trim();
       const attach=!!next.members?.length || !!next.next;
       if(original&&!append&&!attach)throw new Error('请填写补充内容、选择场次或下一步。');
-      processing={...next,pending:true,requestId:next.requestId??crypto.randomUUID(),annotationId:append?next.annotationId??crypto.randomUUID():undefined};
+      // A pending 1.8.2 call has only the source receipt. Keep that retry contract
+      // even if the first readback after upgrading is interrupted again.
+      const legacy=next.pending && !next.requestId && !original && !attach;
+      processing={...next,pending:true,requestId:legacy?undefined:next.requestId??crypto.randomUUID(),annotationId:append?next.annotationId??crypto.randomUUID():undefined};
       onChange(processing);
       let interactionId=original;
       let followupId:string|undefined;
-      if(!original || attach){
+      if(legacy && next.outcome){
+        const result=await api.logInteraction(c.id,{crm_only:true,channel:'phone',source_call_id:next.id,
+          occurred_at:next.occurred,outcome:next.outcome,summary:next.summary.trim()||callLabels[next.outcome]});
+        accepted=true;
+        if(result.interaction.customer_id!==c.id)throw new Error('旧版通话与原客户不符，请核对。');
+        interactionId=result.interaction.id;
+      }else if(!original || attach){
         const result=await req<{interaction:Interaction;followup?:Followup}>('api/v1/customers/'+c.id+'/call-results',{
           method:'POST',body:JSON.stringify(followupRequest(processing))
         });

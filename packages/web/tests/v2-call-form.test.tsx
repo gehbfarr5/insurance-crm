@@ -9,7 +9,7 @@ import {DEFAULT_FILTERS} from '../src/lib/desk-filters.js';
 
 vi.mock('../src/api.js',async orig=>{
   const real=await orig<typeof import('../src/api.js')>();
-  return {...real,req:vi.fn(),api:{...real.api,getCustomer360:vi.fn(),annotateCall:vi.fn()}};
+  return {...real,req:vi.fn(),api:{...real.api,getCustomer360:vi.fn(),annotateCall:vi.fn(),logInteraction:vi.fn()}};
 });
 afterEach(()=>vi.resetAllMocks());
 const c={id:crypto.randomUUID(),name:'模拟客户',phone:'10000000006'};
@@ -62,6 +62,25 @@ describe('外呼登记的实际提交路径',()=>{
     expect(post.next).toBeUndefined();
     expect(api.getCustomer360).toHaveBeenCalledWith(c.id,interactionId);
     expect(callbacks.close).toHaveBeenCalledWith(expect.objectContaining({id:d.id,verified:true,interactionId}),true);
+  });
+  it('1.8.2 未读回的登记在升级和再次中断后均沿用旧回执，不创建第二次通话',async()=>{
+    const d={...newCall(c,'no_answer'),pending:true};
+    const row={id:interactionId,customer_id:c.id,channel:'phone',outcome:'no_answer',summary:'未接'};
+    vi.mocked(api.logInteraction).mockResolvedValue({interaction:row} as Awaited<ReturnType<typeof api.logInteraction>>);
+    vi.mocked(api.getCustomer360).mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({interactions:[row]} as unknown as Awaited<ReturnType<typeof api.getCustomer360>>);
+    const first=form(d,'按原编号核对');
+    await vi.waitFor(()=>expect(api.getCustomer360).toHaveBeenCalledTimes(1));
+    expect(first.close).not.toHaveBeenCalled();
+    const retry=first.change.mock.calls[0]![0] as CallDraft;
+    expect(retry.requestId).toBeUndefined();
+    const second=form(retry,'按原编号核对');
+    await vi.waitFor(()=>expect(second.close).toHaveBeenCalledTimes(1));
+    expect(api.logInteraction).toHaveBeenCalledTimes(2);
+    for(const args of vi.mocked(api.logInteraction).mock.calls)expect(args).toEqual([c.id,{
+      source_call_id:d.id,channel:'phone',summary:'未接',outcome:'no_answer',occurred_at:d.occurred,crm_only:true,
+    }]);
+    expect(req).not.toHaveBeenCalled();
   });
   it('号码指向他人时不保存或推进',async()=>{
     vi.mocked(req).mockResolvedValue({status:'ready',customer:{id:crypto.randomUUID()}});
