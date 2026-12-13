@@ -13,6 +13,7 @@ StateDirectory=insurance-crm-model
 StateDirectoryMode=0700
 WorkingDirectory=/var/lib/insurance-crm-model
 Environment=HOME=/var/lib/insurance-crm-model LANG=C.UTF-8
+Environment=CRM_AGY_MODEL=claude-sonnet-5-5-low
 LoadCredential=worker.json:/etc/insurance-crm/model-worker.json
 ExecStartPre=/bin/sh -ec '/opt/insurance-crm-model/agy login --status >/dev/null 2>&1'
 RuntimeDirectory=insurance-crm-model
