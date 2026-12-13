@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import time
@@ -28,13 +29,23 @@ def post(url, token, body, timeout=20):
         return json.loads(response.read(500000))
 
 
+def agy_model_args():
+    # Only the service owner selects the model. Never accept it from a queued job.
+    model = os.environ.get("CRM_AGY_MODEL")
+    if model is None:
+        return []
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model):
+        raise ValueError("Invalid CRM_AGY_MODEL")
+    return ["--model", model]
+
+
 def draft(cfg, job):
     if job["provider"] == "antigravity":
         settings = {"historySize": 0, "allowNonWorkspaceAccess": False, "permissions": {"allow": [], "deny": [
             f"{tool}(*)" for tool in ("command", "mcp", "read_file", "write_file", "read_url", "execute_url")
         ]}}
         # Customer text travels on stdin. Only fixed program arguments appear in process listings.
-        args = [cfg["agy"], "--input-format", "stream-json",
+        args = [cfg["agy"], *agy_model_args(), "--input-format", "stream-json",
                 "--sandbox", "--disable-slash-commands", "--output-format", "stream-json",
                 "--print-timeout", "68s", "--settings", json.dumps(settings)]
         # Deployed together with the API. The server supplies the exact shared destination list.
@@ -49,10 +60,12 @@ def draft(cfg, job):
         envelope = next(event["result"] for event in events if event.get("event") == "result")
         if envelope.get("status") != "SUCCESS":
             raise RuntimeError("CLI returned no draft")
-        raw = envelope["response"].strip()
-        if raw.startswith("```") and raw.endswith("```"):
-            raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
-        return raw
+        # With --json-schema, response may include prose. Only the final parsed
+        # object is a CRM draft. Never try to extract JSON from model commentary.
+        output = envelope.get("structured_output")
+        if not isinstance(output, dict) or not isinstance(output.get("items"), list):
+            raise ValueError("CLI returned no structured draft")
+        return json.dumps(output, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     api = cfg["apis"][job["provider"]]
     payload = {"model": api["model"], "response_format": {"type": "json_object"},
                "messages": [{"role": "system", "content": job["instructions"]},
@@ -96,6 +109,7 @@ def run(cfg):
     root = cfg["crm"].rstrip("/") + "/intake-worker/v1/"
     providers = list(cfg.get("apis", {}))
     if cfg.get("agy") and os.access(cfg["agy"], os.X_OK):
+        agy_model_args()
         providers.append("antigravity")
     if not providers:
         raise ValueError("No model configured")

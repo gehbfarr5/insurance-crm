@@ -17,8 +17,28 @@ JOB = {"provider":"antigravity", "text":"sample-source", "instructions":"rules",
 
 
 class DraftWorkerTests(unittest.TestCase):
+    def test_optional_model_is_controlled_by_service_only(self):
+        with patch.dict(worker.os.environ, {}, clear=True):
+            self.assertEqual(worker.agy_model_args(), [])
+        with patch.dict(worker.os.environ, {"CRM_AGY_MODEL":"claude-sonnet-5-5-low"}), \
+                patch.object(worker.subprocess, "run", side_effect=subprocess.CalledProcessError(3, "agy")) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                worker.draft(CFG, dict(JOB, model="ignored"))
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:3], [CFG["agy"], "--model", "claude-sonnet-5-5-low"])
+        self.assertNotIn("ignored", run.call_args.args[0])
+
+    def test_invalid_pin_fails_before_polling(self):
+        for name in ("", " ", "--flag", "two models", "invalid\n"):
+            with patch.dict(worker.os.environ, {"CRM_AGY_MODEL":name}), \
+                    patch.object(worker.os, "access", return_value=True), patch.object(worker, "post") as post:
+                with self.assertRaisesRegex(ValueError,"CRM_AGY_MODEL"):
+                    worker.run(dict(CFG, crm="http://127.0.0.1:3100"))
+                post.assert_not_called()
+
     def test_input_is_stdin_and_workspace_discarded(self):
-        event = {"event":"result", "result":{"status":"SUCCESS", "response":'{"items":[]}'}}
+        event = {"event":"result", "result":{"status":"SUCCESS", "response":'说明文字，不得作为草稿',
+                                             "structured_output":{"items":[]}}}
         with patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(event))) as run:
             self.assertEqual(json.loads(worker.draft(CFG, JOB)), {"items":[]})
         args = run.call_args.args[0]
@@ -31,6 +51,16 @@ class DraftWorkerTests(unittest.TestCase):
         self.assertNotIn(JOB["text"], str(args))
         self.assertIn(JOB["text"], run.call_args.kwargs["input"])
         self.assertFalse(Path(run.call_args.kwargs["cwd"]).exists())
+
+    def test_structured_result_is_required_even_if_message_is_json(self):
+        for invalid in (None, "{}", [], {}, {"items":"not a list"}):
+            result = {"status":"SUCCESS", "response":'{"items":[]}'}
+            if invalid is not None:
+                result["structured_output"] = invalid
+            event = json.dumps({"event":"result","result":result})
+            with patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, event)):
+                with self.assertRaisesRegex(ValueError, "structured draft"):
+                    worker.draft(CFG, JOB)
 
     def deliver(self, raw, ack):
         out = io.StringIO()

@@ -13,10 +13,16 @@
 ## 部署
 
 1. 在首尔创建仅用于拟稿的普通系统账号 `crm-model`，主目录 `/var/lib/insurance-crm-model`，权限 0700。通过 [官方发行渠道](https://antigravity.google/docs/cli/getting-started/) 核对平台和校验和，安装 Linux amd64 版 `agy` 到 `/opt/insurance-crm-model/agy`。部署验证版本为 1.5.30。将仓库 [Python 工作机](../scripts/intake-model-worker.py) 放到同目录，命名为 `worker.py`。程序只由管理员更新。
-2. 用该账号在专用目录运行 `agy login --no-browser`，在官方网页完成一次登录。授权码只输入发起登录的终端。用同一账号运行 `agy login --status` 核对。若服务端未登录，[无界面调用](https://antigravity.google/docs/cli/headless/) 不能使用。不要搬运个人设备的登录文件。不要把拟稿账号作为具备客户工具权限的外部 MCP 客户端。
+2. 先在专用账号下运行 `agy login --status`。需要登录时优先通过 `agy login` 发起官方浏览器流程，只在这次登录期间转发本机回调端口，完成后关闭转发。不要搬运个人设备的登录文件或在聊天中传递授权码。核对同一服务账号的登录状态后仍需实测拟稿。不要把拟稿账号作为具备客户工具权限的外部 MCP 客户端。
 3. 在服务器配置仅 root 可读的 `/etc/insurance-crm/model-worker.json`，权限 0600。字段 `crm` 使用 `http://127.0.0.1:3100`，不加代理前缀。字段 `agy` 使用上述可执行文件绝对路径。`token` 与当前 CRM 的 `CRM_INTAKE_WORKER_TOKEN` 一致，独立于顾问、MCP 和 Apple 凭据。通过 [systemd 单元](../deploy/systemd/insurance-crm-model.service) 的 LoadCredential 传入，并在专用临时目录生成 0600 副本，停止服务即清理。服务账号无 Docker 和管理员权限。
 4. 用 systemd-analyze verify 检查单元。先在独立队列验证心跳和结构化结果，再用该账号执行一次带真实模型的合成拟稿。确认旧队列没有在办请求。暂停旧 Mac 拟稿 LaunchAgent，不影响 Apple 备忘录工作机。代理关闭外部 `/crm/intake-worker/`，保留公开的顾问 API、MCP 和家庭卡单独的上传配置。模型请求的读取超时要覆盖 90 秒工作机等待，家庭卡还需覆盖 OCR。
 5. 启动服务后，逐项验收上表，逐次比对首尔 journal 的完成事件和正式入口返回。只有服务器已确认收到有效 JSON 时才有完成事件，业务字段正确性由调用方核实。单看心跳无法判定是哪台机器完成请求。验证后设置开机启动。
+
+## 型号和结构化结果
+
+通过 `agy models` 核对当前账号可用的[型号](https://antigravity.google/docs/models/)。如需指定，在专用 systemd 单元中设置 `Environment=CRM_AGY_MODEL=已批准的型号标识`，预检和正式单元须使用同一配置。未设置时使用 CLI 的原默认选择。显式空值或非法参数会阻止工作机领取请求。模型选择不能来自页面、客户原文或队列，失败不得自动改用其他模型。更改合作模型前需核对资料处理授权，家庭卡仍须逐张确认。
+
+按[无界面运行说明](https://antigravity.google/docs/cli/headless/)从终态 `result` 读取 `structured_output`。仅接受成功且包含 `items` 数组的对象，业务字段仍由 CRM 校验。实测 CLI 1.5.30 在 `response` 中可能追加说明文字，不能将该字段作为草稿或截取其中的 JSON。升级或改变型号时要复测多条件查客、原文备忘、次日回电、同一通话多场邀约及含折行地址的家庭卡。
 
 ## 隔离和回退
 
