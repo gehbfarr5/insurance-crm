@@ -30,7 +30,7 @@ def post(url, token, body, timeout=20):
 
 def draft(cfg, job):
     if job["provider"] == "antigravity":
-        settings = {"allowNonWorkspaceAccess": False, "permissions": {"allow": [], "deny": [
+        settings = {"historySize": 0, "allowNonWorkspaceAccess": False, "permissions": {"allow": [], "deny": [
             f"{tool}(*)" for tool in ("command", "mcp", "read_file", "write_file", "read_url", "execute_url")
         ]}}
         # Customer text travels on stdin. Only fixed program arguments appear in process listings.
@@ -69,6 +69,29 @@ def keep_alive(root, token, providers, stopped):
             print("Heartbeat unavailable", type(error).__name__, flush=True)
 
 
+def serve_draft(cfg, root, providers, job):
+    result = {"id": job["id"]}
+    stopped = threading.Event()
+    heartbeat = threading.Thread(target=keep_alive, daemon=True,
+                                 args=(root, cfg["token"], providers, stopped))
+    heartbeat.start()
+    try:
+        raw = draft(cfg, job)
+        if len(raw) > 60000 or not isinstance(json.loads(raw), dict):
+            raise ValueError("Invalid draft envelope")
+        result["raw"] = raw
+    except Exception as error:
+        print("Draft failed", type(error).__name__, flush=True)
+    finally:
+        stopped.set()
+    # A missing raw field tells the queue to finish the request with an error.
+    reply = post(root + "result", cfg["token"], result)
+    if reply.get("ok") is not True:
+        raise RuntimeError("Draft result was not acknowledged")
+    if "raw" in result:
+        print("Draft delivered", flush=True)
+
+
 def run(cfg):
     root = cfg["crm"].rstrip("/") + "/intake-worker/v1/"
     providers = list(cfg.get("apis", {}))
@@ -80,20 +103,7 @@ def run(cfg):
         try:
             job = post(root + "claim", cfg["token"], {"providers": providers}).get("job")
             if job:
-                result = {"id": job["id"]}
-                stopped = threading.Event()
-                heartbeat = threading.Thread(target=keep_alive, daemon=True,
-                                             args=(root, cfg["token"], providers, stopped))
-                heartbeat.start()
-                try:
-                    raw = draft(cfg, job)
-                    if len(raw) <= 60000 and isinstance(json.loads(raw), dict):
-                        result["raw"] = raw
-                except Exception as error:
-                    print("Draft failed", type(error).__name__, flush=True)
-                finally:
-                    stopped.set()
-                post(root + "result", cfg["token"], result)
+                serve_draft(cfg, root, providers, job)
                 continue
         except Exception as error:
             print("Worker unavailable", type(error).__name__, flush=True)

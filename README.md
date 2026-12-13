@@ -41,7 +41,7 @@ Today 的「近期工作」按北京时间显示近七日汇报，可点选四�
 
 「Today」可用自然语言查日程和筛客，下方显示工作日程、待跟进、工作备忘和近期工作。待跟进合并已关联的 CRM 跟进与 iCloud 工作提醒。日程、待办和备忘显示各自的来源，读取失败在对应卡片提示。Google 备用状态与退出登录位于「设置 → 连接与同步」。浏览器加密保存最近成功读取的安排和工作记录，重开先显示缓存，再按来源刷新。离线可浏览已加载的范围。显式退出清除设备缓存。网页配色和减少动态跟随系统。「客户」承接筛客、系统电话返回登记、沟通历史和活动成员。顾问可用键盘录入，从最终原文和指定的目的地逐项确认。连接能力及执行结果以页面读回为准。[网页方案与验收](docs/crm-web-v1-design.md) · [写入规范](docs/muse-sync-contract.md)
 
-模型入口支持 DeepSeek API、已登录的 Antigravity CLI 和自定义 HTTPS Chat Completions API。DeepSeek 和自定义端点可通过服务端私有环境配置；Mac 客户端用独立令牌向 CRM 领取草稿任务。Mac 离线时对应入口会显示不可用。配置名称见 [.env.example](./.env.example)，运行方式见 [模型工作机](./docs/intake-model-worker.md)。
+模型入口支持 DeepSeek API、Antigravity CLI 和自定义 HTTPS Chat Completions API。项目以后台任务在首尔独立运行为目标，家庭卡、查询、录入和跟进共用拟稿服务。部署与切换见[首尔模型服务](docs/intake-model-worker.md)，外部客户端另见[接入说明](docs/agent-connect.md)。
 
 顾问随后报告已从 Agent 完成 CRM 的写入和查询。网页使用独立的拟稿入口，MUSE 可继续沿原工作方式调用 CRM。
 

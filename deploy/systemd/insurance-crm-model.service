@@ -1,0 +1,39 @@
+[Unit]
+Description=Baogu CRM local Antigravity draft worker
+Wants=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=crm-model
+Group=crm-model
+StateDirectory=insurance-crm-model
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/insurance-crm-model
+Environment=HOME=/var/lib/insurance-crm-model LANG=C.UTF-8
+LoadCredential=worker.json:/etc/insurance-crm/model-worker.json
+ExecStartPre=/bin/sh -ec '/opt/insurance-crm-model/agy login --status >/dev/null 2>&1'
+RuntimeDirectory=insurance-crm-model
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m0600 ${CREDENTIALS_DIRECTORY}/worker.json ${RUNTIME_DIRECTORY}/worker.json
+ExecStart=/usr/bin/python3 -IBu /opt/insurance-crm-model/worker.py ${RUNTIME_DIRECTORY}/worker.json
+Restart=on-failure
+RestartSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=1G
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target
