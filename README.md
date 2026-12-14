@@ -1,7 +1,7 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **当前分支**　`2.1.0` 限定试用 · **回退基线**　`v2.0.1` 限定试用 · [改动记录](./CHANGELOG.md) · [验证与回退](docs/crm-2.0.1-verification.md)
+> **当前分支**　`2.1.1` 限定试用 · **回退基线**　`2.1.0` 限定试用 · [改动记录](./CHANGELOG.md) · [验证与回退](docs/crm-2.1.1-verification.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
