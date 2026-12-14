@@ -444,12 +444,17 @@ export function DeskPage({
     onQuick: onQuickCall, onDial: onDialCustomer, message: listMessage, loading: pending,
     items: error ? [] : visible, unavailable: error ? [] : unavailable,
   };
+  const focusFirst = active && !showDetail && !snapshot && ready && visible.length ? () => {
+    // Only move focus to a name. Opening a profile stays a separate action.
+    listRef.current?.querySelector<HTMLButtonElement>('[data-customer-id] .desk-customer-name')?.focus();
+  } : undefined;
   const filterBar = <FilterBar key="filters"
     active={active && !showDetail}
     filters={filters}
     searchRef={searchRef}
     total={ready ? total : error ? 'error' : 'loading'}
     viewCounts={ready ? viewCounts : undefined}
+    onFocusFirst={focusFirst}
     onChange={patchFilters}
     onReset={() => patchFilters(DEFAULT_FILTERS)}
   />;
@@ -504,6 +509,7 @@ export function DeskPage({
           <span className="tnum" role="status">
             {pending ? '正在加载…' : ready && <>共 {total} 位{total>0 && ` · 第 ${from}–${to} 位`}</>}
           </span>
+          {focusFirst && <span className="crm-desk-jump-hint" aria-hidden="true"><kbd>↓</kbd> 移到首位客户</span>}
           <div className="flex items-center gap-1.5">
             <button
               type="button"

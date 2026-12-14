@@ -114,6 +114,9 @@ async function exercise(browser, app, width) {
     assert.equal(await loc(row).count(), 0);
     assert.ok(await button('选人入场').isDisabled() && await button('保存名单').isDisabled());
     assert.equal(await loc('.crm-desk-placeholder button').count(), 0);
+    assert.equal(await input.getAttribute('aria-keyshortcuts'),null);
+    await key('ArrowDown');
+    await focus(input);
     report.skeleton = await box(loc(placeholder));
     assert.deepEqual(report.skeleton, loaded, 'placeholder should match loaded first row');
     await shot('waiting');
@@ -162,6 +165,8 @@ async function exercise(browser, app, width) {
     await results(2);
     await input.fill('苏晚晴');
     await results(0);
+    await key('ArrowDown');
+    await focus(input);
     await shot('outside');
     await tap(button('在「全部」中查看 1 位'));
     await results(1);
@@ -169,6 +174,15 @@ async function exercise(browser, app, width) {
     assert.equal(await loc('[aria-label="跟进视图"]').inputValue(),'all');
     await focus(input);
     await shot('found');
+    assert.equal(await input.getAttribute('aria-keyshortcuts'),'ArrowDown');
+    await input.dispatchEvent('keydown', {key:'ArrowDown', isComposing:true, bubbles:true, cancelable:true});
+    await focus(input);
+    await key('Shift+ArrowDown');
+    await focus(input);
+    await key('ArrowDown');
+    await focus(loc('.desk-customer-name:visible').first());
+    assert.equal(await loc('.ac-split-detail:visible').count(),0);
+    await shot('jump');
     const campaigns = pauseNext('/api/v1/campaigns');
     await tap(loc('.desk-customer-name:visible').first());
     await campaigns.started;

@@ -42,6 +42,7 @@ export function FilterBar({
   searchRef,
   total,
   viewCounts,
+  onFocusFirst,
   onChange,
   onReset,
 }: {
@@ -51,6 +52,7 @@ export function FilterBar({
   /** Only a completed query can have a count, including zero. */
   total: number | 'loading' | 'error';
   viewCounts?: Record<FollowupView, number>;
+  onFocusFirst?: () => void;
   onChange: (patch: Partial<DeskFilters>) => void;
   onReset: () => void;
 }) {
@@ -181,11 +183,19 @@ export function FilterBar({
           <div className="crm-desk-search relative min-w-0 flex-1">
             <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[color:var(--muted-foreground)]" />
             <input ref={searchRef} type="search" aria-label="搜索姓名、手机或地址" value={filters.query}
+              aria-keyshortcuts={onFocusFirst ? 'ArrowDown' : undefined}
+              title={onFocusFirst ? '按 ↓ 移到首位客户' : undefined}
               onChange={event => onChange({ query: event.target.value })}
               onKeyDown={event => {
-                if (event.key === 'Escape' && filters.query && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === 'Escape' && filters.query) {
                   event.preventDefault();
                   clearSearch();
+                }
+                if (event.key === 'ArrowDown' && onFocusFirst &&
+                    !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                  event.preventDefault();
+                  onFocusFirst();
                 }
               }}
               placeholder="姓名 / 手机 / 地址" className={`${inputCls} w-full pl-8`} />
