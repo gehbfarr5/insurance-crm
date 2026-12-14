@@ -418,10 +418,9 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
     if (looksLikeWriteIntent(text) || files.some(f=>f.textExcerpt)) runWritePreview();
     else void run({text:payload,provider});
   }
-  const [drafts,setDrafts]=useState<ReturnType<typeof intakeDraftSummaries>>([]);
+  const [drafts,setDrafts]=useState(intakeDraftSummaries);
   useEffect(()=>{
     const refresh=()=>setDrafts(intakeDraftSummaries());
-    refresh();
     window.addEventListener('crm:intake-draft-changed',refresh);
     return ()=>window.removeEventListener('crm:intake-draft-changed',refresh);
   },[]);
@@ -897,13 +896,14 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
       {(actions.onContinue || actions.onToday || drafts.length>0) && (
         <section className="assistant-recent">
           <h2>继续工作</h2>
-          {!disabled&&actions.session&&<CommitmentLinks session={actions.session}/>}
           {actions.onContinue && <button disabled={disabled} onClick={actions.onContinue}><History size={16}/><span className="truncate">继续上次名单{actions.continueLabel}</span><ChevronRight size={15}/></button>}
           {actions.onPending && !!actions.pendingCount && <button disabled={disabled} onClick={actions.onPending}><NotebookPen size={16}/>通话待补录 · {actions.pendingCount}<ChevronRight size={15}/></button>}
           {actions.onOpenIntake && drafts.map(d=><button key={d.id} disabled={disabled} onClick={()=>actions.onOpenIntake?.({resume:d.id})}>
             <FileText size={16}/><span className="truncate">继续草稿 · {d.title} · {d.status}</span><ChevronRight size={15}/>
           </button>)}
           {actions.onToday && <button onClick={actions.onToday}><CalendarDays size={16}/>今日安排与回电<ChevronRight size={15}/></button>}
+          {/* Async reminders must not move the work the advisor is about to resume. */}
+          {!disabled&&actions.session&&<CommitmentLinks session={actions.session}/>}
         </section>
       )}
     </section>

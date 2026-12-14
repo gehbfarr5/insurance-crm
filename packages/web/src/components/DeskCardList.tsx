@@ -1,6 +1,6 @@
 import type { DeskCustomer } from '@insurance-crm/shared';
 import { ChevronDown, Star } from 'lucide-react';
-import { useId, useState, type Ref } from 'react';
+import { useId, useState, type ReactNode, type Ref } from 'react';
 import { fmtMoney, fmtShortDate } from '../lib/format.js';
 import { deskRows } from '../lib/desk-progress.js';
 import { btnGhost } from '../lib/ui.js';
@@ -53,7 +53,7 @@ function CustomerRow({ customer: c, current, status, onOpen, onQuick, onDial }: 
 }
 
 export function DeskCardList({
-  items, anchor, states, unavailable, onContinue, loading, scrollRef, onOpen, onQuick, onDial,
+  items, anchor, states, unavailable, onContinue, loading, message, scrollRef, onOpen, onQuick, onDial,
 }: ListActions & {
   items: DeskCustomer[];
   anchor: string | null;
@@ -61,6 +61,7 @@ export function DeskCardList({
   unavailable: number[];
   onContinue: (position: number) => void;
   loading: boolean;
+  message?: ReactNode;
   scrollRef?: Ref<HTMLDivElement>;
 }) {
   return (
@@ -73,9 +74,12 @@ export function DeskCardList({
         <CustomerRow key={c.id} customer={c} current={anchor === c.id} status={states.get(c.id)}
           onOpen={onOpen} onQuick={onQuick} onDial={onDial} />
       )}
-      {items.length === 0 && !unavailable.length && !loading && (
-        <div className="py-16 text-center text-[color:var(--muted-foreground)]">没有符合条件的客户，试试切换视图或放宽筛选</div>
+      {loading && !items.length && !unavailable.length && [0,1,2,3].map(i =>
+        <div key={i} className="v2-list-row crm-desk-placeholder" aria-hidden="true">
+          <div className="v2-list-heading"><div><i /><i /></div><i /><i /><i /></div>
+        </div>
       )}
+      {message}
     </div>
   );
 }

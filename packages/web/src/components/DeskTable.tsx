@@ -126,7 +126,7 @@ export function useMobileDesk() {
 
 export function DeskTable({
   items, anchor, states, hidden, unavailable, onContinue,
-  loading,
+  loading, message,
   scrollRef,
   onOpen,
   onQuick,
@@ -136,6 +136,7 @@ export function DeskTable({
   items: DeskCustomer[]; anchor:string|null; states:Map<string,string>;hidden:string[];
   unavailable:number[];onContinue:(position:number)=>void;
   loading: boolean;
+  message?: React.ReactNode;
   scrollRef: Ref<HTMLDivElement>;
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
   onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
@@ -187,6 +188,11 @@ export function DeskTable({
           onPointerMove={e=>{if(e.currentTarget.hasPointerCapture(e.pointerId))resize(label,e.clientX-Number(e.currentTarget.dataset.start))}}/>
       </th>)}</tr></thead>
       <tbody aria-busy={loading}>
+        {loading && !items.length && !unavailable.length && [0,1,2,3].map(i=>
+          <tr key={i} className="crm-desk-placeholder" aria-hidden="true">
+            {shown.map(([label])=><td key={label}><i /></td>)}
+          </tr>
+        )}
         {deskRows(items,unavailable).map(c=>typeof c==='number'
           ? <tr key={'gap-'+c} data-unavailable-position={c}><td colSpan={shown.length}>
               <UnavailableRow position={c} onContinue={onContinue}/>
@@ -196,6 +202,6 @@ export function DeskTable({
         </tr>)}
       </tbody>
     </table>
-    {!items.length&&!unavailable.length&&!loading&&<p className="py-20 text-center">没有符合条件的客户，试试放宽筛选。</p>}
+    {message}
   </div>
 }

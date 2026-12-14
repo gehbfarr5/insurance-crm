@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useRef, useState, type MouseEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CalendarDays, ChevronRight, ListChecks } from 'lucide-react';
 import type { CalendarEntry, TodayQueryResult } from '@insurance-crm/shared';
@@ -27,6 +27,7 @@ const sampleRequest = { text: '看看接下来的工作安排' };
 function ComponentPreview() {
   const composer = useTodayQuery();
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState('');
   const [state, setState] = useState<State>('idle');
   const [theme, setTheme] = useState('light dark');
@@ -88,7 +89,7 @@ function ComponentPreview() {
           <button type="button" className={btn} disabled>不可用</button>
           <p role="status" className="today-meta">{feedback}</p>
         </div>
-        <FilterBar active filters={filters} total={0} onChange={patch => setFilters(previous => ({ ...previous, ...patch }))}
+        <FilterBar active searchRef={searchRef} filters={filters} total={0} onChange={patch => setFilters(previous => ({ ...previous, ...patch }))}
           onReset={() => setFilters(DEFAULT_FILTERS)} />
       </section>
       <TodayAgent query={query} disabled={paused} onEvent={open}

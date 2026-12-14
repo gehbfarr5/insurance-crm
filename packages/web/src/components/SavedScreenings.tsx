@@ -6,7 +6,7 @@ import { btn, inputCls } from '../lib/ui.js';
 
 type Selection = Pick<SavedScreening,'id'|'name'>;
 export function SavedScreenings({selectionKey,total,filters,current,backToLive,onOpen,onRefresh,onToast,onConditions,onBatch}:{
-  selectionKey:string|null; total:number; filters:DeskFilters; current:Selection|null; backToLive?:boolean; onOpen:(item:Selection|null)=>void;
+  selectionKey:string|null; total:number|undefined; filters:DeskFilters; current:Selection|null; backToLive?:boolean; onOpen:(item:Selection|null)=>void;
   onRefresh:()=>void; onToast:(text:string)=>void;onConditions:(value:DeskFilters)=>void;onBatch?:()=>void;
 }) {
   const [mode,setMode]=useState<'save'|'list'|'views'|null>(null);
@@ -62,7 +62,7 @@ export function SavedScreenings({selectionKey,total,filters,current,backToLive,o
         if(mode==='list'){readGeneration.current++;setMode(null);return;}
         setMode('list');void list(false);
       }}>已存名单</button>
-      {onBatch&&<button className={btn} disabled={saving} onClick={onBatch}>选人入场</button>}
+      <button className={btn} disabled={saving || !onBatch} onClick={onBatch}>选人入场</button>
     </div>
     {mode==='views'&&!current&&<div className="crm-screenings-list">
       <form className="crm-actions" onSubmit={e=>{
@@ -81,7 +81,7 @@ export function SavedScreenings({selectionKey,total,filters,current,backToLive,o
     </div>}
     {mode==='save' && !current && <form className="crm-actions" onSubmit={e=>{e.preventDefault();void save();}}>
       <label>名单名称 <input className={inputCls} value={name} maxLength={80} required disabled={saving} onChange={e=>setName(e.target.value)}/></label>
-      <button className={btn} disabled={saving || !name.trim() || !selectionKey || !total}>{saving?'正在保存…':'保存 '+total+' 位'}</button>
+      <button className={btn} disabled={saving || !name.trim() || !selectionKey || !total}>{saving?'正在保存…':total===undefined?'保存名单':'保存 '+total+' 位'}</button>
     </form>}
     {mode==='list' && <div className="crm-screenings-list">
       {lists.map(s=><button key={s.id} onClick={()=>{onOpen(s);setMode(null);}}>{s.name} · {s.count} 位</button>)}

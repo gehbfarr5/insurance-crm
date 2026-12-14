@@ -8,7 +8,7 @@ import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, t
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiUnauthorizedError, type Customer360Response, type SyncStatusResponse, api, req } from '../api.js';
-import { DEFAULT_FILTERS, type DeskFilters, saveFilters, toDeskParams } from '../lib/desk-filters.js';
+import { DEFAULT_FILTERS, type DeskFilters, deskEmptyState, saveFilters, toDeskParams } from '../lib/desk-filters.js';
 import type { DeskLocation } from '../lib/workspace-navigation.js';
 import { RAPPORT_LABEL } from '../lib/format.js';
 import type { KjgxState } from '../lib/kjgx.js';
@@ -71,8 +71,6 @@ export function DeskPage({
   const [profileError, setProfileError] = useState<{ entry: string; id: string; message: string } | null>(null);
   const [direct, setDirect] = useState<{ id: string; row: DeskCustomer; detail: Customer360Response } | null>(null);
   const [pointerEntry, setPointerEntry] = useState<string | null>(null);
-  const lastTriggerRef = useRef<HTMLElement | null>(null);
-  const wasOpenRef = useRef(false);
 
   const reqRef = useRef(0);
   const lastFilters = useRef(filters);
@@ -98,6 +96,7 @@ export function DeskPage({
   const batch=batchKey(location);
   const states=new Map(items.map(c=>[c.id,rowState(c,history[batch],callDrafts)]));
   const scopeRef=useRef<HTMLDivElement>(null);
+  const searchRef=useRef<HTMLInputElement>(null);
   function selectRow(c:DeskCustomer){
     rememberAnchor(location,c.id,c.original_position);
     setAnchor(c.id);
@@ -144,6 +143,7 @@ export function DeskPage({
     const reqId = ++reqRef.current;
     if (!active || standalone) return;
     setLoading(true);
+    setError(null);
     // Debounce filter edits only. Refreshes after a verified call and page
     // changes must not pay a typing delay before the next row is usable.
     const delay = !snapshot && lastFilters.current!==filters ? 180 : 0;
@@ -177,6 +177,7 @@ export function DeskPage({
 
   const listReady = loaded?.location===location;
   const ready = listReady && !loading && !error && loaded.revision===revision;
+  const pending = !error && !ready;
   const visible=listReady?items.filter(c=>!hide.has(c.id)):[];
   function movePage(direction:1|-1,eligibleOnly:boolean){
     const destination={...location,offset:offset+direction*PAGE_SIZE};
@@ -187,16 +188,6 @@ export function DeskPage({
   useLayoutEffect(()=>{
     if (active && !detailOpen && listReady) onListReady();
   },[active,detailOpen,listReady,onListReady]);
-
-  useLayoutEffect(() => {
-    if (wasOpenRef.current && !detailOpen && active && !wantedFocus.current) {
-      const target = lastTriggerRef.current;
-      requestAnimationFrame(() => {
-        if (target && target.isConnected) target.focus({ preventScroll: true });
-      });
-    }
-    wasOpenRef.current = detailOpen;
-  }, [detailOpen, active]);
 
   useEffect(()=>{
     if(!progress || progress===handled.current)return;
@@ -251,6 +242,11 @@ export function DeskPage({
       if(customerId)onStepCustomer(target.id);
     }
     if(!wantedFocus.current || detailOpen)return;
+    // A saved position must not steal focus while a user is editing the same search again.
+    if (scopeRef.current?.querySelector('.crm-desk-filters:focus-within')) {
+      wantedFocus.current=null;
+      return;
+    }
     const id=wantedFocus.current;
     const position=readAnchorPosition(location,id);
     const el=[...(scopeRef.current?.querySelectorAll<HTMLElement>('[data-customer-id]')??[])].find(n=>n.dataset.customerId===id)
@@ -352,19 +348,16 @@ export function DeskPage({
     if(!ready || pageStep.current || currentIndex<0)return;
     const target=visible[currentIndex+amount];
     if(target){
-      lastTriggerRef.current=null;
       selectRow(target);wantedFocus.current=target.id;onStepCustomer(target.id);
     }else if(amount===1 ? offset+PAGE_SIZE<total : offset>0){
-      lastTriggerRef.current=null;
       movePage(amount,false);
     }
   }
   const from = !listReady || total===0 ? 0 : offset+1;
   const to = listReady ? Math.min(offset+PAGE_SIZE,total) : 0;
   const openDrawer = (c: DeskCustomer, pointer: boolean) => {
-    if (document.activeElement instanceof HTMLElement) {
-      lastTriggerRef.current = document.activeElement;
-    }
+    // A pointer press may leave focus on the list container, especially in WebKit.
+    wantedFocus.current = c.id;
     selectRow(c);
     setSelected(c);
     setPointerEntry(pointer ? c.id : null);
@@ -373,6 +366,28 @@ export function DeskPage({
   const patchFilters = (patch: Partial<DeskFilters>) => onListChange({
     ...location, filters: {...filters,...patch}, offset: 0, fromTodayQuery: fromTodayQuery && {},
   });
+  const empty = ready && !visible.length && !unavailable.length
+    ? snapshot || total > 0 ? { title: '本页暂无在档客户', action: undefined } : deskEmptyState(filters, viewCounts?.all)
+    : null;
+  const emptyAction = empty?.action;
+  const listMessage = error ? (
+    <div className="crm-desk-message" role="alert">
+      <strong>客户名单加载失败</strong>
+      <span>{error}</span>
+      <button type="button" className={btn} onClick={() => {
+        (snapshot ? listRef.current : searchRef.current)?.focus({ preventScroll: true });
+        setReloadKey(k=>k+1);
+      }}>重试</button>
+    </div>
+  ) : empty && (
+    <div className="crm-desk-message">
+      <strong>{empty.title}</strong>
+      {emptyAction && <button type="button" className={btn} onClick={() => {
+        searchRef.current?.focus();
+        patchFilters(emptyAction.patch);
+      }}>{emptyAction.label}</button>}
+    </div>
+  );
 
   const showDetail = detailOpen && !(pageStep.current && error);
   const detailError = !listCustomer && profileError?.entry === entryId && profileError.id === customerId ? profileError.message : null;
@@ -419,17 +434,24 @@ export function DeskPage({
   }, [active, detailOpen, presentation]);
   const counts = <div key="counts" className="v2-view-counts" aria-label="客户工作概览">
     {([['all','符合条件'],['overdue','已逾期'],['today','今日跟进'],['next_week','下周联系']] as const).map(([key,label])=>
-      <button key={key} type="button" aria-pressed={filters.view===key} onClick={()=>patchFilters({view:key})}>
-        <span>{label}</span><strong>{listReady && !error && viewCounts?viewCounts[key]??'—':'—'}</strong>
+      <button key={key} type="button" aria-pressed={filters.view===key}
+        onClick={()=>patchFilters({view:key,contactFrom:undefined,contactThrough:undefined})}>
+        <span>{label}</span><strong>{ready && viewCounts?viewCounts[key]??'—':'—'}</strong>
       </button>)}
   </div>;
+  const listProps = {
+    scrollRef: listRef, anchor, states, onContinue: continueAfter, onOpen: openDrawer,
+    onQuick: onQuickCall, onDial: onDialCustomer, message: listMessage, loading: pending,
+    items: error ? [] : visible, unavailable: error ? [] : unavailable,
+  };
   const filterBar = <FilterBar key="filters"
     active={active && !showDetail}
     filters={filters}
-    total={listReady ? total : 0}
-    viewCounts={listReady ? viewCounts : undefined}
+    searchRef={searchRef}
+    total={ready ? total : error ? 'error' : 'loading'}
+    viewCounts={ready ? viewCounts : undefined}
     onChange={patchFilters}
-    onReset={() => patchFilters({ ...DEFAULT_FILTERS })}
+    onReset={() => patchFilters(DEFAULT_FILTERS)}
   />;
 
   return (
@@ -461,10 +483,10 @@ export function DeskPage({
           </button>)}
         </div>}
         {!snapshot && (mobile ? [filterBar, counts] : [counts, filterBar])}
-        <SavedScreenings current={snapshot} backToLive={backToLive} filters={filters} total={listReady ? total : 0}
-          selectionKey={listReady && !loading && !error && !snapshot ? loaded?.key ?? null : null}
+        <SavedScreenings current={snapshot} backToLive={backToLive} filters={filters} total={ready ? total : undefined}
+          selectionKey={ready && !snapshot ? loaded?.key ?? null : null}
           onConditions={value=>onListChange({...location,filters:value,offset:0,fromTodayQuery:undefined})}
-          onBatch={listReady&&!loading&&!error&&visible.length?()=>setParticipants(visible):undefined}
+          onBatch={ready&&visible.length?()=>setParticipants(visible):undefined}
           onOpen={onScreening}
           onRefresh={()=>setReloadKey(k=>k+1)} onToast={onToast} />
         {snapshot && listReady && original && <div className="v2-drafts">
@@ -476,38 +498,18 @@ export function DeskPage({
         {listReady && fromTodayQuery?.selectionKey && loaded?.key !== fromTodayQuery.selectionKey && (
           <p role="status" className="px-4 py-2 text-[var(--muted-foreground)]">客户名单已更新，正在显示同一条件的当前结果。</p>
         )}
-        {error && (
-          <div role="alert" className="border-b border-[var(--card-border)] px-4 py-2 text-[color:var(--error)] md:px-6">
-            未能刷新 · {error} <button className="crm-link" onClick={()=>setReloadKey(k=>k+1)}>重试</button>
-          </div>
-        )}
-        {!listReady && !error ? (
-          <div className="grid flex-1 place-items-center py-20 text-[color:var(--muted-foreground)]">加载中…</div>
-        ) : (
-          <>
-            {presentation==='table'? <DeskTable
-              items={visible} anchor={anchor} states={states} hidden={hidden}
-              unavailable={unavailable} onContinue={continueAfter}
-              scrollRef={listRef}
-              loading={loading}
-              onOpen={openDrawer}
-              onQuick={onQuickCall}
-              onDial={onDialCustomer}
-              onChangeStage={handleChangeStage}
-            />
-            :<DeskCardList scrollRef={listRef} items={visible} unavailable={unavailable} onContinue={continueAfter} anchor={anchor} states={states} loading={loading} onOpen={openDrawer} onQuick={onQuickCall} onDial={onDialCustomer} />}
-          </>
-        )}
+        {presentation==='table' ? <DeskTable {...listProps} hidden={hidden} onChangeStage={handleChangeStage} />
+          : <DeskCardList {...listProps} />}
         <footer className="mt-auto flex h-[44px] shrink-0 items-center justify-between border-t border-[var(--card-border)] bg-[var(--background)] px-4 text-[12px] text-[color:var(--muted-foreground)] md:px-6">
-          <span className="tnum">
-            {listReady && <>共 {total} 位{total>0 && ` · 第 ${from}–${to} 位`}</>}
+          <span className="tnum" role="status">
+            {pending ? '正在加载…' : ready && <>共 {total} 位{total>0 && ` · 第 ${from}–${to} 位`}</>}
           </span>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               className={`${btn} crm-control--icon`}
               aria-label="上一页"
-              disabled={!listReady || offset===0}
+              disabled={!ready || offset===0}
               onClick={() => onListChange({...location,offset:Math.max(0,offset-PAGE_SIZE)})}
             >
               <ChevronLeft className="size-4" />
@@ -516,7 +518,7 @@ export function DeskPage({
               type="button"
               className={`${btn} crm-control--icon`}
               aria-label="下一页"
-              disabled={!listReady || offset+PAGE_SIZE>=total}
+              disabled={!ready || offset+PAGE_SIZE>=total}
               onClick={() => onListChange({...location,offset:offset+PAGE_SIZE})}
             >
               <ChevronRight className="size-4" />

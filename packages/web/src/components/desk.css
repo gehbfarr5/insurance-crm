@@ -12,6 +12,8 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+.crm-desk-filter-chips > button { max-width: 100%; }
+.crm-desk-filters dialog { scroll-padding-block: 72px 76px; }
 .crm-desk-filter-toolbar {
   justify-content: space-between;
   padding: 8px 14px;
@@ -139,8 +141,78 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
 .crm-desk .crm-desk-filter-tools{flex:0 1 420px}
 .crm-desk .crm-desk-filter-toolbar :is(input, select){width:auto;max-width:100%;height:28px;min-height:28px;font-size:13px}
 .crm-desk .crm-desk-filter-toolbar input[type=search]{width:100%}
+.crm-desk-search input:not(:placeholder-shown) { padding-inline-end: 32px; }
+.crm-desk-search input::-webkit-search-cancel-button { appearance: none; }
+.crm-desk-search-clear {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--muted-foreground);
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+.crm-desk-search-clear:hover { color: var(--foreground); }
+.crm-desk-search-clear:focus-visible { outline-offset: -3px; }
+.crm-desk-filter-count {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--primary-foreground);
+  background: var(--primary);
+  border-radius: 50%;
+  font-size: 11px;
+  line-height: 1;
+}
+@media (min-width: 768px) {
+  .crm-desk .crm-desk-filter-toolbar { flex-wrap: nowrap; }
+  .crm-desk .crm-desk-filter-toolbar select { width: 11rem; min-width: 0; }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  /* WebKit's native select can ignore min-height. Keep the entire row tappable. */
+  .crm-desk .crm-desk-filter-toolbar :is(input, select) { height: 40px; min-height: 40px; font-size: 16px; }
+  .crm-desk-search-clear { width: 40px; }
+  .crm-desk-search input:not(:placeholder-shown) { padding-inline-end: 40px; }
+}
+.crm-desk-message {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: clamp(24px, 7dvh, 64px) 16px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.desk-scroll .crm-desk-message { position: sticky; inset-inline-start: 0; }
+.crm-desk-message strong { font-size: 14px; font-weight: 500; }
+.crm-desk-message span { color: var(--muted-foreground); }
+.crm-desk-placeholder { pointer-events: none; }
+.crm-desk-placeholder i {
+  display: block;
+  height: 10px;
+  border-radius: 3px;
+  width: min(76%, 112px);
+  background: var(--kbd-bg);
+}
+.crm-desk-placeholder:nth-child(even) td:nth-child(odd) i { width: 52%; }
+.crm-desk-placeholder .v2-list-heading { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px 40px; }
+.crm-desk-placeholder .v2-list-heading div i { width: 64px; max-width: 90%; }
+.crm-desk-placeholder .v2-list-heading div i + i { width: 46px; margin-top: 7px; }
+.crm-desk-placeholder .v2-list-heading > i:last-child { width: 12px; justify-self: center; }
 .crm-desk .ac-split-tabs{overflow-x:auto;gap:22px;white-space:nowrap}
 .crm-desk .ac-split-tabs>*{flex:none}
+.ac-detail-tab > .tnum { min-inline-size: 20px; justify-content: center; }
+.crm-desk :is(.ac-split-detail, .ac-detail-tab, .ac-split-scroll):focus-visible { outline-offset: -2px; }
+@media (max-width: 767px), (pointer: coarse) {
+  .crm-desk .ac-split-tabs { gap: 14px; }
+  .ac-split-tabs .ac-detail-tab { min-width: 40px; justify-content: center; }
+}
+@media (max-width: 767px) {
+  .ac-detail-tab { scroll-margin-block-start: var(--crm-bar-height); }
+}
 .crm-desk .ac-split-topbar {height:auto;flex-wrap:wrap;padding-block:6px}
 .crm-desk .v2-card-scroll { overscroll-behavior: contain; }
 .v2-card-scroll[aria-busy="true"] { opacity: .6; }
@@ -306,7 +378,6 @@ dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow
   .crm-desk-header .crm-segmented { padding: 0; border: 0; flex-wrap: nowrap; }
   .crm-desk-header :is(.crm-choice,.crm-control), .crm-desk .crm-screenings .crm-control { padding-inline: 7px; }
   .crm-desk .crm-desk-filter-toolbar { padding: 2px 8px; }
-  .crm-desk .crm-desk-filter-toolbar :is(input, select) { min-height: 40px; font-size: 16px; }
   .crm-desk .crm-screenings { padding: 4px 8px; }
   .crm-desk .crm-desk-filter-tools { min-width: 0; }
 }

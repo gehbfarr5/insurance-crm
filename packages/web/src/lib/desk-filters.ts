@@ -33,6 +33,27 @@ export const DEFAULT_FILTERS: DeskFilters = {
   sortDir: 'desc',
 };
 
+/** A live view is a subset of all matches, including keyword, age and call filters. */
+export function deskEmptyState(filters: DeskFilters, allMatches?: number): {
+  title: string;
+  action?: { label: string; patch: Partial<DeskFilters> };
+} {
+  if (filters.view !== 'all' && allMatches !== undefined && allMatches > 0) {
+    return {
+      title: '当前视图没有匹配的客户',
+      action: { label: `在「全部」中查看 ${allMatches} 位`, patch: { view: 'all', contactFrom: undefined, contactThrough: undefined } },
+    };
+  }
+  if (filters.query.trim()) {
+    return { title: '没有匹配的客户', action: { label: '清空关键词', patch: { query: '' } } };
+  }
+  if (filters.view !== 'all' || filters.gender || filters.address.trim() || filters.minAge || filters.maxAge ||
+      filters.minWan || filters.maxWan || filters.callFilter !== 'all') {
+    return { title: '没有匹配的客户', action: { label: '重置筛选', patch: DEFAULT_FILTERS } };
+  }
+  return { title: '暂无客户' };
+}
+
 export function todayScreeningToDeskFilters(filters: TodayScreeningFilters): DeskFilters {
   return {
     ...DEFAULT_FILTERS,

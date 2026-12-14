@@ -70,7 +70,7 @@ export type ProfileTab = 'overview' | 'policies' | 'campaigns' | 'calls' | 'task
 
 export function CustomerDrawer({
   customer, drafts, standalone = false, initialDetail, initialTab, onTab,
-  open,
+  open, pointer,
   onClose,
   previous, next, onQuick,
   onDial,
@@ -110,6 +110,39 @@ export function CustomerDrawer({
   const [taskTitle,setTaskTitle]=useState<string|null>(null);
   const [detailTab, selectTab] = useState<ProfileTab>(initialTab);
   const setDetailTab = (tab: ProfileTab) => { selectTab(tab); onTab(tab); };
+  const profile = useRef<HTMLDivElement>(null);
+  const tabPanel = useRef<HTMLDivElement>(null);
+  const tabPanelId = useId();
+  const tabId = (tab: ProfileTab) => tabPanelId + '-' + tab;
+  function tabProps(tab: ProfileTab) {
+    return {
+      id: tabId(tab), role: 'tab', className: 'ac-detail-tab',
+      'aria-selected': detailTab === tab, 'aria-controls': tabPanelId,
+      tabIndex: detailTab === tab ? 0 : -1,
+      onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+        const target = event.currentTarget;
+        target.focus({ preventScroll: true });
+        setDetailTab(tab);
+        if (tabPanel.current) tabPanel.current.scrollTop = 0;
+        if (window.matchMedia('(max-width: 960px)').matches) {
+          target.scrollIntoView({block:'start', inline:'nearest'});
+        } else {
+          target.scrollIntoView({block:'nearest', inline:'nearest'});
+        }
+      },
+    };
+  }
+  function navigateTabs(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+    const index = buttons.findIndex(button => button === event.target);
+    if (index < 0) return;
+    const next = { Home:0, End:buttons.length-1, ArrowLeft:(index+buttons.length-1)%buttons.length,
+      ArrowRight:(index+1)%buttons.length }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    buttons[next]?.click();
+  }
   const [moreOpen, setMoreOpen] = useState(false);
   const close = onClose;
   const menu = useRef<HTMLDivElement>(null);
@@ -140,6 +173,11 @@ export function CustomerDrawer({
   const [detail, setDetail] = useState<Customer360Response | null>(null);
   const [detailError, setDetailError] = useState('');
   const customerId = customer?.id;
+  useLayoutEffect(() => {
+    if (open && customerId && !pointer && !document.querySelector('dialog[open]')) {
+      profile.current?.focus({preventScroll:true});
+    }
+  }, [customerId, open, pointer]);
   const draft = useMemo(() => {
     const id = customerId ?? '';
     return drafts.get(id) ?? new ProfileDraft(drafts, id);
@@ -183,12 +221,12 @@ export function CustomerDrawer({
   const [editOpen, setEditOpen] = useState(false);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
 
-  const [campaigns,setCampaigns]=useState<Array<{id:string;name:string}>>([]);
+  const [campaigns,setCampaigns]=useState<Array<{id:string;name:string}>>();
   const [campaignError,setCampaignError]=useState('');
   useEffect(()=>{
     if(!open || !customerId) return;
     let active=true;
-    setCampaigns([]);setCampaignError('');
+    setCampaigns(undefined);setCampaignError('');
     api.getCampaigns().then(rows=>{if(active)setCampaigns(rows.filter(c=>c.members.some(m=>m.customer_id===customerId)));})
       .catch((e: Error)=>{if(active)setCampaignError(e.message);});
     return ()=>{active=false;};
@@ -393,7 +431,7 @@ export function CustomerDrawer({
 
   return (
     <>
-      <div className="ac-split-detail" role="region" aria-labelledby={titleId}>
+      <div ref={profile} tabIndex={-1} className="ac-split-detail" role="region" aria-labelledby={titleId}>
         {/* Compact Action Bar (Back/Breadcrumb lives in global topbar) */}
         <header className="ac-split-topbar">
           <div className="flex min-w-0 items-center gap-2">
@@ -614,32 +652,31 @@ export function CustomerDrawer({
 
           {/* Right Tabbed Workspace */}
           <section className="ac-split-main">
-            <div className="ac-split-tabs" role="tablist" aria-label="客户详情分区">
-              <button type="button" role="tab" aria-selected={detailTab === 'overview'} className="ac-detail-tab" onClick={() => setDetailTab('overview')}>
+            <div className="ac-split-tabs" role="tablist" aria-label="客户详情分区" onKeyDown={navigateTabs}>
+              <button type="button" {...tabProps('overview')}>
                 <span>概览</span>
                 <span className="tnum inline-flex h-4 items-center rounded-[4px] bg-[var(--kbd-bg)] px-1 text-[10px] text-[color:var(--link)]">
                   {detail ? detail.interactions.filter(i => !pendingDeleteIds.has(i.id)).length + detail.followups.length : '—'}
                 </span>
               </button>
-              <button type="button" role="tab" aria-selected={detailTab==='calls'} className="ac-detail-tab" onClick={()=>setDetailTab('calls')}>沟通</button>
-              <button type="button" role="tab" aria-selected={detailTab==='tasks'} className="ac-detail-tab" onClick={()=>setDetailTab('tasks')}>跟进</button>
-              <button type="button" role="tab" aria-selected={detailTab === 'policies'} className="ac-detail-tab" onClick={() => setDetailTab('policies')}>
+              <button type="button" {...tabProps('calls')}>沟通</button>
+              <button type="button" {...tabProps('tasks')}>跟进</button>
+              <button type="button" {...tabProps('policies')}>
                 <span>保单明细</span>
-                {detail && (
-                  <span className="tnum inline-flex h-4 items-center rounded-[4px] bg-[var(--kbd-bg)] px-1 text-[10px] text-[color:var(--link)]">
-                    {detail.policies.length}
-                  </span>
-                )}
+                <span className="tnum inline-flex h-4 items-center rounded-[4px] bg-[var(--kbd-bg)] px-1 text-[10px] text-[color:var(--link)]">
+                  {detail ? detail.policies.length : '—'}
+                </span>
               </button>
-              <button type="button" role="tab" aria-selected={detailTab === 'campaigns'} className="ac-detail-tab" onClick={() => setDetailTab('campaigns')}>
+              <button type="button" {...tabProps('campaigns')}>
                 <span>关联活动</span>
                 <span className="tnum inline-flex h-4 items-center rounded-[4px] bg-[var(--kbd-bg)] px-1 text-[10px] text-[color:var(--link)]">
-                  {campaigns.length}
+                  {campaigns ? campaigns.length : '—'}
                 </span>
               </button>
             </div>
 
-            <div className="ac-split-scroll">
+            <div ref={tabPanel} id={tabPanelId} role="tabpanel" aria-labelledby={tabId(detailTab)}
+              className="ac-split-scroll" tabIndex={0}>
               {['overview','calls','tasks'].includes(detailTab) && (
                 <div className="mx-auto max-w-[760px] space-y-5">
                   {detailTab==='overview'&&<div className="v2-commit">
@@ -753,7 +790,7 @@ export function CustomerDrawer({
                                 <div className="mt-1 flex flex-wrap items-center gap-3">
                                   {detail?.call_links?.filter(l=>l.interaction_id===it.id).map(l=>
                                     <button className="crm-link text-[12px]" key={l.member_id} onClick={()=>onCampaign(l.campaign_id)}>
-                                      {campaigns.find(c=>c.id===l.campaign_id)?.name??'关联活动'} · 本次答复 · {replies[l.reply as Reply]??l.reply}</button>)}
+                                      {campaigns?.find(c=>c.id===l.campaign_id)?.name??'关联活动'} · 本次答复 · {replies[l.reply as Reply]??l.reply}</button>)}
                                   {detail?.followup_links?.filter(l=>l.interaction_id===it.id).map(l=>{
                                     const task=detail.followups.find(f=>f.id===l.followup_id);
                                     return task?<button key={l.followup_id} className="crm-link text-[12px]" onClick={()=>showTask(task.id)}>{task.title} · {task.status==='done'?'已履约':task.status==='cancelled'?'已取消':'待跟进'}</button>:null;
@@ -864,12 +901,13 @@ export function CustomerDrawer({
               {detailTab === 'campaigns' && (
                 <div className="mx-auto max-w-[760px] space-y-2">
                   {campaignError && <p role="status" className="text-[13px] text-[color:var(--warning)]">相关活动未读到 · {campaignError}</p>}
-                  {!campaignError && campaigns.length === 0 && (
+                  {!campaignError && !campaigns && <p role="status" className="today-meta">正在读取关联活动…</p>}
+                  {campaigns?.length === 0 && (
                     <p className="rounded-[8px] border border-[var(--card-border)] px-4 py-8 text-center text-[13px] text-[color:var(--muted-foreground)]" style={{ borderWidth: '0.5px' }}>
                       暂无关联活动记录
                     </p>
                   )}
-                  {campaigns.length > 0 && (
+                  {campaigns && campaigns.length > 0 && (
                     <ul className="divide-y divide-[var(--card-border)] rounded-[8px] border border-[var(--card-border)] bg-[var(--card)]" style={{ borderWidth: '0.5px' }}>
                       {campaigns.map((camp) => (
                         <li key={camp.id} className="flex items-center justify-between px-4 py-3">

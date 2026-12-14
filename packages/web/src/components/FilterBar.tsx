@@ -1,6 +1,6 @@
 import { businessDay, type CallFilter, type DeskSortField, type FollowupView } from '@insurance-crm/shared';
 import { ArrowDown, ArrowUp, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState, type RefObject } from 'react';
 import { ADDRESS_PRESETS, AGE_PRESETS, type DeskFilters, PREMIUM_PRESETS } from '../lib/desk-filters.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, btnGhost, btnPrimary, chipCls, inputCls, selectCls } from '../lib/ui.js';
@@ -39,6 +39,7 @@ const CALL_LABELS: Record<CallFilter, string> = {
 export function FilterBar({
   active,
   filters,
+  searchRef,
   total,
   viewCounts,
   onChange,
@@ -46,28 +47,40 @@ export function FilterBar({
 }: {
   active: boolean;
   filters: DeskFilters;
-  total: number;
+  searchRef: RefObject<HTMLInputElement | null>;
+  /** Only a completed query can have a count, including zero. */
+  total: number | 'loading' | 'error';
   viewCounts?: Record<FollowupView, number>;
   onChange: (patch: Partial<DeskFilters>) => void;
   onReset: () => void;
 }) {
-  const [panel, setPanel] = useState<{ desktop: boolean; pointer: boolean } | null>(null);
+  // Native dialogs can keep painting during their exit. Keep the last layout and
+  // anchor until the next open so a desktop popover never turns into a sheet.
+  const [panel, setPanel] = useState({ open: false, desktop: false, pointer: false });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const { ref, close } = useDialogControl(
-    active && panel !== null,
-    () => {
-      setPanel(null);
-      requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
-    },
+    active && panel.open,
+    () => setPanel(previous => ({ ...previous, open: false })),
     false,
     true,
   );
   const sheetTitleId = useId();
   const panelId = useId();
+  function clearSearch() {
+    searchRef.current?.focus({ preventScroll: true });
+    onChange({ query: '' });
+  }
+  function resetFromToolbar() {
+    triggerRef.current?.focus({ preventScroll: true });
+    onReset();
+  }
 
   useEffect(() => {
-    if (!active) setPanel(null);
-    if (!active || !panel) return;
+    if (!panel.open) return;
+    if (!active) {
+      setPanel(previous => ({ ...previous, open: false }));
+      return;
+    }
     const layout = window.matchMedia('(min-width: 48rem)');
     const dismissOutside = (event: PointerEvent) => {
       if (event.target instanceof Node && !ref.current?.contains(event.target) && !triggerRef.current?.contains(event.target)) close();
@@ -83,7 +96,12 @@ export function FilterBar({
   useLayoutEffect(() => {
     const dialog = ref.current;
     const toolbar = dialog?.parentElement;
-    if (!panel?.desktop || !dialog || !toolbar) return;
+    if (!dialog || !toolbar || !panel.open) return;
+    if (!panel.desktop) {
+      dialog.style.removeProperty('--filter-panel-space');
+      dialog.style.left=dialog.style.top=dialog.style.bottom='';
+      return;
+    }
     const fitViewport = () => {
       const anchor=triggerRef.current?.getBoundingClientRect();
       if(!anchor)return;
@@ -103,8 +121,6 @@ export function FilterBar({
       observer.disconnect();
       window.removeEventListener('resize', fitViewport);
       window.removeEventListener('scroll',fitViewport,true);
-      dialog.style.removeProperty('--filter-panel-space');
-      dialog.style.left=dialog.style.top=dialog.style.bottom='';
     };
   }, [panel, ref]);
 
@@ -162,24 +178,39 @@ export function FilterBar({
           {viewOptions.map(v=><option key={v.value} value={v.value}>{v.label}{v.count===undefined?'':' · '+v.count}</option>)}
         </select>
         <div className="crm-desk-filter-tools">
-          <label className="relative min-w-0 flex-1">
-            <span className="sr-only">搜索姓名、手机或地址</span>
+          <div className="crm-desk-search relative min-w-0 flex-1">
             <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[color:var(--muted-foreground)]" />
-            <input type="search" value={filters.query} onChange={event => onChange({ query: event.target.value })}
-              placeholder="搜索姓名 / 手机 / 地址" className={`${inputCls} w-full pl-8`} />
-          </label>
+            <input ref={searchRef} type="search" aria-label="搜索姓名、手机或地址" value={filters.query}
+              onChange={event => onChange({ query: event.target.value })}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && filters.query && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault();
+                  clearSearch();
+                }
+              }}
+              placeholder="姓名 / 手机 / 地址" className={`${inputCls} w-full pl-8`} />
+            {filters.query && <button type="button" className="crm-desk-search-clear" aria-label="清空搜索"
+              onClick={clearSearch}><X size={15} aria-hidden="true" /></button>}
+          </div>
           <button type="button" ref={triggerRef} aria-haspopup="dialog" aria-controls={panelId}
-            aria-expanded={panel !== null} data-selected={panel !== null || activeChips.length > 0 || undefined}
+            aria-label={activeChips.length ? `筛选，已选 ${activeChips.length} 项` : '筛选'}
+            aria-expanded={panel.open} data-selected={panel.open || activeChips.length > 0 || undefined}
             onClick={event => {
-              if (panel) close();
-              else setPanel({ desktop: window.matchMedia('(min-width: 48rem)').matches, pointer: event.detail > 0 });
+              if (panel.open) close();
+              else {
+                // Give the native dialog a return target even on WebKit pointer clicks.
+                // Restoring again on a later frame would steal the user's next Tab.
+                event.currentTarget.focus({ preventScroll: true });
+                setPanel({ open: true, desktop: window.matchMedia('(min-width: 48rem)').matches, pointer: event.detail > 0 });
+              }
             }} className={btn}>
-            <SlidersHorizontal size={16} aria-hidden="true" />
+            {activeChips.length
+              ? <span className="crm-desk-filter-count tnum" aria-hidden="true">{activeChips.length}</span>
+              : <SlidersHorizontal size={16} aria-hidden="true" />}
             <span>筛选</span>
-            {activeChips.length > 0 && <span className="tnum">{activeChips.length}</span>}
           </button>
-          {activeChips.length === 0 && (filters.query || filters.view !== 'all') && (
-            <button type="button" className={`${btnGhost} crm-control--icon`} onClick={onReset}
+          {filters.view !== 'all' && (
+            <button type="button" className={`${btnGhost} crm-control--icon`} onClick={resetFromToolbar}
               aria-label="重置筛选" title="重置筛选"><RotateCcw size={16} aria-hidden="true" /></button>
           )}
         </div>
@@ -197,22 +228,29 @@ export function FilterBar({
               const value = e.target.value;
               onChange({contactFrom:value && value < contactFrom ? value : contactFrom, contactThrough:value});
             }} />
-          {customContact && <button type="button" className={btnGhost}
-            onClick={() => onChange({ contactFrom:undefined,contactThrough:undefined })}>回到本周</button>}
+          {customContact && <button type="button" className={btnGhost} onClick={() => {
+            triggerRef.current?.focus({ preventScroll: true });
+            onChange({ contactFrom:undefined,contactThrough:undefined });
+          }}>回到本周</button>}
         </div>
       )}
       {activeChips.length > 0 && (
         <div className="crm-desk-filter-chips" aria-label="已选筛选条件">
-          {activeChips.map(chip => <button key={chip.key} type="button" onClick={chip.clear}
+          {activeChips.map((chip, index) => <button key={chip.key} type="button" onClick={event => {
+            const next = index + 1 < activeChips.length
+              ? event.currentTarget.nextElementSibling : event.currentTarget.previousElementSibling;
+            (next instanceof HTMLButtonElement ? next : triggerRef.current)?.focus({ preventScroll: true });
+            chip.clear();
+          }}
             className={chipCls(true)} aria-label={`移除筛选条件 ${chip.label}`}>
-            {chip.label}<X size={13} aria-hidden="true" />
+            <span className="truncate">{chip.label}</span><X size={13} className="shrink-0" aria-hidden="true" />
           </button>)}
-          <button type="button" className={btnGhost} onClick={onReset}>清空</button>
+          {filters.view === 'all' && <button type="button" className={btnGhost} onClick={resetFromToolbar}>重置筛选</button>}
         </div>
       )}
 
-      <dialog ref={ref} id={panelId} className={panel?.desktop ? 'crm-filter-popover' : 'bottom-sheet crm-filter-sheet'}
-        data-pointer={panel?.pointer || undefined} aria-labelledby={sheetTitleId}>
+      <dialog ref={ref} id={panelId} className={panel.desktop ? 'crm-filter-popover' : 'bottom-sheet crm-filter-sheet'}
+        data-pointer={panel.pointer || undefined} aria-labelledby={sheetTitleId}>
         <div className="flex flex-col">
           <header className="sticky top-0 z-10 flex items-center justify-between border-b border-[var(--card-border)] bg-[var(--surface-elevated)] px-4 py-3">
             <h2 id={sheetTitleId} className="text-[16px] font-semibold">
@@ -394,7 +432,7 @@ export function FilterBar({
 
           <footer className="sticky bottom-0 border-t border-[var(--card-border)] bg-[var(--surface-elevated)] px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] pt-3">
             <button type="button" onClick={close} className={`${btnPrimary} h-10 w-full text-[14px]`}>
-              查看结果（共 {total} 位）
+              <span className="tnum w-full" role="status">{total === 'loading' ? '正在筛选…' : total === 'error' ? '加载失败，返回重试' : `查看结果（${total} 位）`}</span>
             </button>
           </footer>
         </div>
