@@ -55,7 +55,7 @@
 
 ### 型号和结构化结果
 
-通过 `agy models` 核对当前账号可用的[型号](https://antigravity.google/docs/models/)。2026-12-13 首尔限定试用经确认固定使用 Antigravity 内的 Claude Sonnet 5.5。专用 systemd 单元设置 `Environment=CRM_AGY_MODEL=claude-sonnet-5-5-low`，预检和正式单元使用同一配置。该服务不会自动改投 Gemini 或其他模型。独立运行旧配置而未指定型号时沿用 CLI 默认选择。显式空值或非法参数会阻止工作机领取请求。模型选择不能来自页面、客户原文或队列，失败不得自动改用其他模型。更改合作模型前需核对资料处理授权，家庭卡仍须逐张确认。
+通过 `agy models` 核对当前账号可用的[型号](https://antigravity.google/docs/models/)。2026-12-15 经确认，首尔在 Antigravity 中选用 Gemini 4 Neon（Medium）。专用 systemd 单元设置 `Environment=CRM_AGY_MODEL=gemini-4-neon-medium`，预检和正式单元使用同一配置。首次隔离测试收到 HTTP 400（FAILED_PRECONDITION，所在地区不支持）。型号列表可见不能证明模型可调用。预检失败时保持单元停用，禁止改回已弃用的 Claude。独立运行旧配置而未指定型号时沿用 CLI 默认选择。显式空值或非法参数会阻止工作机领取请求。模型选择不能来自页面、客户原文或队列，失败不得自动改用其他模型。更改合作模型前需核对资料处理授权，家庭卡仍须逐张确认。
 
 按[无界面运行说明](https://antigravity.google/docs/cli/headless/)从终态 `result` 读取 `structured_output`。仅接受成功且包含 `items` 数组的对象，业务字段仍由 CRM 校验。实测 CLI 1.5.30 在 `response` 中可能追加说明文字，不能将该字段作为草稿或截取其中的 JSON。升级或改变型号时要复测多条件查客、原文备忘、次日回电、同一通话多场邀约及含折行地址的家庭卡。
 
@@ -63,10 +63,11 @@
 
 原文经标准输入传给 CLI，单次临时工作区，用后清理，设置历史条数为零。保留 CLI 沙箱，禁止工作区外读取、命令、写文件、MCP 和网址工具。原文仍会提交给顾问选择的提供方，其留存策略另行适用。工作机通过回环连接领取短时内存任务，5 秒轮询，处理中每 12 秒心跳，超过 45 秒未签到时按离线处理。切换前先处理未完成的预览，不在两台机器上并行领取。
 
-若失败，先停止首尔模型工作机，恢复原代理配置并校验，再重新启用原拟稿服务。登录失效时由账号本人在首尔重新授权，完成合成测试后再切换。不得以换模型或关闭沙箱处理授权故障。
+若失败，先停止首尔模型工作机，保留业务记录和有效授权。修复后须用同一型号重新通过隔离预检，才可恢复服务。登录失效时由账号本人在首尔重新授权，完成合成测试后再切换。不得以换模型或关闭沙箱处理授权故障。
 
 ## 其他通道
 
+- 2026-12-15 首尔使用 [DeepSeek 独立单元](../deploy/systemd/insurance-crm-deepseek.service) 及同版本工作机。单元通过 LoadCredential 从 root 专用的 /etc/insurance-crm/deepseek-worker.json 加载配置，仅在生命周期内保留权限 0600 的副本。只启用 apis.deepseek，模型为 deepseek-flash，使用 CRM 单独的 API 密钥。生产应用不重复配置此密钥。停用时先核对队列，再单独停用该单元。本机 Reasonix 配置保持不变。
 - DeepSeek 和自定义 HTTPS 模型原生支持服务器配置。前者使用 `CRM_DEEPSEEK_API_KEY` 和可选 `CRM_DEEPSEEK_MODEL`，后者使用完整的 `CRM_MODEL_ENDPOINT`、`CRM_MODEL_NAME`、`CRM_MODEL_KEY`，要求兼容 Chat Completions、JSON 输出和 Bearer 鉴权。保留原工作机可选的 `apis` 配置，迁移时只启用已授权的提供方。
 - [外部助手](agent-connect.md) 中的 Codex、Claude Code、Gemini、Antigravity 和 OpenClaw 可在首尔分别生成回环 MCP 配置。须按客户端分别授权，不能共享模型工作机身份。ChatGPT、Claude 云端、百炼、Dify 和 MUSE 沿用各自服务接入方式。拟稿服务不负责替用户登录其他平台。
 - iCloud 新备忘录、提醒、日历、通讯录和科技个险直连沿用各自服务器通路。[历史 Apple 备忘录](icloud-notes-worker.md) 仍可能绑定原 Mac，需要按原编号核对后才可迁移。电话、相机、语音输入和账号交互验证是顾问在终端主动发起的动作，不设后台自动外呼。

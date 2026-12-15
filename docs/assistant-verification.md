@@ -34,7 +34,7 @@ node --import tsx scripts/tests/agent-connect-web.mjs
 
 ```sh
 node --import tsx scripts/tests/agent-model-smoke.mjs codex memo --web
-CRM_AGY_MODEL=claude-sonnet-5-5-low node --import tsx scripts/tests/agent-model-smoke.mjs antigravity follow --web
+CRM_AGY_MODEL=gemini-4-neon-medium node --import tsx scripts/tests/agent-model-smoke.mjs antigravity follow --web
 ```
 
 如需回退，先核实已确认事项的回执，再停用试用进程，使用原工作区和原服务设置。保留草稿、回执和已确认记录。

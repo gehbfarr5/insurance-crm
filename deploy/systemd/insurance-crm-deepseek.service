@@ -1,0 +1,36 @@
+[Unit]
+Description=Baogu CRM dedicated DeepSeek API worker
+Wants=network-online.target
+After=network-online.target docker.service
+ConditionPathExists=/etc/insurance-crm/deepseek-worker.json
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=crm-deepseek
+Environment=LANG=C.UTF-8 PATH=/usr/bin:/bin
+LoadCredential=worker.json:/etc/insurance-crm/deepseek-worker.json
+RuntimeDirectory=insurance-crm-deepseek
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m0600 ${CREDENTIALS_DIRECTORY}/worker.json ${RUNTIME_DIRECTORY}/worker.json
+ExecStart=/usr/bin/python3 -IBu /opt/insurance-crm-deepseek/worker.py ${RUNTIME_DIRECTORY}/worker.json
+Restart=on-failure
+RestartSec=45
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=180M
+TasksMax=16
+
+[Install]
+WantedBy=multi-user.target

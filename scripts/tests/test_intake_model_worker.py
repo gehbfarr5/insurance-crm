@@ -166,12 +166,12 @@ class DraftWorkerTests(unittest.TestCase):
     def test_optional_model_is_controlled_by_service_only(self):
         with patch.dict(worker.os.environ, {}, clear=True):
             self.assertEqual(worker.agy_model_args(), [])
-        with patch.dict(worker.os.environ, {"CRM_AGY_MODEL":"claude-sonnet-5-5-low"}), \
+        with patch.dict(worker.os.environ, {"CRM_AGY_MODEL":"gemini-4-neon-medium"}), \
                 patch.object(worker.subprocess, "run", side_effect=subprocess.CalledProcessError(3, "agy")) as run:
             with self.assertRaises(subprocess.CalledProcessError):
                 worker.draft(CFG, dict(JOB, model="ignored"))
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][:3], [CFG["agy"], "--model", "claude-sonnet-5-5-low"])
+        self.assertEqual(run.call_args.args[0][:3], [CFG["agy"], "--model", "gemini-4-neon-medium"])
         self.assertNotIn("ignored", run.call_args.args[0])
 
     def test_invalid_pin_fails_before_polling(self):
