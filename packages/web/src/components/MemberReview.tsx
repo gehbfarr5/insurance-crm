@@ -8,9 +8,10 @@ import { TaskFields } from './TaskPanel.js';
 import { WorkflowPanel } from './WorkflowPanel.js';
 
 export function MemberReview({
-  campaignId,member,campaigns,reload,close,
+  campaignId,member,campaigns,reload,close,frozen=false,
 }:{
   campaignId:string;
+  frozen?:boolean;
   member:Member;
   campaigns:CampaignListItem[];
   reload:()=>Promise<void>;
@@ -37,6 +38,10 @@ export function MemberReview({
   const selected=available.find(c=>c.id===nextCampaign);
   const currentTask=tasks?.find(t=>t.id===followup);
   const stale=reviewVersion!==member.updated_at;
+  const incomplete=choice==='existing' ? !currentTask : choice==='campaign' ? !selected :
+    choice==='event' ? !event : choice==='new' ? !tasks || !draft.title.trim() :
+    !quote.trim() && !judgment.trim() && !stage;
+  const blocked=!pending && (frozen || stale || incomplete);
 
   useEffect(()=>{
     let current=true;
@@ -65,7 +70,7 @@ export function MemberReview({
   }
 
   async function save(){
-    if(lock.current || (stale && !pending)) return;
+    if(lock.current || blocked) return;
     lock.current=true;setBusy(true);setError('');
     let saved=receipt;
     try {
@@ -118,10 +123,11 @@ export function MemberReview({
   return <WorkflowPanel title={member.customer_name+' · 会后沟通'} busy={busy} onClose={close} onSubmit={()=>void save()}
     actions={<>
       <button type="button" className={btn} disabled={busy} onClick={close}>返回</button>
-      <button type="submit" className={btnPrimary} disabled={busy || (!pending && (stale || (choice==='new' && !tasks) || (!quote.trim() && !judgment.trim() && !stage && choice==='none')))}>
+      <button type="submit" className={btnPrimary} disabled={busy || blocked}>
         {busy?'正在核对…':receipt?'读回原记录':pending?'按原编号重试':'保存会后沟通'}
       </button>
     </>}>
+    {pending && !busy && <p className="workflow-warn" role="status">{receipt?'已提交，请读回原记录核对，不要重复新建。':'提交结果待核实，请按原编号重试。'}</p>}
     {member.round2_notes && <p className="workflow-sub">上次判断 · {member.round2_notes}</p>}
     {stale && !pending && <p className="workflow-warn" role="alert">名单已有更新，请核对后再保存。
       <button className={btn} type="button" onClick={()=>{setVersion(member.updated_at);setRetry(v=>v+1);setFollowup('')}}>载入最新版本</button>
@@ -155,6 +161,8 @@ export function MemberReview({
           {tasks?.map(t=><option key={t.id} value={t.id}>{t.title} · {beijingTime(t.due_at)||'未定日期'}</option>)}
         </select>
       </label>}
+      {choice==='existing' && tasks?.length===0 && <button className={btn} type="button" onClick={()=>setChoice('new')}>改为新建 CRM 待办</button>}
+      {choice==='existing' && currentTask && <p className="workflow-sub">只关联该待办，不修改原定时间。</p>}
       {choice==='new' && <>
         {!tasks && !loadError && <p className="workflow-sub" role="status">正在核对已有待办…</p>}
         {tasks?.length ? <button type="button" className={btn} onClick={()=>setChoice('existing')}>已有 {tasks.length} 项待办，先查看</button> : null}

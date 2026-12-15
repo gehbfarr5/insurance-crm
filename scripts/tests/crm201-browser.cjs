@@ -54,6 +54,9 @@ async function run(scenario){
         await h.store.updateCustomer(members[51].id,{expected_version:members[51].version,tags:['暂停电话']},actor);
         await h.store.updateCustomer(members[52].id,{expected_version:members[52].version,primary_phone:'10000000400'},actor);
       }
+      if(scenario==='reviewcancel'){
+        await h.store.updateCustomer(members[0].id,{expected_version:members[0].version,primary_phone:'10000000400'},actor);
+      }
       const attempts=[];
       let settled;
       const arrived=new Promise(r=>settled=r);
@@ -98,7 +101,21 @@ async function run(scenario){
           await row(page,members[n-1]).getByRole('button',{name:'未接',exact:true}).click();
           await btn(page,'保存并下一位').click();
         };
-        if(scenario==='09'){
+        if(scenario==='reviewcancel'){
+          const dial=row(page,members[0]).getByTitle('号码已变，请核对后拨号');
+          let confirmations=0;
+          page.on('dialog', dialog=>++confirmations===1?dialog.accept():dialog.dismiss());
+          const blocked=new Promise(r=>started=r);
+          holdId=members[0].id;
+          await dial.click();
+          await Promise.race([blocked,new Promise((_,reject)=>setTimeout(()=>reject(Error('查号未开始')),3000))]);
+          await dial.press('Enter');
+          assert.equal(confirmations,2);
+          release();
+          await Promise.race([arrived,new Promise((_,reject)=>setTimeout(()=>reject(Error('查号未释放')),3000))]);
+          assert.equal(await page.evaluate(()=>window.__dial),undefined);
+          assert.equal(await page.evaluate(()=>sessionStorage.getItem('crm.v1.pendingCall')),null);
+        }else if(scenario==='09'){
           await open(50);
           const forward=btn(page,'下一位客户');
           assert.ok(await forward.isEnabled(),'第 50 位必须可以翻至第 51 位');

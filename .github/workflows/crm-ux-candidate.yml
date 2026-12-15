@@ -1,0 +1,52 @@
+name: CRM UI candidate checks
+on:
+  push:
+    branches:
+      - feat/crm-ux-motion-20261215
+permissions:
+  contents: read
+concurrency:
+  group: crm-ux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build and run unit tests
+        run: |
+          npm install --global pnpm@11.1.1
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm test
+      - name: Prepare isolated browsers
+        id: browsers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/crm-browser" --no-audit --no-fund playwright@1.57.0
+          "$RUNNER_TEMP/crm-browser/node_modules/.bin/playwright" install --with-deps chromium webkit
+          echo "NODE_PATH=$RUNNER_TEMP/crm-browser/node_modules" >> "$GITHUB_ENV"
+      - name: CRM UI on Chromium
+        run: node scripts/tests/crm-ui-polish.cjs 390 430 1440
+      - name: CRM UI on WebKit
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        run: ENGINE=webkit node scripts/tests/crm-ui-polish.cjs 390 430 1440
+      - name: Dial and navigation regressions
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        run: |
+          node scripts/tests/crm201-browser.cjs 01 background reviewcancel 07 09 boundary lists mobile offline lost 100
+          node scripts/tests/crm-navigation.cjs 320 390 1126 1440
+      - name: Verify dual-entry and offline upgrade
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/crm-previous" 30b70c920749057328b7937c13c2c03f55d3a13e
+          (cd "$RUNNER_TEMP/crm-previous"; pnpm install --frozen-lockfile; pnpm build)
+          git archive --format=tar f5a8916bafc0e8fa469d9866c17a98905cd7d0a4 > packages/web/classic-source.tar
+          CRM_CLASSIC_REQUIRED=true node scripts/classic-web.mjs merge
+          OLD_WEB_DIST="$RUNNER_TEMP/crm-previous/packages/web/dist" WEB_DIST="$PWD/packages/web/dist" node scripts/tests/crm201-upgrade.cjs

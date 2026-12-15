@@ -207,7 +207,7 @@ export function CampaignRoster({
   const visible=rosterSearch(campaign.members,term,filter);
   const frozen=campaign.status==='cancelled' || campaign.status==='archived';
   const reviewTarget=campaign.members.find(m=>m.id===review);
-  const selectionChanged=attend && campaign.members.find(m=>m.id===attend.member.id)?.updated_at!==attend.member.updated_at;
+  const selectionChanged=frozen || (attend && campaign.members.find(m=>m.id===attend.member.id)?.updated_at!==attend.member.updated_at);
 
   async function search(e:FormEvent<HTMLFormElement>){
     e.preventDefault();
@@ -259,11 +259,11 @@ export function CampaignRoster({
         </button>
         {!frozen && !readOnly && <>
           <button type="button" className={btn} disabled={busy} onClick={()=>setReview(m.id)}>记会后沟通</button>
-          {(['attended','not_attended'] as const).map(outcome=>
-            <button type="button" className={btnGhost} key={outcome} disabled={busy || m.attendance?.outcome===outcome}
+          {(['attended','not_attended'] as const).filter(outcome=>m.attendance?.outcome!==outcome).map(outcome=>
+            <button type="button" className={btnGhost} key={outcome} disabled={busy}
               aria-label={'将 '+m.customer_name+' 标为'+attendanceNames[outcome]}
               onClick={()=>{setReason('');setAttend({member:m,outcome})}}>
-              {outcome==='attended'?'记到场':'记未到场'}
+              {m.attendance?'更正为'+attendanceNames[outcome]:outcome==='attended'?'记到场':'记未到场'}
             </button>)}
         </>}
       </div>
@@ -281,7 +281,7 @@ export function CampaignRoster({
     <div className="roster-bar">
       <button type="button" className={btnGhost} aria-pressed={!board} onClick={()=>setBoard(false)}><List size={15} aria-hidden/>名单</button>
       <button type="button" className={btnGhost} aria-pressed={board} onClick={()=>setBoard(true)}><Columns3 size={15} aria-hidden/>看板</button>
-      <span className="workflow-sub">{visible.length} / {members.size} 人</span>
+      <span role="status" className="workflow-sub">{visible.length} / {members.size} 人</span>
       {!readOnly && !frozen && <button type="button" className={btn} style={{marginLeft:'auto'}} disabled={busy}
         aria-expanded={adding} onClick={()=>setAdding(!adding)}>
         {adding?<X size={14} aria-hidden/>:<Plus size={14} aria-hidden/>}加入客户
@@ -332,17 +332,17 @@ export function CampaignRoster({
       onSubmit={()=>{if(!selectionChanged && (!attend.member.attendance || reason.trim()))void onAttendance(attend.member,attend.outcome,reason.trim()).then(ok=>{if(ok)setAttend(undefined)})}}
       actions={<><button className={btn} type="button" disabled={busy} onClick={()=>setAttend(undefined)}>取消</button>
         <button className={btnPrimary} disabled={busy || selectionChanged || (!!attend.member.attendance && !reason.trim())}>
-          <Check size={14} aria-hidden/>{attend.member.attendance?'确认更正':'确认登记'}</button></>}>
+          <Check size={14} aria-hidden/>{busy?'正在核对…':attend.member.attendance?'确认更正':'确认登记'}</button></>}>
       <p>{campaign.name} · {beijingTime(campaign.event_date)}</p>
       <div className="workflow-summary">
         <strong>{attend.member.customer_name} · {identity(attend.member)}</strong>
         <p>{attend.member.attendance?attendanceNames[attend.member.attendance.outcome]+' → ':''}{attendanceNames[attend.outcome]}</p>
       </div>
-      {attend.member.attendance && <label>更正原因<input className={inputCls} required maxLength={2000} value={reason} onChange={e=>setReason(e.target.value)}/></label>}
+      {attend.member.attendance && <label>更正原因<input className={inputCls} disabled={busy || selectionChanged} required maxLength={2000} value={reason} onChange={e=>setReason(e.target.value)}/></label>}
       {selectionChanged && <p role="alert" className="crm-error">名单已更新，请返回核对最新出席。</p>}
       {issue && <p role="alert" className="crm-error">{issue}</p>}
     </WorkflowPanel>}
-    {!readOnly && reviewTarget && <MemberReview key={reviewTarget.id} member={reviewTarget} campaigns={campaigns} campaignId={campaign.id} close={()=>setReview(null)} reload={reload}/>}
+    {!readOnly && reviewTarget && <MemberReview key={reviewTarget.id} member={reviewTarget} campaigns={campaigns} campaignId={campaign.id} frozen={frozen} close={()=>setReview(null)} reload={reload}/>}
   </section>;
 }
 

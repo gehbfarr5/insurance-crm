@@ -428,6 +428,8 @@ export function CustomerDrawer({
 
   const restriction=phoneRestriction(detail?.customer??customer);
   const contact=detail?.customer??customer;
+  const contactChanged = contact.id !== customer.id || contact.name !== customer.name ||
+    (contact.primary_phone ?? '') !== (customer.primary_phone ?? '');
 
   return (
     <>
@@ -443,7 +445,7 @@ export function CustomerDrawer({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <button type="button" className={`${btn} h-[28px]`} onClick={() => onOpenMemo({ id: customer.id, name: customer.name, phone: customer.primary_phone ?? undefined })}>
+            <button type="button" className={`${btn} h-[28px]`} onClick={() => onOpenMemo({ id: customer.id, name: customer.name, phone: contactChanged ? undefined : customer.primary_phone ?? undefined })}>
               记一笔
             </button>
             <button type="button" className={`${btn} h-[28px]`} onClick={onCalendar}>
@@ -611,15 +613,18 @@ export function CustomerDrawer({
                 <h3 className="px-2.5 pb-1 text-[11px] text-[color:var(--muted-foreground)]">核心资料</h3>
                 <dl className="space-y-0.5">
                   <PropertyRow label="手机">
-                    {restriction?<span>{restriction}</span>:customer.primary_phone ? (
+                    {restriction?<span>{restriction}</span>:contactChanged ?
+                      <button type="button" className="crm-link" disabled={busy} onClick={()=>{setTick(t=>t+1);onChanged()}}>资料已变，刷新核对</button>
+                      : customer.primary_phone ? (
                       <span className="inline-flex items-center justify-end gap-1.5">
                         <DialLink customer={customer} onDial={onDial} compact/>
                         <button
                           type="button"
                           aria-label="复制手机号"
+                          disabled={!detail || !!detailError}
                           onClick={() =>
                             void copyText(customer.primary_phone!).then((ok) =>
-                              onToast(ok ? `已复制 ${customer.primary_phone}` : '复制失败'),
+                              onToast(ok ? '已复制手机号 · 尾号 '+customer.primary_phone!.slice(-4) : '复制失败'),
                             )
                           }
                           className="touch-icon-hit grid size-6 cursor-pointer place-items-center rounded text-[color:var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[color:var(--foreground)]"

@@ -9,3 +9,33 @@
   background: var(--warning-bg);
 }
 .crm-main-nav button:disabled, .crm-bar-tools button:disabled { opacity: .55; }
+
+/* Keep search focus visible without shifting the list or resizing rows. */
+.v2-command .v2-search-head:has(input:focus-visible) { border-block-end-color: var(--focus-outline); }
+.v2-command .v2-search-head button { flex: none; }
+.v2-command .v2-search-head .v2-search-clear { width: 44px; font-size: 13px; color: var(--link); }
+.v2-command .v2-search-scroll { scroll-padding-block: 8px; }
+.v2-command .v2-search-scroll button:active { background-color: var(--sidebar-active); }
+:is(.ac-sidebar, .crm-bar, .v2-command, .top-toast-layer) button:focus-visible {
+  outline: 2px solid var(--focus-outline);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .v2-command .v2-search-scroll button, .v2-command .v2-search-head button {
+    transition: background-color 100ms var(--ui-ease);
+  }
+  .v2-command .v2-search-head { transition: border-color var(--motion-fast) var(--ui-ease); }
+  :is(.ac-sidebar-item, .ac-sidebar-collapse, .ac-bar-icon-btn, .ac-ai-trigger):enabled > svg {
+    transition: scale 110ms var(--ui-ease);
+  }
+  :is(.ac-sidebar-item, .ac-sidebar-collapse, .ac-bar-icon-btn, .ac-ai-trigger):enabled:active > svg { scale: .92; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .v2-command::backdrop { transition: none !important; }
+  :is(.crm-control, .crm-choice, .ac-send-btn):enabled:active { transform: none; }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .v2-command .v2-search-head { gap: 4px; padding-inline: 12px 6px; }
+  .v2-command .v2-search-head button { width: 44px; height: 44px; }
+  .ac-sidebar[data-collapsed='false'] .ac-sidebar-item { min-height: 44px; }
+}

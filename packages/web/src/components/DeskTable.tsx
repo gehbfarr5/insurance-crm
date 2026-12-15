@@ -90,6 +90,7 @@ export function DialLink({
     <button type="button" data-direct-dial={verify ? undefined : customer.id}
       onClick={(e) => {
         e.stopPropagation();
+        if (e.detail > 1) return;
         if (verify && !window.confirm(verify+'。请核对「'+customer.name+'」的现用号码 '+customer.primary_phone+'，确认无误后拨号。')) return;
         onDial(customer);
       }}
