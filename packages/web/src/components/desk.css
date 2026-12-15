@@ -335,8 +335,7 @@ dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow
   .crm-desk .crm-desk-filter-toolbar select{max-width:100%;width:100%}
   .crm-desk .ac-split-topbar{padding-inline:10px}
   .ac-split-topbar button:is([aria-label="上一位客户"],[aria-label="下一位客户"]){min-width:40px}
-  .crm-desk .desk-scroll{max-inline-size:100%;overflow-x:auto}
-  .crm-desk .v2-card-scroll{overflow-y:visible}
+  .crm-desk .v2-card-scroll{overflow-y:visible;overscroll-behavior-y:auto}
   .v2-columns > div{right:auto;left:-40px}
   .v2-call .crm-fields :is(input,textarea,select){font-size:16px}
 }
@@ -397,3 +396,28 @@ dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow
   .v2-view-counts strong{font-size:18px}
 }
 @media(min-width:768px) and (max-height:530px){.v2-view-counts{display:none}}
+
+
+/* Keep a real vertical range when a wide touch table also scrolls sideways.
+   At its vertical edges, allow the page to continue scrolling. */
+@media (max-width:767px), (pointer:coarse) {
+  .crm-desk .v2-col-grip { touch-action: pan-y pinch-zoom; }
+}
+@media (max-width:767px), (min-width:768px) and (max-height:600px) and (pointer:coarse) {
+  .crm-desk .desk-scroll {
+    flex: 0 0 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    max-block-size: 70vh;
+    max-block-size: 70dvh;
+    overflow: auto;
+    overscroll-behavior-y: auto;
+    touch-action: auto;
+  }
+}
+@media (min-width:768px) and (max-height:600px) and (pointer:coarse) {
+  .ac-app-frame[data-workspace='desk'] .ac-app-main {
+    block-size: auto;
+    overflow: visible;
+  }
+}
