@@ -5,7 +5,7 @@ import { req } from '../api.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
 import { cleanItem as clean, confirmedReceipts, confirmIds, draftFields, isFinalOrOutstanding, readyIds, receiptCounts } from '../lib/intake-draft.js';
-import { ProviderChoice, chosenProvider, type Provider } from './ProviderChoice.js';
+import { AgentStatus, useAgentProvider, type Provider } from './ProviderChoice.js';
 import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
 export type IntakeStart = {
   person?: PersonRef; people?: PersonRef[]; text?: string; item?: IntakeItemInput;
@@ -122,7 +122,7 @@ export function IntakePanel({
   const { ref } = useDialogControl(true, onClose);
   const [person, setPerson] = useState<PersonRef | null>(initial?.person ?? start.person ?? null);
   const origin=start.item ? requestedOrigin : person?.id ?? (multi ? 'multi' : 'today');
-  const [provider, setProvider] = useState(() => start.provider ?? initial?.provider ?? chosenProvider());
+  const [provider, setProvider] = useState(() => start.provider ?? initial?.provider);
   const [phone, setPhone] = useState(initial?.phone ?? start.person?.phone ?? '');
   const [occurred, setOccurred] = useState(initial?.occurred ?? '');
   const [savedId, setSavedId] = useState(() => incoming?.draft_id ?? sessionStorage.getItem('crm.v1.intake'));
@@ -137,7 +137,11 @@ export function IntakePanel({
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(initial?.uncertain ?? false);
   const locked = useRef(false);
-  const [addDest, setAddDest] = useState<IntakeItemInput['destination']>(person || multi ? 'crm_timeline' : 'crm_work_memo');
+  // A structured edit or a restored receipt must never be sent to an Agent as raw text.
+  const explicit = !!start.item || !!receipts.length || !!initial?.items.length && initial.provider==='manual';
+  const changedSource = !explicit && !!provider && provider!=='manual' && !!draft && !!items.length && text.trim()!==draft.text;
+  const needsAgent = !explicit && (!items.length || changedSource);
+  const agent = useAgentProvider(needsAgent);
   const [selected, setSelected] = useState<string[]>(initial?.selected ?? (incoming ? readyIds(incoming,[]) : []));
   const receiptRevision=useRef(0);
   const submission=draft ? confirmIds(draft,selected,receipts).filter(id=>{
@@ -163,6 +167,8 @@ export function IntakePanel({
   const finished = (id: string) => isFinalOrOutstanding(receipts,id);
   async function preview() {
     if (locked.current || uncertain || !text.trim()) return;
+    const service = needsAgent ? agent.provider : 'manual';
+    if (!service || (needsAgent ? !agent.ready : !items.length)) return;
     locked.current = true;
     setBusy(true);
     setError('');
@@ -176,12 +182,13 @@ export function IntakePanel({
             : {}),
           ...(person ? { customer_id: person.id } : {}),
           ...(draft ? { draft_id: draft.draft_id, revision: draft.revision } : {}),
-          ...draftFields(provider,items.map((i) => ({
+          ...draftFields(service,needsAgent ? [] : items.map((i) => ({
             ...i,
             ...(!i.customer_id && person && usesSelectedCustomer(i.destination) ? { customer_id: person.id } : {}),
           }))),
         }),
       });
+      if(needsAgent)setProvider(service);
       sessionStorage.setItem('crm.v1.intake', result.draft_id);
       setSavedId(result.draft_id);
       setDraft(result);
@@ -323,14 +330,7 @@ export function IntakePanel({
             恢复上次预览和回执
           </button>
         )}
-        <ProviderChoice
-          value={provider}
-          onChange={(p) => {
-            setProvider(p);
-            setDirty(true);
-          }}
-          disabled={frozen || receipts.length > 0}
-        />
+        {needsAgent && <AgentStatus agent={agent}/>}
         <label>
           原始输入
           <textarea
@@ -396,11 +396,12 @@ export function IntakePanel({
           </fieldset>
         )}
         {!!receipts.length && <p className="crm-status" role="status">{receiptCounts(receipts,blockedInPreview)}</p>}
-        {provider==='manual' && !items.length && <p className="crm-status">请在下方选择写入路径，添加事项后再预览。手动整理不会调用模型。</p>}
-        {dirty && draft && <p className="crm-status">内容已调整，请核对各项最终原文并重新预览。</p>}
-        {!dirty && draft?.question && <p className="crm-status">{draft.question}</p>}
-        {draft?.model_status === 'unavailable' && (
-          <p className="crm-status">模型尚未接通。可以手动指定事项、路径和最终原文。</p>
+        {explicit && !items.length && <p className="crm-status">没有可预览的事项。请收起后重新选择要处理的记录。</p>}
+        {changedSource ? <p className="crm-status">原始输入已修改。重新整理会替换下方草稿，确认前请核对新内容。</p> :
+          dirty && draft && <p className="crm-status">内容已调整，请核对各项最终原文并重新预览。</p>}
+        {!dirty && draft?.model_status!=='unavailable' && draft?.question && <p className="crm-status">{draft.question}</p>}
+        {!dirty && draft && (draft.model_status==='unavailable' || (needsAgent && !draft.question)) && (
+          <p className="crm-error" role="alert">Agent 暂未返回有效草稿。原文已保留，请稍后重试。</p>
         )}
         {items.map((item, index) => {
           const checked = draft?.items.find((i) => i.id === item.id);
@@ -678,40 +679,6 @@ export function IntakePanel({
             </section>
           );
         })}
-        <div className="crm-actions">
-          <select
-            aria-label="添加事项的路径"
-            className={inputCls}
-            value={addDest}
-            disabled={frozen}
-            onChange={(e) => setAddDest(e.target.value as Editable['destination'])}
-          >
-            {opts.map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-          <button
-            className={btn}
-            disabled={frozen || items.length >= 12}
-            onClick={() => {
-              setItems((prev) => [
-                ...prev,
-                {
-                  id: crypto.randomUUID(),
-                  destination: addDest,
-                  operation: initialOperation(addDest),
-                  ...(addDest!=='contact_fields'?{body:text}:{}),
-                  ...(usesSelectedCustomer(addDest) && person ? { customer_id: person.id } : {}),
-                },
-              ]);
-              setDirty(true);
-            }}
-          >
-            添加指定事项
-          </button>
-        </div>
         {error && (
           <p className="crm-error" role="alert">
             {error}
@@ -727,13 +694,13 @@ export function IntakePanel({
             {submission.some(id=>items.some(i=>i.id===id && (i.destination==='crm_work_memo' || i.destination==='crm_timeline'))) &&
               <small>CRM 事项确认后立即保存，iCloud 事项可交给首尔后台执行。</small>}
             <button className={btn} disabled={busy || uncertain} onClick={()=>void confirm('background')}>确认，后台写入 iCloud</button></>}
-          {dirty || !draft ? (
+          {dirty || !draft || needsAgent ? (
             <button
               className={btnPrimary}
-              disabled={frozen || !text.trim() || (provider === 'manual' && !items.length)}
+              disabled={frozen || !text.trim() || (needsAgent ? !agent.ready : !items.length)}
               onClick={() => void preview()}
             >
-              {busy ? '正在整理…' : '预览最终原文'}
+              {busy ? '正在整理…' : needsAgent ? '交给 Agent 整理' : '预览最终原文'}
             </button>
           ) : (
             <button

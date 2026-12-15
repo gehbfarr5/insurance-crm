@@ -1,5 +1,20 @@
 import { z } from 'zod';
 
+export const agentProvider = z.enum(['deepseek', 'antigravity', 'custom', 'codex']);
+export type AgentProvider = z.infer<typeof agentProvider>;
+export interface AgentProviderStatus {
+  id: AgentProvider;
+  label: string;
+  configured: boolean;
+  verified: boolean;
+  reason?: string;
+  worker_status?: 'online' | 'busy' | 'timeout' | 'offline';
+}
+export interface AgentProviderList {
+  default_provider: AgentProvider;
+  providers: AgentProviderStatus[];
+}
+
 export const intakeDestination = z.enum([
   'crm_timeline', 'crm_work_memo', 'icloud_reminder', 'icloud_calendar', 'contact_note', 'contact_fields', 'apple_note',
 ]);
@@ -42,7 +57,7 @@ export type IntakeItem = IntakeItemInput & {
   note_scope?: string;
 };
 export const intakePreviewInput = z.object({
-  provider:z.enum(['deepseek','antigravity','custom']).optional(),
+  provider:agentProvider.optional(),
   text: z.string().trim().min(1).max(16000),
   customer_id: z.string().uuid().optional(),
   campaign_id: z.string().uuid().optional(),

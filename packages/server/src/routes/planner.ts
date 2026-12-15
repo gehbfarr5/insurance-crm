@@ -3,7 +3,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import { AppleNotesUnavailable } from '../services/apple-notes.js';
 import {IntakeModelUnavailable,type PlannerIntake} from '../services/planner-intake.js';
-import {intakeProviderStatus,probeIntakeProvider} from '../services/intake-model.js';
+import {defaultAgentProvider,intakeProviderStatus,probeIntakeProvider} from '../services/intake-model.js';
 import type {ActorContext} from '../services/store.js';
 import { TodayQueryModelError } from '../services/today-query.js';
 import {canAccessCrmWorkflow} from './workflow.js';
@@ -69,8 +69,13 @@ export function registerPlannerRoutes(v1:FastifyInstance, planner:PlannerIntake,
   }
   v1.get('/apple-notes', (req, reply) => readAppleNotes(req, reply, () => planner.listAppleNotes()));
   v1.get('/apple-notes/:id', (req, reply) => readAppleNotes(req, reply, () => planner.readAppleNote(params.parse(req.params).id)));
-  v1.get('/intake/providers',async(req,reply)=>actorOf(req).actorType!=='human' ?
-    reply.code(403).send({error:'FORBIDDEN'}) : {providers:await intakeProviderStatus()});
+  v1.get('/intake/providers',async(req,reply)=>{
+    reply.header('cache-control','no-store');
+    if (actorOf(req).actorType!=='human') return reply.code(403).send({error:'FORBIDDEN'});
+    const default_provider=defaultAgentProvider();
+    if (!default_provider) return reply.code(503).send({error:'AGENT_CONFIGURATION',message:'默认 Agent 配置无效，请检查服务端设置。'});
+    return {default_provider,providers:intakeProviderStatus()};
+  });
   v1.post('/intake/providers/:id/probe',async(req,reply)=>{
     if (actorOf(req).actorType!=='human') return reply.code(403).send({error:'FORBIDDEN'});
     try {

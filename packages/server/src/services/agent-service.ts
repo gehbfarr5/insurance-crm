@@ -19,9 +19,12 @@ export class AgentForbiddenError extends Error {
 }
 const identifier=z.string().uuid();
 function human(s:AgentScope) {if(s.external)throw new AgentForbiddenError();}
-function mutable(p:AgentProposal) {return ['pending','ready','needs_input'].includes(p.status);}
+function mutable(p:Pick<AgentProposal,'status'>) {return ['pending','ready','needs_input'].includes(p.status);}
+function expired(p:Pick<AgentProposal,'status'|'expires_at'>) {
+  return mutable(p) && Date.parse(p.expires_at)<=Date.now();
+}
 function current(p:AgentProposal):AgentProposal {
-  return mutable(p) && Date.parse(p.expires_at)<=Date.now()?
+  return expired(p)?
     {...p,status:'expired',message:'建议已失效，请重新核对客户。'} : p;
 }
 function status(row:AgentProposal):AgentStatus {
@@ -97,6 +100,16 @@ export class AgentService {
   async list(s:AgentScope):Promise<AgentProposal[]> {
     human(s);
     return (await this.journal.list(s)).map(current);
+  }
+
+  async pendingCount(s:AgentScope) {
+    human(s);
+    const by_source={internal:0,external:0};
+    for(const row of await this.journal.proposalStates(s)){
+      if(expired(row) || ['verified','rejected','expired'].includes(row.status))continue;
+      by_source[row.external?'external':'internal']++;
+    }
+    return {count:by_source.internal+by_source.external,by_source};
   }
 
   async preview(s:AgentScope,id:string,body:unknown={}):Promise<AgentProposal> {

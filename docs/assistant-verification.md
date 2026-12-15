@@ -1,4 +1,47 @@
-# 保顾 CRM 2.1.0-dev.1 助手联测记录
+# 保顾 CRM 助手联测记录
+
+## 2026-12-15 本地复测 · P0 和 P1
+
+基于 `2.1.2-rc.2` 的 `b05b46d73cc3003e86cde75651cbc8ecdf28c811`。本次仅本地开发联测，未部署，未变更正式账号、客户数据、外部授权或数据库结构。
+
+首页和快捷聊天的自由文本通过 `POST /api/v1/assistant/route` 处理，一次请求返回一个意图及可核对的结果。跟进原话修改后，顾问重新提交时使用 `/assistant/interpret`。待办追问仅携带当次输入和筛选条件。客户 ID、活动、回电及权限由 CRM 核对。确认前允许暂存预览，业务写入只由顾问确认触发，按原编号读取回执。外部 Codex 的 MCP 权限单独管理。
+
+复用现有队列和 [Codex 非交互模式](https://developers.openai.com/codex/noninteractive/)，适配 [OpenAI Codex CLI](https://github.com/openai/codex) 的结构化输出和事件。同一输入只需一次模型请求，避免二次外发。直连 API 需要另配账户、计费和数据范围。本次未新增 SDK、密钥或跨服务自动切换。常驻服务的隔离登录和回退见[工作机说明](intake-model-worker.md)。
+
+| 核对项 | 本地结果 |
+| --- | --- |
+| 构建与常规自动化 | PASS，Node 24.18.0、pnpm 11.1.1，shared 32、web 140、server 209。默认服务端测试另有 19 个条件跳过项。Vite 提示主包约 624 kB 和 IntakePanel 同时静态与动态引用。 |
+| 临时 PostgreSQL 16.16 | PASS，18 项助手与写入检查、20 项事务与并发检查。独立测试还包含额外数据库路径，不能与跳过项逐一相减。数据库已关闭并清理。 |
+| CLI 与工作机 | PASS，Python 单测 14 项。Antigravity CLI 1.5.31 与 Codex CLI 0.172.0 各 9 个合成场景，覆盖探测、查客、筛客、日程、待办、条件追问、备忘、跟进、未接通重整。 |
+| Chromium 141 与真实 CLI | PASS，旧手动偏好采用后端默认服务。Codex 首页备忘确认前 0 条，确认后按 ID 与正文读回 1 条。Antigravity 快捷聊天跟进识别两场答复和次日回电，因资料不全停在核对，未写入。 |
+| Chromium 141 与合成响应 | PASS，320 至 1440 像素，覆盖状态与故障、重试、同名、迟到结果、外部建议审核、拒绝与回执。未使用真机或生产账号。 |
+
+### 本地复现
+
+在已安装项目依赖的仓库根目录运行。浏览器用例需 Playwright 和本机 Chromium，可通过 `NODE_PATH`、`CHROMIUM`、`EVIDENCE_DIR` 指定模块、浏览器路径和已创建的截图目录。先隔离生产环境变量。
+
+```sh
+pnpm build
+pnpm test
+python3 -IB -m unittest discover -s scripts/tests -p test_intake_model_worker.py -v
+node packages/web/tests/assistant-agent.cjs
+node packages/web/tests/agent-status.cjs
+node scripts/tests/crm201-assistant.cjs
+node --import tsx scripts/tests/agent-connect-web.mjs
+```
+
+下面两条命令调用当前登录的云端模型，消耗该账号额度。仅接受脚本内固定的虚构文本，调用前核对服务和原文。测试使用一次性队列凭据、内存 CRM 和随机本地回环端口，结束后自动关闭。测试仅调用工作机的拟稿函数，不验证常驻账号。去掉 `--web` 可测试服务端和队列，场景可选 `probe`、`lookup`、`screen`、`calendar`、`due`、`refine`、`memo`、`follow`、`interpret`。
+
+```sh
+node --import tsx scripts/tests/agent-model-smoke.mjs codex memo --web
+CRM_AGY_MODEL=claude-sonnet-5-5-low node --import tsx scripts/tests/agent-model-smoke.mjs antigravity follow --web
+```
+
+如需回退，先核实已确认事项的回执，再停用试用进程，使用原工作区和原服务设置。保留草稿、回执和已确认记录。
+
+---
+
+## 2.1.0-dev.1 历史联测
 
 2026 年 12 月 13 日，北京时间。工作分支 `feat/crm-assistant-agents`，接续本地导航修订 `09ab579`。本轮仅开发及本地联测。线上只读核实为 2.0.1、11 个迁移，沿用 `cbb1f31` 发布记录中的镜像。未推送、部署或变更真实客户端和第三方账户。
 

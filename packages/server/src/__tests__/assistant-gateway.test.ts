@@ -89,6 +89,8 @@ describe('isolated assistant gateway',()=>{
       const draft={selection_id,request_id:randomUUID(),text:'合成的工作记录，仅供顾问核对'};
       const pending=(await call(key,'propose_followup',draft)).result.structuredContent;
       expect(pending.status).toBe('pending');
+      expect((await send(api+'pending-count',human)).json()).toEqual({count:1,by_source:{internal:0,external:1}});
+      expect((await send(api+'pending-count',other)).json()).toEqual({count:0,by_source:{internal:0,external:0}});
       const proposal_id=pending.proposal_id;
       expect(pending.review_url).toBe(publicBase+'/#inbox/proposal/'+proposal_id);
       const base='proposals/'+proposal_id;
@@ -98,6 +100,7 @@ describe('isolated assistant gateway',()=>{
       expect(preview.status).toBe('ready');
       const saved=(await post(base+'/confirm',{revision:preview.revision,confirmed:true})).json();
       expect(saved.status).toBe('verified');
+      expect((await send(api+'pending-count',human)).json()).toEqual({count:0,by_source:{internal:0,external:0}});
       const receipt=await call(key,'proposal_status',{proposal_id});
       expect(receipt.result.structuredContent.status).toBe('verified');
       expect(JSON.stringify(receipt)).not.toContain(draft.text);

@@ -1,6 +1,7 @@
 import {createHash, timingSafeEqual} from 'node:crypto';
 import type {FastifyInstance, FastifyRequest, FastifyReply} from 'fastify';
 import {z} from 'zod';
+import {agentProvider} from '@insurance-crm/shared';
 import {claimDraft, finishDraft, workerHeartbeat} from '../services/intake-worker.js';
 
 function authenticate(req: FastifyRequest, reply: FastifyReply, done: () => void) {
@@ -15,7 +16,7 @@ function authenticate(req: FastifyRequest, reply: FastifyReply, done: () => void
 
 export function registerIntakeWorkerRoutes(app: FastifyInstance) {
   const options = {preHandler:authenticate, logLevel:'warn' as const, bodyLimit:120000};
-  const providers=z.object({providers:z.array(z.enum(['deepseek','antigravity','custom'])).min(1).max(3)});
+  const providers=z.object({providers:z.array(agentProvider).min(1).max(agentProvider.options.length)});
   app.post('/intake-worker/v1/heartbeat', options, async (req, reply) => {
     const input = providers.safeParse(req.body);
     if (!input.success) return reply.code(400).send({error:'INVALID_WORKER'});

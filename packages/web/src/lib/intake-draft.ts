@@ -2,10 +2,7 @@ import type { IntakeItem, IntakeItemInput, IntakePreview, IntakeReceipt } from '
 import type { Provider } from '../components/ProviderChoice.js';
 
 export function draftFields(provider: Provider, items: IntakeItemInput[]) {
-  return {
-    ...(provider === 'manual' ? {} : {provider}),
-    ...(items.length || provider === 'manual' ? {items} : {}),
-  };
+  return items.length || provider==='manual' ? {items} : {provider};
 }
 
 export function receiptCounts(rows: IntakeReceipt[], blockedInPreview: string[] = []) {
@@ -48,14 +45,6 @@ export function cleanItem(item: IntakeItem): IntakeItemInput & { id: string } {
   const {ready: _ready, message: _message, before: _before, target_label: _label, before_contact_fields: _original,
     calendar_uid: _calendar, contact_uid: _contact, note_scope: _scope, ...fields} = item;
   return fields;
-}
-
-export function looksLikeWriteIntent(text: string) {
-  const s = text.trim();
-  if (!s || /^(查|找|搜|看|筛|列出|有哪些|有没有|多少|帮我查|帮我筛)/.test(s)) return false;
-  // Anything outside explicit read requests in the composer belongs in the editable draft.
-  // In particular, never send an unclear customer note to the separate query model.
-  return !/(有哪些日程|有哪些安排|有什么安排|有什么日程|哪些客户|有空吗|有时间吗|多少人|多少位)[？?。]?$/.test(s);
 }
 
 export const TEXT_LIMIT=16000;

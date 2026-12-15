@@ -4,7 +4,7 @@ import { AgentToolSchemas } from '@insurance-crm/shared';
 import { AgentForbiddenError, type AgentScope, type AgentService } from '../services/agent-service.js';
 import { AssistantUnavailable, type AssistantConnectionsStore } from '../services/assistant-connections.js';
 import { interpret, runWorkflow } from '../services/assistant-drafts.js';
-import type { JsonPrompt,ProviderId } from '../services/intake-model.js';
+import { routeAssistant, type AssistantRuntime } from '../services/assistant-route.js';
 import type { ActorContext } from '../services/store.js';
 
 export interface AssistantDeps {
@@ -13,7 +13,7 @@ export interface AssistantDeps {
 }
 export function registerAssistantRoutes(v1:FastifyInstance, {service,connections}:AssistantDeps,
   actorOf:(req:FastifyRequest)=>ActorContext, onError:(e:unknown,reply:FastifyReply)=>unknown,
-  prompt:(preferred?:ProviderId)=>JsonPrompt|undefined) {
+  runtime:AssistantRuntime) {
   function human(fn:(scope:AgentScope,req:FastifyRequest)=>Promise<unknown>) {
     return async(req:FastifyRequest,reply:FastifyReply)=>{
       reply.header('cache-control','no-store');
@@ -34,6 +34,7 @@ export function registerAssistantRoutes(v1:FastifyInstance, {service,connections
     v1.post(base+name,human((scope,req)=>service.call(scope,name,req.body)));
   }
   v1.get(base+'proposals',human(async scope=>({proposals:await service.list(scope)})));
+  v1.get(base+'pending-count',human(scope=>service.pendingCount(scope)));
   for(const op of ['preview','confirm','reject'] as const) {
     v1.post(base+'proposals/:id/'+op,human((scope,req)=>service[op](scope,id(req),req.body)));
   }
@@ -43,5 +44,6 @@ export function registerAssistantRoutes(v1:FastifyInstance, {service,connections
     return connections.set(scope.advisor,id(req),mode);
   }));
   v1.post(base+'workflow',human((_scope,req)=>runWorkflow(connections,req.body)));
-  v1.post(base+'interpret',human((_scope,req)=>interpret(prompt,req.body)));
+  v1.post(base+'interpret',human((_scope,req)=>interpret(runtime.todayQueryPrompt,req.body)));
+  v1.post(base+'route',human((_scope,req)=>routeAssistant(runtime,actorOf(req),req.body)));
 }

@@ -36,6 +36,7 @@ export interface ProposalRecord {
   rejected?:{at:string;reason?:string};
 }
 export interface Stored {generation:number;data:ProposalRecord}
+type ProposalState=Pick<AgentProposal,'status'|'expires_at'> & {external:boolean};
 
 export function owner(s:AgentScope) {
   return JSON.stringify([s.advisor,s.connection,s.external,s.grant]);
@@ -131,6 +132,17 @@ export class AgentJournal {
       FROM crm_agent_proposals WHERE advisor=$1 ORDER BY created_at DESC,id DESC`,[s.advisor])).rows.map(r=>r.proposal) :
       [...this.proposals.values()].reverse().filter(r=>r.data.advisor===s.advisor).map(r=>structuredClone(r.data.proposal));
     return items.filter(p=>allowed(s,p.customer_id));
+  }
+  async proposalStates(s:AgentScope):Promise<ProposalState[]> {
+    // The home page badge never needs proposal text, names or contact history.
+    if(this.pool)return (await this.pool.query<ProposalState>(`SELECT external,
+      data->'proposal'->>'status' AS status, data->'proposal'->>'expires_at' AS expires_at
+      FROM crm_agent_proposals WHERE advisor=$1
+        AND ($2::text[] IS NULL OR data->'proposal'->>'customer_id'=ANY($2::text[]))`,
+      [s.advisor,s.customerIds??null])).rows;
+    return [...this.proposals.values()]
+      .filter(({data})=>data.advisor===s.advisor && allowed(s,data.proposal.customer_id))
+      .map(({data:{external,proposal:{status,expires_at}}})=>({external,status,expires_at}));
   }
   async save({generation,data}:Stored) {
     const p=data.proposal;

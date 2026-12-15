@@ -4,7 +4,7 @@ const {resolve}=require('node:path');
 const {chromium}=require('playwright');
 const dist=resolve(process.env.WEB_DIST||'packages/web/dist');
 const now='2026-12-12T01:00:00Z';
-const overdue=new Date(Date.now()-45*86400000).toISOString().slice(0,10);
+const overdue='2026-10-31'; // 45 days before the fixed browser time
 const events=['周四场','周六场'].map((name,index)=>({name,status:'active',campaign_id:'event'+index,
   event_date:index?'2026-12-19':'2026-12-17T06:00:00Z',attendance:null,reply:null,related:true}));
 const clients=['甲','乙'].map((name,id)=>({customer_id:'c'+id,selection_id:'s'+id,name:'合成'+name,phone_last4:'123'+id,expires_at:now}));
@@ -16,6 +16,7 @@ const settings={connections:[connection],endpoint:'https://localhost/mcp',workfl
 async function verify(browser,width,height) {
   const page=await browser.newPage({viewport:{width,height},locale:'zh-CN',timezoneId:'Asia/Shanghai',
     hasTouch:width<768,serviceWorkers:'block'});
+  await page.clock.setFixedTime(new Date('2026-12-15T01:00:00Z'));
   const errors=[],calls=[];
   let proposal,access=settings;
   page.setDefaultTimeout(4500);
@@ -24,7 +25,7 @@ async function verify(browser,width,height) {
     // Simulate a server that completes an obsolete request even after abort.
     const fetch=window.fetch;
     window.fetch=async(url,init)=>{
-      if(/today\/query|assistant\/find_customers/.test(url)&&init?.body?.includes('迟到')){
+      if(/assistant\/route|assistant\/find_customers/.test(url)&&init?.body?.includes('迟到')){
         const response=await fetch(url,{...init,signal:undefined});
         await new Promise(resolve=>{window.finishLate=()=>{delete window.finishLate;resolve()}});
         return response;
@@ -43,7 +44,22 @@ async function verify(browser,width,height) {
     const name=p.replace('/api/v1/assistant/','');
     if(req.method()==='POST'){
       calls.push([name,body]);
-      if(p==='/api/v1/today/query')return json({kind:'clarify',question:'不应显示的旧回答'});
+      if(name==='route'){
+        assert.equal(body.provider,'codex');
+        if(body.due_context){
+          assert.deepEqual(Object.keys(body).sort(),['due_context','provider','text']);
+          const result={kind:'due',...body.due_context};
+          if(body.text==='只看城南')return json({...result,address_query:'城南'});
+          if(body.text==='再排除暂停电话的')return json({...result,exclude_paused:true});
+          if(body.text==='只看明天回电')return json({...result,action_type:'call',from:'2026-12-16',through:'2026-12-16'});
+          return json({kind:'clarify',question:'未识别这项条件，请补充日期。'});
+        }
+        if(body.text==='下周要联系哪些人')return json({kind:'due',from:'2026-12-21',through:'2026-12-27'});
+        if(body.text==='合成甲说周四答应来，周六待定，明天回电。')
+          return json({kind:'follow',query:'合成甲',suggestion:{text:body.text,outcome:'connected',
+            replies:[{event:'周四',reply:'accepted'},{event:'周六',reply:'tentative'}],next:{kind:'new',title:'回电',due_at:'2026-12-16'}}});
+        return json({kind:'clarify',question:'不应显示的旧回答'});
+      }
       if(name==='find_customers'){
         const items=clients.filter(row=>body.customer_id?body.customer_id===row.customer_id:row.name.includes(body.query)||body.query==='查询迟到');
         return json({total:items.length,items});
@@ -78,7 +94,9 @@ async function verify(browser,width,height) {
     if(name==='proposals')return json({proposals:proposal?[proposal]:[]});
     if(p==='/api/v1/workspace/stats')return json({stats:{total_customers:2}});
     if(p==='/api/v1/followups')return json([{status:'open',due_at:overdue,action_type:'call'}]);
-    if(p==='/api/v1/intake/providers')return json({providers:[]});
+    if(name==='pending-count')return json({count:1,by_source:{internal:1,external:0}});
+    if(p==='/api/v1/intake/providers')return json({default_provider:'codex',
+      providers:[{id:'codex',label:'Codex CLI',configured:true,verified:true,worker_status:'online'}]});
     if(p==='/api/v1/screenings'||p==='/api/v1/apple-deliveries')return json({items:[]});
     if(/\/(staging|sync\/conflicts|kjgx\/jobs)$/.test(p))return json([]);
     if(p==='/api/v1/google/status')return json({write_gates:{},configured:false});
@@ -116,15 +134,19 @@ async function verify(browser,width,height) {
   try {
     await page.goto('https://localhost/');
     const input=get('.today-composer textarea');
+    await page.getByText('保顾 Agent · 可用',{exact:true}).first().waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(),/手动整理/);
     await late(input,'改成乙');
     await input.fill('');
     await click('快捷聊天');
     const chat=get('.agent-chat textarea');
+    await get('.agent-chat').getByText('保顾 Agent · 可用',{exact:true}).waitFor();
     await late(chat,'乙的草稿');
     await click('在助手中继续');
     await get('.agent-chat').waitFor({state:'hidden'});
     assert.equal(await input.inputValue(),'乙的草稿');
     await input.fill('');
+    await page.getByText('保顾助手 1 · 外部助手 0').waitFor();
     await capture('assistant');
     await page.getByRole('button',{name:/逾期 1 项/}).click();
     await dialog.locator('.assistant-option').waitFor();
@@ -167,17 +189,20 @@ async function verify(browser,width,height) {
     await button('追加到本地草稿').waitFor();
     assert.deepEqual(calls.find(([name])=>name==='workflow')[1],{text:'片段二',confirmed:true});
     await click('收起 Dify 工作流');
-    await click('整理建议');
-    await click('用作新待办草稿');
+    await click('交给 Agent 整理');
     const select=name=>dialog.getByRole('combobox',{name,exact:true});
+    await dialog.getByText('已匹配 2 场活动，请核对各场答复。').waitFor();
+    assert.equal(await select('通话结果').inputValue(),'connected');
+    assert.equal(await select('下一步').inputValue(),'existing');
+    assert.equal(await select('原待办').inputValue(),'prior');
+    assert.equal(await button('生成核对预览').isDisabled(),true);
+    await label('实际通话时间 · 北京时间').fill('2026-12-12T09:00');
+    await dialog.getByText('通话日期已变，请按实际通话日期重新整理。').waitFor();
+    assert.equal(await button('生成核对预览').isDisabled(),true);
+    await click('重新整理');
     await select('周四 · 明确答应').selectOption('event0');
     await select('周六 · 待定').selectOption('event1');
-    await select('通话结果').selectOption('connected');
-    await label('实际通话时间 · 北京时间').fill('2026-12-12T09:00');
-    await dialog.getByText('通话时间已变，请重新核对已填待办的日期和时间。').waitFor();
-    assert.equal(await select('周四 · 明确答应').count(),0);
-    await click('整理建议');
-    await select('周四 · 明确答应').waitFor();
+    assert.equal(calls.filter(([name])=>name==='interpret').at(-1)[1].provider,'codex');
     assert.equal(calls.filter(([name])=>name==='interpret').at(-1)[1].occurred_at,'2026-12-12T09:00:00+08:00');
     await capture('proposal-draft');
     await click('生成核对预览');
@@ -187,7 +212,7 @@ async function verify(browser,width,height) {
     const proposed=calls.find(([name])=>name==='propose_followup')[1];
     assert.equal(proposed.selection_id,'s0');
     assert.equal(proposed.members.length,2);
-    assert.equal(proposed.next.due_at,'2026-12-13');
+    assert.deepEqual(proposed.next,{kind:'existing',id:'prior'});
     await capture('preview');
     await click('修改');
     await label('跟进内容').fill('已核对');
@@ -198,6 +223,19 @@ async function verify(browser,width,height) {
     assert.ok((await dialog.innerText()).includes('周四场'));
     assert.deepEqual(calls.filter(([name])=>name.endsWith('/confirm')),[['proposals/id/confirm',{revision:3,confirmed:true}]]);
     await click('完成');
+    const previous=calls.filter(([name])=>name==='interpret').length;
+    const phrase='合成甲说周四答应来，周六待定，明天回电。';
+    await input.fill(phrase);
+    await page.getByText(/Codex CLI 将在云端处理本次文字/).waitFor();
+    await click('整理跟进');
+    await dialog.getByText('Agent 已整理 · 待核对').waitFor();
+    assert.equal(await source.inputValue(),phrase);
+    assert.equal(await input.inputValue(),'');
+    assert.equal(await label('计划日期').inputValue(),'2026-12-16');
+    assert.equal(calls.filter(([name])=>name==='interpret').length,previous);
+    assert.equal(calls.filter(([name])=>name.endsWith('/confirm')).length,1);
+    await click('关闭面板');
+    await dialog.waitFor({state:'hidden'});
     await input.fill('下周要联系哪些人');
     await input.press('Enter');
     const refinement=label('在现有条件上追问');

@@ -1,4 +1,4 @@
-import type { TodayQueryRequest, TodayQueryResult } from '@insurance-crm/shared';
+import type { AssistantRouteRequest, AssistantRouteResult, IntakePreview, TodayQueryResult } from '@insurance-crm/shared';
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
 import { req } from '../api.js';
 import type { PersonRef } from '../components/CustomerPicker.js';
@@ -29,11 +29,13 @@ export function editComposer(draft: Composer, text: string): Composer {
   return { text, mentions: draft.mentions.filter(m => !m.recipientPhrase || text.includes(m.recipientPhrase)) };
 }
 
+type AgentRequest = AssistantRouteRequest & { mode:'route'|'preview' };
+type Handoff = Exclude<AssistantRouteResult,TodayQueryResult>;
 type QueryState =
   | { status: 'idle' }
-  | { status: 'loading'; request: TodayQueryRequest }
-  | { status: 'success'; result: TodayQueryResult; request: TodayQueryRequest }
-  | { status: 'error'; message: string; request: TodayQueryRequest };
+  | { status: 'loading'; request: AgentRequest }
+  | { status: 'success'; result: TodayQueryResult; request: AgentRequest }
+  | { status: 'error'; message: string; request: AgentRequest };
 
 export function useTodayQuery() {
   const [composer, setComposer] = useState<Composer>({ text: '', mentions: [] });
@@ -68,39 +70,58 @@ export function useTodayQuery() {
   }
 
   const [state, setState] = useState<QueryState>({ status: 'idle' });
-  const pending = useRef<{ controller: AbortController; key: string } | null>(null);
-
-  useEffect(() => () => {
-    pending.current?.controller.abort();
-    pending.current = null;
-  }, []);
-
-  async function run(request: TodayQueryRequest) {
-    const key = (request.provider??'') + ':' + request.text.trim();
-    if (pending.current?.key === key) return;
-    pending.current?.controller.abort();
-    const controller = new AbortController();
-    pending.current = { controller, key };
-    setState({ status: 'loading', request });
-    try {
-      const result = await req<TodayQueryResult>('api/v1/today/query', {
-        method: 'POST', body: JSON.stringify(request), signal: controller.signal,
-      });
-      if (pending.current?.controller === controller) setState({ status: 'success', result, request });
-    } catch (error) {
-      if (pending.current?.controller === controller) {
-        setState({ status: 'error', message: error instanceof Error ? error.message : '查询失败', request });
-      }
-    } finally {
-      if (pending.current?.controller === controller) pending.current = null;
-    }
-  }
-
+  // Both composers share one request. Changing text, mentions or attachments cancels its handoff too.
+  const pending = useRef<AbortController | null>(null);
   const dismiss = useCallback(() => {
-    pending.current?.controller.abort();
+    pending.current?.abort();
     pending.current = null;
     setState(state => state.status==='idle' ? state : {status:'idle'});
   }, []);
+  useEffect(() => () => {
+    pending.current?.abort();
+    pending.current = null;
+  }, []);
+
+  function run(request:AgentRequest, handoff:(result:Handoff)=>void) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const {mode,...body} = request;
+    const {signal} = controller;
+    setState({status:'loading',request});
+    const timeout=setTimeout(()=>{
+      if(pending.current!==controller)return;
+      controller.abort();
+      pending.current=null;
+      setState({status:'error',message:'Agent 处理超时，原文已保留，请稍后重试。',request});
+    },105000);
+    signal.addEventListener('abort',()=>clearTimeout(timeout),{once:true});
+    async function send() {
+      try {
+        const init={method:'POST',body:JSON.stringify(body),signal};
+        const result:AssistantRouteResult=mode==='preview'
+          ? {kind:'intake',preview:await req<IntakePreview>('api/v1/intake/preview',init)}
+          : await req<AssistantRouteResult>('api/v1/assistant/route',init);
+        if (pending.current!==controller) return;
+        if (result.kind==='clarify' || result.kind==='calendar' || result.kind==='screening') {
+          setState({status:'success',result,request});
+          return;
+        }
+        handoff(result);
+        setState({status:'idle'});
+      } catch(e) {
+        if(pending.current===controller){
+          setState({status:'error',message:e instanceof Error?e.message:'Agent 暂未完成处理，原文已保留。',request});
+        }
+      } finally {
+        clearTimeout(timeout);
+        if(pending.current===controller)pending.current=null;
+      }
+    }
+    void send();
+    return ()=>{if(pending.current===controller)dismiss();};
+  }
+
   const setFiles = useCallback((change:SetStateAction<AttachedFile[]>) => {
     dismiss();
     replaceFiles(change);

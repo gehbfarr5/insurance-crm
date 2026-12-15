@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { FOLLOWUP_VIEWS, CALL_FILTERS, type DeskCustomer } from './desk.js';
-import type { CalendarEntry, TodaySource } from './intake.js';
+import { agentProvider, type CalendarEntry, type TodaySource } from './intake.js';
 import { isValidIsoDate } from './v14-sync-rules.js';
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isValidIsoDate, '请使用真实日期');
@@ -48,7 +48,7 @@ export const todayQueryIntent = z.discriminatedUnion('kind', [
 
 export const todayQueryRequest = z.object({
   text: z.string().trim().min(1).max(600),
-  provider: z.enum(['manual','deepseek','antigravity','custom']).optional(),
+  provider: agentProvider.or(z.literal('manual')).optional(),
 }).strict();
 
 export type TodayQueryRequest = z.infer<typeof todayQueryRequest>;

@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'react';
-import type { AgentBrief, AgentOpenFollowups, AgentProposal, AgentSearchResult } from '@insurance-crm/shared';
-import { assistantTool, dateRange, refineConditions, type Conditions, type AssistantSession, useAssistantRequest } from '../lib/assistant.js';
+import { useEffect, useRef, useState } from 'react';
+import type { AgentBrief, AgentOpenFollowups, AssistantRouteResult, AgentProposal, AgentSearchResult } from '@insurance-crm/shared';
+import { assistantTool, assistantRequest, dateRange, dueConditions, dueFilters, type Conditions, type AssistantSession, useAssistantRequest } from '../lib/assistant.js';
 import type { TodayQuery } from '../lib/useTodayQuery.js';
 import { beijingTime, responseLabel, actionLabels } from '../lib/campaign-workflow.js';
 import { btn, btnPrimary } from '../lib/ui.js';
 import { WorkflowPanel } from './WorkflowPanel.js';
 import { AgentProposalReview, proposalRequest } from './AgentProposalReview.js';
 import { contactLabel, planProblem, taskLabel } from './AgentPlanFields.js';
+import { followupProblem, prepareFollowup } from '../lib/agent-followup.js';
 import { FollowupComposer } from './FollowupComposer.js';
+import { AgentStatus, useAgentProvider } from './ProviderChoice.js';
 
 function CustomerBrief({brief}:{brief:AgentBrief}) {
   const campaigns=brief.campaigns.filter(item=>item.related!==false);
@@ -27,8 +29,7 @@ function CustomerBrief({brief}:{brief:AgentBrief}) {
 }
 
 function loadDue(c:Conditions,signal:AbortSignal){
-  return assistantTool('open_followups',signal,{from:c.from,through:c.through,address_query:c.address.trim()||undefined,
-    exclude_paused:c.exclude,action_type:c.action||undefined});
+  return assistantTool('open_followups',signal,dueFilters(c));
 }
 
 export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
@@ -47,17 +48,26 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
   const [refine,setRefine]=useState('');
   const [hint,setHint]=useState('');
   const [proposal,setProposal]=useState<AgentProposal>();
-  const {run,cancel,error,busy}=useAssistantRequest();
+  const service=useAgentProvider(due && !brief);
+  const {run,cancel,error,busy}=useAssistantRequest(due?105000:45000);
   const customerId=brief?.customer_id;
   const sourceText=launch.mode==='follow'&&(!query.mentions.length||query.mentions.length===1&&query.mentions[0].id===customerId)
-    ?query.text.trim():'';
+    ?launch.suggestion?.text.trim() || query.text.trim():'';
   const owner=session.sourceOwner;
   const allowSource=!!sourceText && (owner.current?.text!==sourceText||owner.current?.customer===customerId);
   useEffect(()=>{
     if(writing&&customerId&&allowSource)owner.current={customer:customerId,text:sourceText};
   },[writing,customerId,allowSource,owner,sourceText]);
   const draft=customerId?session.drafts[customerId]:undefined;
-  const problem=planProblem(draft?.plan??{text:''});
+  const consumed=useRef(false);
+  useEffect(()=>{
+    if (consumed.current || !brief || !customerId || !writing || !allowSource || draft ||
+        !launch.suggestion || !launch.provider) return;
+    consumed.current=true;
+    session.keep(customerId,prepareFollowup(brief,launch.suggestion,launch.provider));
+    if(query.text.trim()===sourceText && !query.files.length)query.clearComposer();
+  },[allowSource,brief,customerId,draft,launch,query,session,sourceText,writing]);
+  const problem=followupProblem(draft)||planProblem(draft?.plan??{text:''});
   const showBrief=(row:AgentBrief)=>{select(row);setBrief(row)};
   function lookup(){
     cancel();
@@ -68,7 +78,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
     void run(signal=>assistantTool('customer_brief',signal,{selection_id}),showBrief);
   }
   useEffect(()=>{
-    if(launch.customerId){
+    if(launch.customerId && !launch.query){
       const customer_id=launch.customerId;
       void run(async signal=>{
         const result=await assistantTool('find_customers',signal,{customer_id});
@@ -81,7 +91,18 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
       void run(signal=>loadDue(initial,signal),setTasks);
     } else if(launch.query){
       const initial=launch.query;
-      void run(signal=>assistantTool('find_customers',signal,{query:initial}),setMatches);
+      void run(async signal=>{
+        const rows=await assistantTool('find_customers',signal,{query:initial});
+        // Only an exact name with a single result can open the summary directly.
+        // Four digits, a surname or a partial name still need disambiguation.
+        if(rows.total===1 && rows.items.length===1 && rows.items[0].name===initial){
+          return {brief:await assistantTool('customer_brief',signal,{selection_id:rows.items[0].selection_id})};
+        }
+        return {matches:rows};
+      },result=>{
+        if(result.brief){select(result.brief);setBrief(result.brief);}
+        else setMatches(result.matches);
+      });
     }
   },[launch,run,select]);
   function update(patch:Partial<Conditions>){
@@ -89,11 +110,25 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
     setConditions({...conditions,...patch});
   }
   function searchDue(){
-    const input=refine.trim().replace(/[。？?]$/,'');
-    const next=input?refineConditions(conditions,input):conditions;
-    if(!next){setHint('未识别这项条件，请直接修改上面的地址、日期、服务类型或联系限制。');return;}
-    update(next);
-    void run(signal=>loadDue(next,signal),setTasks);
+    const text=refine.trim();
+    const {provider,ready}=service;
+    setHint('');
+    if(!text){
+      void run(signal=>loadDue(conditions,signal),setTasks);
+      return;
+    }
+    if(!provider || !ready){setHint('Agent 暂不可用，追问已保留。');return;}
+    void run(async signal=>{
+      const result=await assistantRequest<AssistantRouteResult>('route',signal,{
+        provider,text,due_context:dueFilters(conditions),
+      });
+      if(result.kind==='clarify')throw new Error(result.question);
+      if(result.kind!=='due')throw new Error('未能识别待办条件，请重新追问。');
+      const next=dueConditions(result);
+      return {next,rows:await loadDue(next,signal)};
+    },({next,rows})=>{
+      setConditions(next);setTasks(rows);setRefine('');
+    });
   }
   function preview(){
     if(!draft||!brief||!customerId||problem||busy)return;
@@ -119,7 +154,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
     onSubmit={()=>{if(!brief){if(due)searchDue();else lookup()}}}
     actions={<>
       {busy && <span role="status" className="workflow-sub">正在读取…</span>}
-      {!brief ? <button type="submit" className={btnPrimary} disabled={busy||(!due&&!phrase.trim())}>{due?'查看符合条件的待办':'查找客户'}</button> :
+      {!brief ? <button type="submit" className={btnPrimary} disabled={busy||(!due&&!phrase.trim())||(due&&!!refine.trim()&&!service.ready)}>{due?'查看符合条件的待办':'查找客户'}</button> :
         writing ? <>
           <button type="button" className={btn} disabled={busy} onClick={()=>setWriting(false)}>返回摘要</button>
           <button type="button" className={btnPrimary} disabled={busy||!!problem} onClick={preview}>生成核对预览</button>
@@ -136,7 +171,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
       {brief.restriction && <p role="status" className="workflow-warn">{brief.restriction}</p>}
       {writing && customerId ? <fieldset className="assistant-fields" key={customerId} disabled={busy}>
         <FollowupComposer brief={brief} draft={draft} change={value=>session.keep(customerId,value)}
-          source={allowSource?sourceText:undefined}/>
+          source={allowSource && !consumed.current ? sourceText : undefined}/>
         {problem && <p className="workflow-sub" role="status">{problem}</p>}
       </fieldset> : <CustomerBrief brief={brief}/>}
     </> : due ? <>
@@ -150,8 +185,10 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
       </select></label>
       <label>住宅地址含<input className="crm-field" maxLength={40} value={conditions.address} onChange={e=>update({address:e.target.value})}/></label>
       <label className="workflow-check"><input type="checkbox" checked={conditions.exclude} onChange={e=>update({exclude:e.target.checked})}/>排除暂停电话的客户</label>
-      <label>在现有条件上追问<input className="crm-field" maxLength={60} placeholder="只看城南 / 再排除暂停电话的" value={refine}
+      <AgentStatus agent={service} />
+      <label>在现有条件上追问<input className="crm-field" maxLength={400} placeholder="只看城南 / 再排除暂停电话的" value={refine}
         onChange={e=>{cancel();setRefine(e.target.value);setHint('');setTasks(undefined)}}/></label>
+      <p className="workflow-sub">追问只发送当前筛选条件和问题，不附带客户名单。</p>
       {hint&&<p role="alert">{hint}</p>}
       {tasks&&<>
         <p role="status">CRM 待办 · 共 {tasks.total} 项{tasks.total>tasks.items.length?'，仅列前 '+tasks.items.length+' 项，请缩小范围':''}</p>

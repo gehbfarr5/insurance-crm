@@ -24,18 +24,21 @@ function findForm(node:ReactNode):ElementProps['onSubmit']{
   }
 }
 for (const entry of ['main','chat']){
-  it(entry+' sends manual text to a single detail editor without a model request',()=>{
+  it(entry+' does not send or open a draft while service status is unknown',()=>{
     vi.stubGlobal('localStorage',{getItem:()=>null});
     const open=vi.fn();
     let submit:ElementProps['onSubmit'];
     function Probe(){
       const tree=entry==='main'?TodayAgent({...base,onOpenIntake:open}):QuickAgentOverlay({...base,open:true,
-        onClose:noop,onNavigate:noop,onQuickCall:noop,onOpenIntake:noop,onStartIntake:open,onSaved:noop});
+        onClose:noop,onNavigate:noop,onQuickCall:noop,onStartIntake:open,onSaved:noop});
       submit=findForm(tree);return tree;
     }
-    renderToStaticMarkup(<Probe/>);
+    const html=renderToStaticMarkup(<Probe/>);
+    expect(html).toContain('保顾 Agent');
+    expect(html).toContain('检查中');
+    expect(html).not.toContain('手动整理');
     submit!({preventDefault:noop} as FormEvent<HTMLFormElement>);
-    expect(open).toHaveBeenCalledWith(expect.objectContaining({text:'记一笔跟进',provider:'manual'}));
+    expect(open).not.toHaveBeenCalled();
     expect(vi.mocked(req)).not.toHaveBeenCalled();
     expect(base.query.run).not.toHaveBeenCalled();
   });
@@ -47,6 +50,8 @@ it('manual or edited drafts carry explicit legal items and never truncate long a
   expect(manual).toEqual({items:[]});
   expect(intakePreviewInput.parse({text:body,...manual}).items).toEqual([]);
   expect(draftFields('custom',[])).toEqual({provider:'custom'});
+  const items=[{destination:'crm_work_memo' as const,operation:'create' as const,body:'工作记录'}];
+  expect(draftFields('codex',items)).toEqual({items});
 });
 it('only eligible rows are confirmed, queued and blocked remain separate from verified work',()=>{
   const mk=(id:string,ready:boolean)=>({destination:'crm_work_memo' as const,operation:'create' as const,id,ready});

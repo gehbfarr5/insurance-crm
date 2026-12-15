@@ -15,7 +15,6 @@ import {
   CheckSquare,
   History,
   CalendarDays,
-  Check,
   ChevronRight,
   FileText,
   Filter,
@@ -39,12 +38,12 @@ import { clock, dayKey, dayLabel, eventDay, eventKey, eventTime } from '../lib/t
 import type { AttachedFile, TodayQuery } from '../lib/useTodayQuery.js';
 import { AgentSendButton } from './AgentSendButton.js';
 import { IntakePanel, intakeDraftSummaries, type IntakeStart } from './IntakePanel.js';
-import { composeText, looksLikeWriteIntent, TEXT_LIMIT } from '../lib/intake-draft.js';
+import { TEXT_LIMIT } from '../lib/intake-draft.js';
 import { useAgentDraft } from '../lib/useAgentDraft.js';
-import { assistantIntent, type AssistantSession } from '../lib/assistant.js';
+import { assistantRequest, useAssistantRequest, type AssistantSession } from '../lib/assistant.js';
 import { AssistantActions, CommitmentLinks } from './AssistantActions.js';
 import './today-workspace.css';
-import { chosenProvider, providerKey, useProviderAvailability, type Provider } from './ProviderChoice.js';
+import { AgentNotice, AgentStatus } from './ProviderChoice.js';
 
 const monthDay = (day: string) => dayLabel(day, { month: 'long', day: 'numeric' });
 const readTime = (time: string) => monthDay(dayKey(time)) + ' ' + clock(time) + ' 读回';
@@ -54,13 +53,6 @@ const calls = {
   exclude_rejected: '排除曾拒绝',
   invited: '已发出邀约',
 };
-
-const PROVIDER_OPTIONS: ReadonlyArray<{ id: Provider; label: string }> = [
-  { id: 'manual', label: '手动整理' },
-  { id: 'deepseek', label: 'DeepSeek' },
-  { id: 'antigravity', label: 'Antigravity CLI' },
-  { id: 'custom', label: '自定义 API' },
-];
 
 const ROTATING_EXAMPLES = [
   '明天下午 3 点约张伟做保单检视，提醒我带方案书…',
@@ -90,7 +82,7 @@ function screeningLabels(f: TodayScreeningFilters) {
   return [f.view && FOLLOWUP_VIEW_LABELS[f.view], f.address_query && '住宅地址含「' + f.address_query + '」', f.gender, age, premium, f.call_filter && calls[f.call_filter]].filter(Boolean);
 }
 
-type PopoverKind = null | 'plus' | 'mention' | 'skills' | 'model';
+type PopoverKind = null | 'plus' | 'mention' | 'skills';
 
 type Props = {
   query: TodayQuery;
@@ -115,11 +107,14 @@ export function QueryContent({
   result,
   onRetry,
   onSwitchToWrite,
+  canRetry,canWrite,
   ...actions
 }: Pick<Props, 'onCalendar' | 'onCustomer' | 'onEvent' | 'onScreening' | 'disabled'> & {
   result: TodayQueryResult;
   onRetry: () => void;
   onSwitchToWrite: () => void;
+  canRetry:boolean;
+  canWrite:boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   if (result.kind === 'clarify') {
@@ -127,7 +122,7 @@ export function QueryContent({
       <div className="space-y-2">
         <p className="today-query-message">{result.question}</p>
         <div className="today-query-actions">
-          <button type="button" className="crm-control" disabled={actions.disabled} onClick={onSwitchToWrite}>
+          <button type="button" className="crm-control" disabled={!canWrite} onClick={onSwitchToWrite}>
             改按写入预览处理
           </button>
         </div>
@@ -151,12 +146,12 @@ export function QueryContent({
             </button>
           </li>)}</ul>}
       <div className="today-query-actions">
-        {calendar.status !== 'ready' && <button type="button" className="crm-control" disabled={actions.disabled} onClick={onRetry}>重试查询</button>}
+        {calendar.status !== 'ready' && <button type="button" className="crm-control" disabled={!canRetry} onClick={onRetry}>重试查询</button>}
         {calendar.items.length > 5 && <button type="button" className="crm-control" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
           {expanded ? '收起多余日程' : '查看其余 ' + (calendar.items.length - 5) + ' 项'}
         </button>}
         <button type="button" className="crm-control" onClick={() => actions.onCalendar(result.from)}>打开工作日历</button>
-        <button type="button" className="crm-control crm-control--ghost" disabled={actions.disabled} onClick={onSwitchToWrite}>改按写入预览</button>
+        <button type="button" className="crm-control crm-control--ghost" disabled={!canWrite} onClick={onSwitchToWrite}>改按写入预览</button>
       </div>
     </>;
   }
@@ -177,7 +172,7 @@ export function QueryContent({
       <button type="button" className="crm-control" disabled={actions.disabled} onClick={() => actions.onScreening(result.filters, result.selection_key)}>
         在客户中查看{result.total > result.items.length ? '全部 ' + result.total + ' 位' : '筛选结果'}
       </button>
-      <button type="button" className="crm-control crm-control--ghost" disabled={actions.disabled} onClick={onSwitchToWrite}>改按写入预览</button>
+      <button type="button" className="crm-control crm-control--ghost" disabled={!canWrite} onClick={onSwitchToWrite}>改按写入预览</button>
     </div>
   </>;
 }
@@ -189,7 +184,7 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const { state, text, setText, run, dismiss, mentions, setMentions, files, setFiles,
+  const { state, text, setText, dismiss, mentions, setMentions, files, setFiles,
     filesRef, clearComposer, focusComposer } = query;
 
   useEffect(() => {
@@ -218,9 +213,6 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
 
   // Toolbar popovers
   const [openPop, setOpenPop] = useState<PopoverKind>(null);
-  const [provider, setProvider] = useState<Provider>(chosenProvider);
-  const availability=useProviderAvailability(!disabled && (openPop==='model' || provider!=='manual'));
-  const unavailable=availability(provider).unavailable;
   useEffect(() => {
     if (!openPop) return;
     const onOutside = (e: Event) => {
@@ -388,47 +380,29 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
     }
   };
 
-  const personIds=mentions.map(m=>m.id).join(',');
-  const fileIds=files.map(f=>f.id).join(',');
-  const editor=useAgentDraft(JSON.stringify([text,provider,personIds,fileIds,disabled]),actions.onOpenIntake);
   const hasBinary=files.some(f=>f.kind!=='text');
   const reading=files.some(f=>f.reading);
   const fileError=files.some(f=>f.error);
   const occupied=!!text || !!mentions.length || !!files.length;
-  const hasText=Boolean(text.trim() || files.some(f=>f.textExcerpt));
-  const payload=composeText(text,files,mentions.map(m=>m.name));
-  const queryLimit=!files.some(f=>f.textExcerpt) && !looksLikeWriteIntent(text) && payload.length>600;
-  const canSend=!queryLimit && !disabled && !dictating && !editor.busy && hasText && !reading && !fileError && payload.length<=TEXT_LIMIT;
+  const editor=useAgentDraft({query,active:!disabled,session:actions.session,open:actions.onOpenIntake,afterHandoff:resetContext});
+  const {payload,agent}=editor;
+  const canSend=editor.canSend && !dictating;
   function resetContext() {
     clearComposer();
     setMentionResults([]);
     setMentionQuery('');
     setOverflow(0);
   }
-  function runWritePreview(manual=false) {
-    if(!canSend || (unavailable && !manual))return;
-    dismiss();
-    void editor.begin(payload,manual?'manual':provider,mentions.map(({id,name,phone})=>({id,name,phone})),resetContext);
-  }
   function handleSubmit() {
-    if (!canSend || unavailable || state.status==='loading') return;
+    if (!canSend) return;
     setOpenPop(null);
-    const intent=!files.length&&assistantIntent(text,mentions.length>1?undefined:mentions[0]?.id??actions.session?.selected?.customer_id);
-    if(intent&&actions.session){dismiss();actions.session.start(intent);return;}
-    if (looksLikeWriteIntent(text) || files.some(f=>f.textExcerpt)) runWritePreview();
-    else void run({text:payload,provider});
+    editor.submit();
   }
   const [drafts,setDrafts]=useState(intakeDraftSummaries);
   useEffect(()=>{
     const refresh=()=>setDrafts(intakeDraftSummaries());
     window.addEventListener('crm:intake-draft-changed',refresh);
     return ()=>window.removeEventListener('crm:intake-draft-changed',refresh);
-  },[]);
-  useEffect(()=>{
-    const sync=()=>setProvider(chosenProvider());
-    window.addEventListener('crm:provider-changed',sync);
-    window.addEventListener('storage',sync);
-    return ()=>{window.removeEventListener('crm:provider-changed',sync);window.removeEventListener('storage',sync);};
   },[]);
   useEffect(()=>()=>recognitionRef.current?.abort?.(),[]);
   useLayoutEffect(() => {
@@ -439,13 +413,10 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
   }, [text]);
 
   const result = state.status === 'success' ? state.result : undefined;
-  const queryTitle = state.status === 'loading' ? '正在理解意图并读取记录…'
-    : state.status === 'error' ? '查询暂未完成'
+  const queryTitle = state.status === 'loading' ? '保顾 Agent 正在处理…'
+    : state.status === 'error' ? 'Agent 暂未完成处理'
       : result?.kind === 'calendar' ? '日程查询结果'
         : result?.kind === 'screening' ? '客户筛选结果' : '需要补充条件';
-  const activeProviderLabel = PROVIDER_OPTIONS.find((p) => p.id === provider)?.label ?? '手动整理';
-
-
   return (
     <section className="today-agent" aria-labelledby={heading}>
       <header className="assistant-greeting">
@@ -752,46 +723,7 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                 )}
               </div>
 
-              {/* 模型 (Synced with Settings ProviderChoice) */}
-              <div className="today-pop-anchor">
-                <button
-                  type="button"
-                  className="today-tool-btn"
-                  data-open={openPop === 'model' ? 'true' : undefined}
-                  aria-expanded={openPop === 'model'}
-                  aria-haspopup="menu"
-                  disabled={disabled}
-                  title="自然语言整理模型"
-                  onClick={() => setOpenPop((v) => (v === 'model' ? null : 'model'))}
-                >
-                  <span className="today-model-dot" aria-hidden="true" />
-                  <span>{activeProviderLabel}</span>
-                </button>
-                {openPop === 'model' && (
-                  <div className="today-popover" role="menu">
-                    <div className="today-pop-label">自然语言整理方式</div>
-                    {PROVIDER_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        className="today-pop-item"
-                        role="menuitem"
-                        disabled={availability(opt.id).unavailable}
-                        onClick={() => {
-                          setProvider(opt.id);
-                          localStorage.setItem(providerKey, opt.id);
-                          window.dispatchEvent(new Event('crm:provider-changed'));
-                          toolbarRef.current?.querySelector<HTMLButtonElement>('[data-open="true"]')?.focus({preventScroll:true});
-                          setOpenPop(null);
-                        }}
-                      >
-                        <span>{opt.label}{availability(opt.id).message && <small> · {availability(opt.id).message}</small>}</span>
-                        {provider === opt.id && <Check size={14} strokeWidth={2} />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <AgentStatus agent={agent} compact/>
             </div>
 
             <div className="today-bar-right">
@@ -809,9 +741,9 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
               )}
               <AgentSendButton
                 variant="hero"
-                ready={canSend && !unavailable}
-                busy={editor.busy || state.status === 'loading'}
-                disabled={!canSend || unavailable}
+                ready={canSend}
+                busy={editor.busy}
+                disabled={!canSend}
               />
             </div>
           </div>
@@ -831,36 +763,29 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
       </form>
 
       <div className="today-quick-pills" role="group" aria-label="快捷操作">
-        <button className="today-quick-pill" disabled={disabled || editor.busy || reading || fileError || payload.length>TEXT_LIMIT || (hasBinary && !hasText) || (hasText && unavailable)} onClick={()=>{
-          if(hasText)runWritePreview();
-          else if(actions.onOpenIntake){actions.onOpenIntake({person:mentions.length===1?mentions[0]:undefined,people:mentions.length>1?mentions:undefined});resetContext();}
-          else {setText('记一笔跟进');field.current?.focus();}
-        }}><NotebookPen size={14}/>记一笔</button>
+        <button className="today-quick-pill" disabled={dictating || !editor.canWrite} onClick={editor.write}><NotebookPen size={14}/>记一笔</button>
         <button className="today-quick-pill" disabled={disabled} onClick={()=>actions.onDesk?actions.onDesk():actions.onScreening({})}><Filter size={14}/>筛客户</button>
         <button className="today-quick-pill" disabled={disabled} onClick={()=>actions.onCalendar(dayKey(new Date()))}><CalendarDays size={14}/>查日程</button>
         {actions.onNewTask && <button className="today-quick-pill" disabled={disabled} onClick={actions.onNewTask}><CheckSquare size={14}/>建待办</button>}
       </div>
-      <AssistantActions query={query} session={actions.session} disabled={disabled||editor.busy||dictating||state.status==='loading'}/>
+      <AssistantActions query={query} canSend={canSend} sendText={handleSubmit} session={actions.session} disabled={disabled||editor.busy||dictating}/>
       {disabled && <p className="today-meta today-query-offline">联网后可查询和整理记录。</p>}
-      {unavailable && <p className="crm-error" role="alert">{activeProviderLabel} · {availability(provider).message}。请切换整理方式或选用手动整理。</p>}
+      {!disabled && <AgentNotice agent={agent} composing={!!payload.trim() && state.status==='idle'}
+        attachments={files.some(file=>!!file.textExcerpt)} multiple={mentions.length>1}/>}
       {overflow>0 && <p className="crm-error" role="alert">每次最多附 6 个文件，另有 {overflow} 个文件未添加。</p>}
       {hasBinary && <p className="today-meta today-query-offline">图片与 PDF 仅供本页预览，不发送或识别。请补充文字。</p>}
       {files.length>0 && <p className="today-meta today-query-offline">可附 6 个文件。{reading?'正在读取…':fileError?'请先移除未读入的附件。':'将整理 '+payload.length.toLocaleString('zh-CN')+' / 16,000 字。'}</p>}
-      {queryLimit && <p className="crm-error" role="alert">查询请缩短至 600 字以内。</p>}
       {payload.length>TEXT_LIMIT && <p className="crm-error" role="alert">文字总数超过 16,000 字，请拆分后提交。</p>}
-      {editor.busy && <p className="today-meta today-query-offline" role="status">正在整理，核对原文后再写入…</p>}
-      {editor.error && <div className="today-query-result" role="alert">{editor.error}
-        <button type="button" className="crm-link" onClick={()=>runWritePreview(true)}>改用手动整理</button></div>}
       {editor.fallback && <IntakePanel start={editor.fallback} source={null} onClose={editor.close}
         onSaved={()=>onSaved?.()} onCustomer={id=>{editor.close();actions.onCustomer(id);}} />}
       <p className="sr-only" role="status">{state.status === 'idle' ? '' : queryTitle}</p>
 
       {/* Query Result Card */}
-      {!editor.busy && state.status !== 'idle' && (
+      {state.status !== 'idle' && (
         <section className="today-query-result" aria-labelledby={resultTitle} aria-busy={state.status === 'loading'}>
           <header>
             <h2 id={resultTitle}>
-              <span className={`today-status-dot ${state.status === 'loading' ? 'today-status-dot--pulse' : 'today-status-dot--done'}`} aria-hidden="true" />
+              <span className={`today-status-dot ${state.status === 'loading' ? 'today-status-dot--pulse' : state.status==='error' ? 'today-status-dot--error' : 'today-status-dot--done'}`} aria-hidden="true" />
               {queryTitle}
             </h2>
             <button
@@ -875,28 +800,30 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
               <X size={16} strokeWidth={2} aria-hidden="true" />
             </button>
           </header>
-          {state.status === 'loading' && <p className="today-query-message">正在读取符合条件的日程与客户记录…</p>}
+          {state.status === 'loading' && <p className="today-query-message">正在整理本次输入，写入前会请你确认。</p>}
           {state.status === 'error' && (
             <div className="today-query-error">
               <p className="today-query-message" role="alert">{state.message}</p>
-              <button type="button" className="crm-control" disabled={disabled} onClick={() => void run({...state.request,provider})}>重试查询</button>
+              <button type="button" className="crm-control" disabled={!editor.canRetry} onClick={editor.retry}>重试</button>
             </div>
           )}
           {state.status === 'success' && (
             <QueryContent
               result={state.result}
-              onRetry={() => void run({...state.request,provider})}
-              onSwitchToWrite={() => runWritePreview()}
+              canRetry={editor.canRetry} canWrite={editor.canWrite}
+              onRetry={editor.retry}
+              onSwitchToWrite={editor.write}
               disabled={disabled}
               {...actions}
             />
           )}
         </section>
       )}
-      {(actions.onContinue || actions.onToday || drafts.length>0) && (
+      {(actions.onContinue || actions.onToday || actions.onPending || drafts.length>0) && (
         <section className="assistant-recent">
           <h2>继续工作</h2>
           {actions.onContinue && <button disabled={disabled} onClick={actions.onContinue}><History size={16}/><span className="truncate">继续上次名单{actions.continueLabel}</span><ChevronRight size={15}/></button>}
+          {!disabled && actions.onPending && <PendingSuggestions open={actions.onPending} editing={!!actions.session?.launch}/>}
           {actions.onPending && !!actions.pendingCount && <button disabled={disabled} onClick={actions.onPending}><NotebookPen size={16}/>通话待补录 · {actions.pendingCount}<ChevronRight size={15}/></button>}
           {actions.onOpenIntake && drafts.map(d=><button key={d.id} disabled={disabled} onClick={()=>actions.onOpenIntake?.({resume:d.id})}>
             <FileText size={16}/><span className="truncate">继续草稿 · {d.title} · {d.status}</span><ChevronRight size={15}/>
@@ -908,4 +835,30 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
       )}
     </section>
   );
+}
+
+function PendingSuggestions({open,editing}:{open:()=>void;editing:boolean}) {
+  type Pending={count:number;by_source?:{internal:number;external:number}};
+  const [summary,setSummary]=useState<Pending>();
+  const {run,cancel,error}=useAssistantRequest(12000);
+  useEffect(()=>{
+    setSummary(undefined);
+    if(!editing)void run(async signal=>{
+      const row=await assistantRequest<Pending>('pending-count',signal);
+      const parts=row.by_source;
+      if(!Number.isSafeInteger(row.count) || row.count<0 || (parts && (parts.internal+parts.external!==row.count ||
+          ![parts.internal,parts.external].every(n=>Number.isSafeInteger(n)&&n>=0)))) throw new Error('建议数量未核实');
+      return row;
+    },setSummary);
+    return cancel;
+  },[editing,run,cancel]);
+  if(!summary?.count && !error)return null;
+  const parts=summary?.by_source;
+  return <button type="button" onClick={open}>
+    <Asterisk size={16}/><span className="truncate">
+      <span>{error?'Agent 建议数量未读到，前往待核对':'Agent 建议待核对 · '+summary?.count}</span>
+      {parts && <span className="agent-source-count">保顾助手 {parts.internal} · 外部助手 {parts.external}</span>}
+    </span>
+    <ChevronRight size={15}/>
+  </button>;
 }

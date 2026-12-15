@@ -1,5 +1,5 @@
 import {workerAvailable, requestWorkerDraft, workerStatus} from './intake-worker.js';
-import {intakeItemInput, type IntakeItemInput} from '@insurance-crm/shared';
+import {agentProvider, intakeItemInput, type AgentProvider, type AgentProviderStatus, type IntakeItemInput} from '@insurance-crm/shared';
 import {z} from 'zod';
 
 export interface IntakeModel {
@@ -7,28 +7,29 @@ export interface IntakeModel {
 }
 export type JsonPrompt = (instructions: string, text: string) => Promise<string>;
 
-export type ProviderId = 'deepseek' | 'antigravity' | 'custom';
+export type ProviderId = AgentProvider;
 const verified = new Set<ProviderId>();
 const lastFailure = new Map<ProviderId,string>();
 class ProviderResponseError extends Error {}
-const providerNames = {deepseek:'DeepSeek', antigravity:'Antigravity CLI', custom:'自定义兼容 API'};
+const providerNames:Record<ProviderId,string> = {
+  deepseek:'DeepSeek', antigravity:'Antigravity CLI', custom:'自定义兼容 API', codex:'Codex CLI',
+};
 const workerQueryEnvelope = z.object({items:z.tuple([]), question:z.string().min(1).max(60000)}).strict();
 
-async function queryViaAntigravity(instructions: string, text: string) {
+async function queryViaWorker(id: 'antigravity' | 'codex', instructions: string, text: string) {
   // The installed CLI worker validates every response against the intake envelope.
   const example = JSON.stringify({items:[], question:JSON.stringify({kind:'clarify', question:'请补充要查询的日期范围。'})});
   const wrapped = [
-    '根据下方规则生成查询 JSON 对象，再把它序列化为外层 question 字符串。',
+    '根据下方规则生成任务结果 JSON 对象，再把它序列化为外层 question 字符串。',
     '外层只输出 items 和 question，items 固定为空数组。格式示例：' + example,
     '以下规则约束 question 字符串内的 JSON 对象：',
     instructions,
   ].join('\n');
-  const raw = await requestWorkerDraft('antigravity', wrapped, text);
+  const raw = await requestWorkerDraft(id, wrapped, text);
   return workerQueryEnvelope.parse(JSON.parse(raw)).question;
 }
 
-export function intakeInstructions() {
-    const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
+export function intakeInstructions(today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date())) {
     return [
       '你整理保险顾问的写入草稿，只输出 JSON 对象 {items:[],question?:string}，无权执行任何动作。',
       '例如只记 CRM 工作备忘，正文为整理资料，输出 {"items":[{"destination":"crm_work_memo","operation":"create","body":"整理资料"}]}。不适用的字段直接省略，不填空字符串或 null。',
@@ -45,9 +46,9 @@ export function intakeInstructions() {
     ].join('\n');
 }
 
+export const modelItem = intakeItemInput.omit({id:true, target_id:true, customer_id:true, campaign_id:true, etag:true});
 export function parseModelOutput(raw: string) {
-  const item = intakeItemInput.omit({id:true, target_id:true, customer_id:true, campaign_id:true, etag:true});
-  return z.object({items:z.array(item).max(12), question:z.string().max(1500).optional()}).parse(JSON.parse(raw));
+  return z.object({items:z.array(modelItem).max(12), question:z.string().max(1500).optional()}).parse(JSON.parse(raw));
 }
 
 export class ChatIntakeModel implements IntakeModel {
@@ -85,37 +86,41 @@ function provider(id: ProviderId, forQuery = false): JsonPrompt | undefined {
     return apiPrompt(process.env.CRM_MODEL_ENDPOINT, process.env.CRM_MODEL_NAME, process.env.CRM_MODEL_KEY);
   }
   if (workerAvailable(id)) {
-    if (forQuery && id === 'antigravity') return queryViaAntigravity;
+    if (forQuery && (id === 'antigravity' || id === 'codex')) {
+      return (instructions,text) => queryViaWorker(id,instructions,text);
+    }
     return (instructions, text) => requestWorkerDraft(id, instructions, text);
   }
   return undefined;
 }
 
-export function intakeProviderStatus() {
-  return (Object.keys(providerNames) as ProviderId[]).map(id => {
+export function intakeProviderStatus():AgentProviderStatus[] {
+  return agentProvider.options.map(id => {
     let configured: boolean;
     try {configured = Boolean(provider(id));} catch {
       return {id, label:providerNames[id], configured:false, verified:false, reason:'模型端点配置无效'};
     }
     const worker=workerStatus(id);
     const unavailable=worker==='timeout' ? '上次任务超时，等待工作机重新连接' :
-      id==='antigravity' ? '模型工作机未连接' : '服务端未配置';
+      id==='antigravity' || id==='codex' ? '模型工作机未连接' : '服务端未配置';
     return {id, label:providerNames[id], configured, worker_status:worker, verified:configured && verified.has(id),
       reason: configured ? lastFailure.get(id) : unavailable};
   });
 }
 
-function firstConfiguredProvider() {
-  return intakeProviderStatus().find(entry => entry.configured)?.id;
+// Do not silently disclose a draft to another provider when the chosen one is unavailable.
+export function defaultAgentProvider(): ProviderId | undefined {
+  const parsed=agentProvider.safeParse(process.env.CRM_AGENT_DEFAULT_PROVIDER ?? 'antigravity');
+  return parsed.success ? parsed.data : undefined;
 }
 
 export function configuredJsonPrompt(preferred?:ProviderId): JsonPrompt | undefined {
-  const id = preferred ?? firstConfiguredProvider();
+  const id = preferred ?? defaultAgentProvider();
   return id && provider(id, true);
 }
 
 export function configuredIntakeModel(preferred?: ProviderId): IntakeModel | undefined {
-  const id = preferred ?? firstConfiguredProvider();
+  const id = preferred ?? defaultAgentProvider();
   if (!id) return undefined;
   const chosen = provider(id);
   if (!chosen) return undefined;

@@ -1,0 +1,49 @@
+.agent-service { color:var(--muted-foreground);font-size:13px;line-height:1.55; }
+.agent-service-title { display:inline-flex;align-items:center;gap:6px;color:var(--link);white-space:nowrap; }
+.agent-service-title > span { width:7px;height:7px;border-radius:50%;background:currentColor; }
+.agent-service-title[data-status='可用'] > span { background:light-dark(#16855a,#65cea4); }
+.agent-service-title:is([data-status='忙碌'],[data-status='暂不可用']) > span { background:light-dark(#b2690b,#ffa63a); }
+.agent-service-info { overflow-wrap:anywhere; }
+.agent-service-info .crm-link { min-height:30px; }
+.agent-service-compact summary { list-style:none;cursor:pointer;padding:5px 7px;border-radius:6px; }
+.agent-service-compact summary::-webkit-details-marker { display:none; }
+.agent-service-compact summary:hover,.agent-service-compact[open] summary { background:var(--hover); }
+.agent-service-compact .agent-service-info {
+  position:absolute;bottom:48px;left:8px;z-index:46;padding:12px 14px 6px;
+  max-width:min(320px,calc(100% - 16px));background:var(--card);
+  border:.5px solid var(--border);border-radius:12px;box-shadow:0 3px 15px #0002;
+}
+.agent-quick-composer {position:relative}
+.crm-provider { display:grid;gap:10px; }
+@media(max-width:430px) {
+  .today-agent .today-bar-left {flex-wrap:wrap;min-width:0;}
+  .agent-service-compact summary {font-size:12px;padding:5px 3px;}
+  .today-agent .today-bar-right {flex-shrink:0;}
+}
+
+.agent-disclosure { margin:6px 14px 10px;color:var(--muted-foreground);font-size:12px;line-height:1.55;text-align:center; }
+.agent-chat-frame>.agent-disclosure {text-align:left;}
+.agent-source-count {display:block;font-weight:400;font-size:12px;color:var(--muted-foreground);margin-top:3px;}
+
+.crm-service-manager { min-width:0;line-height:1.55; }
+.crm-service-manager h3 { margin:8px 0 4px;font-size:14px;font-weight:500; }
+.crm-service-manager ul { margin:10px 0;padding:0;border-block-end:.5px solid var(--card-border);list-style:none; }
+.crm-service-manager li {
+  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;
+  column-gap:10px;padding-block:10px;border-block-start:.5px solid var(--card-border);
+}
+.crm-service-name { display:grid;gap:1px;min-width:0; }
+.crm-service-name strong { font-weight:500;font-size:14px; }
+.crm-service-name span,.crm-service-manager small { color:var(--muted-foreground);font-size:12px; }
+.crm-service-manager small { grid-column:1/-1;margin-top:3px; }
+.crm-service-manager .crm-link { min-height:36px;min-width:36px; }
+.crm-service-state { font-size:13px;color:var(--muted-foreground); }
+.crm-service-state:last-of-type:not(:has(+ button)) { grid-column:2/-1; }
+.crm-service-state[data-state='已验证'] { color:light-dark(#15704b,#78dbb4); }
+.crm-service-state:is([data-state='离线'],[data-state='处理中']) { color:light-dark(#90520b,#ffbd69); }
+@media(max-width:430px) {
+  .crm-provider { grid-template-columns:minmax(0,1fr); }
+  .crm-provider select { min-width:0;width:100%; }
+  .crm-service-manager li { column-gap:6px; }
+  .crm-service-state { font-size:12px; }
+}

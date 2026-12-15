@@ -897,7 +897,6 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         onCalendar={(date) => open({ page: 'today', location: { view: 'calendar', date } })}
         onNavigate={navigateTo}
         onQuickCall={() => startCall(null)}
-        onOpenIntake={(initialText) => { if (!cachedOnly) setIntake(initialText ? { text: initialText } : {}); }}
       />}
 
       </Suspense>

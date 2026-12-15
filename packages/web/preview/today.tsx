@@ -22,7 +22,7 @@ const states = [
   ['idle', '默认'], ['loading', '查询中'], ['ready', '有结果'], ['empty', '无结果'], ['error', '读取失败'],
 ] as const;
 type State = typeof states[number][0];
-const sampleRequest = { text: '看看接下来的工作安排' };
+const sampleRequest = { text: '看看接下来的工作安排', provider:'antigravity', mode:'route' } as const;
 
 function ComponentPreview() {
   const composer = useTodayQuery();
@@ -53,10 +53,11 @@ function ComponentPreview() {
       calendar: { status: 'ready', last_success_at: '2026-12-03T01:00:00Z', items: state === 'ready' ? [sampleEvent] : [] } };
   const query: TodayQuery = {
     ...composer, dismiss: () => setState('idle'),
-    run: async request => {
+    run: request => {
       composer.setText(request.text);
       setScreening(/筛客|筛选/.test(request.text));
       setState('ready');
+      return undefined;
     },
     state: state === 'idle' ? { status: 'idle' }
       : state === 'loading' ? { status: 'loading', request: sampleRequest }

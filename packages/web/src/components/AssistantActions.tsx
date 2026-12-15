@@ -12,6 +12,8 @@ export type AssistantActionsProps={
   session?:AssistantSession;
   currentId?:string;
   query:TodayQuery;
+  sendText?:()=>void;
+  canSend?:boolean;
   disabled:boolean;
 };
 export function CommitmentLinks({session}:{session:AssistantSession}){
@@ -48,9 +50,10 @@ export function CommitmentLinks({session}:{session:AssistantSession}){
       <CalendarClock size={16}/><span className="truncate">下次{actionLabels[next.action_type]} · {beijingTime(next.due_at)}</span><ChevronRight size={15}/></button>}
   </>;
 }
-export function AssistantActions({session,currentId,disabled,query}:AssistantActionsProps) {
+export function AssistantActions({session,currentId,disabled,query,sendText,canSend}:AssistantActionsProps) {
   if(!session)return null;
   const {selected,start}=session;
+  const submittedText=!!sendText && (!!query.text.trim() || !!query.files?.length);
   const id=selected?.customer_id;
   const mention=query.mentions.length===1?query.mentions[0]:null;
   const person=query.mentions.length>1?null:mention??(currentId&&currentId!==id?null:selected);
@@ -61,7 +64,8 @@ export function AssistantActions({session,currentId,disabled,query}:AssistantAct
       {person.name} · 摘要</button>}
     <button type="button" disabled={disabled} onClick={()=>start({mode:'search'})}>{person?'换客户':'查客户'}</button>
     <button type="button" disabled={disabled} onClick={()=>start({mode:'due'})}>未完成承诺</button>
-    <button type="button" disabled={disabled} onClick={()=>start({mode:'follow',customerId})}>
-      {customerId && session.drafts[customerId]?'继续跟进草稿':'整理跟进'}</button>
+    <button type="button" disabled={disabled || (submittedText && !canSend)}
+      onClick={()=>submittedText?sendText?.():start({mode:'follow',customerId})}>
+      {!submittedText && customerId && session.drafts[customerId]?'继续跟进草稿':'整理跟进'}</button>
   </div>;
 }

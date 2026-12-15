@@ -146,7 +146,7 @@ export function registerApiRoutes(
 
     const actorOf = (req: FastifyRequest) => (req as FastifyRequest & { crmActor: ActorContext }).crmActor;
     registerFamilyCardRoutes(v1,store,actorOf,authMode==='bearer');
-    registerAssistantRoutes(v1,deps.assistant,actorOf,handleRouteError,deps.todayQueryPrompt);
+    registerAssistantRoutes(v1,deps.assistant,actorOf,handleRouteError,deps);
     registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError,
       input => runTodayQuery(input, store, deps.planner, deps.todayQueryPrompt));
     registerAppleDeliveryRoutes(v1,deps.deliveries,deps.contactWorker,deps.campaignWorker,icloudSync,remindersSync,actorOf,handleRouteError);

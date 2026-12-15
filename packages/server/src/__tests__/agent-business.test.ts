@@ -112,6 +112,11 @@ describe.each(stores)('Agent business · %s',storage=>{
     const review=await service.preview(human,proposal_id);
     expect(review.status).toBe('ready');
     expect(JSON.stringify([review,await service.list(human)])).not.toContain(s.grant);
+    await expect(service.pendingCount(s)).rejects.toThrow(AgentForbiddenError);
+    await propose(c,{text:'顾问的本地建议'},human);
+    expect(await otherDevice().pendingCount({...human,customerIds:[c.id]}))
+      .toEqual({count:2,by_source:{internal:1,external:1}});
+    expect(await service.pendingCount({...human,customerIds:[]})).toEqual({count:0,by_source:{internal:0,external:0}});
   });
 
   it('resumes an interrupted preview after reselecting the same person, including after the first selection expires',async()=>{

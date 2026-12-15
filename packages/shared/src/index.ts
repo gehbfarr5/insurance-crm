@@ -10,4 +10,5 @@ export * from './apple-delivery.js';
 export * from './today-query.js';
 export * from './agent.js';
 export * from './assistant-connections.js';
+export * from './assistant-route.js';
 export * from './family-card.js';

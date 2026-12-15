@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { req } from '../api.js';
 import { googleReading, probeIntervalMs, stateLabel, type GoogleStatus } from '../lib/connection-status.js';
-import { ProviderChoice, chosenProvider } from './ProviderChoice.js';
+import { ProviderChoice } from './ProviderChoice.js';
 import './settings.css';
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -56,7 +56,6 @@ export function ConnectionDetails({
   active: boolean;
   section?: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google';
 }) {
-  const [provider, setProvider] = useState(chosenProvider);
   const snapshot = useGoogleConnection(active && (section === 'all' || section === 'google'));
   const google = snapshot.data;
   const reading = googleReading(google, snapshot.lastSuccess, snapshot.failed);
@@ -69,7 +68,7 @@ export function ConnectionDetails({
         <section className="crm-settings-group" aria-labelledby="settings-provider">
           <h2 id="settings-provider">自然语言整理</h2>
           <div className="crm-settings-row">
-            <ProviderChoice value={provider} onChange={setProvider} />
+            <ProviderChoice />
           </div>
         </section>
       )}

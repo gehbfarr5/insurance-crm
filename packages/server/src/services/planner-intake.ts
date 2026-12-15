@@ -292,7 +292,10 @@ export class PlannerIntake {
     item.body=appendContactFacts(original,item.body);
     assertRule(this.o.contactsWrite,'联系人备注写入尚未开启');
   }
-  async preview(input:IntakePreviewInput, actor:ActorContext):Promise<IntakePreview> {
+  // A routed draft has already been organized and validated on the server.
+  // Keep this argument separate from the client-editable request body.
+  async preview(input:IntakePreviewInput, actor:ActorContext,
+    organized?:Awaited<ReturnType<IntakeModel['organize']>>):Promise<IntakePreview> {
     const prior=input.draft_id ? await this.o.journal.read(input.draft_id,actor.actorId) : undefined;
     if (prior && prior.preview.revision!==input.revision) throw new ConflictError('草稿版本已变化');
     const received=prior ? (await this.o.journal.results(prior.preview.draft_id,actor.actorId)).filter(r=>r.status!=='blocked') : [];
@@ -300,14 +303,15 @@ export class PlannerIntake {
       input.source_call_id!==prior.input.source_call_id || input.time_precision!==prior.input.time_precision)) {
       throw new ConflictError('已有执行回执，不能改变同一通话来源');
     }
-    let modelStatus:IntakePreview['model_status']='manual',items=input.items,question:string|undefined;
+    let modelStatus:IntakePreview['model_status']=organized?'configured':'manual';
+    let items=organized?.items??input.items,question=organized?.question;
     if (!items) {
       const model=this.o.model?.(input.provider);
-      if (!model && input.provider) throw new IntakeModelUnavailable('所选模型尚未配置');
-      if (!model) {modelStatus='unavailable';question='自然语言模型未配置。保留原文，可手动选择目的地并填写最终正文。';}
+      if (!model && input.provider) throw new IntakeModelUnavailable('所选 Agent 暂不可用，请保留原文，连接恢复后重试。');
+      if (!model) {modelStatus='unavailable';question='默认 Agent 暂不可用，请保留原文，连接恢复后重试。';}
       else {
         try {const organized=await model.organize(input.text);items=organized.items;question=organized.question;modelStatus='configured';}
-        catch {modelStatus='unavailable';question='模型尚未返回有效草稿。可重新整理或手动填写。';}
+        catch {modelStatus='unavailable';question='Agent 未返回有效草稿，请保留原文后重试。';}
       }
     }
     const valid:IntakeItem[]=[];

@@ -11,6 +11,12 @@ import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto'
 import {createRequire} from 'node:module'
 const {chromium}=createRequire(import.meta.url)('playwright')
 const token=randomUUID(),advisor='human_test',opts={authMode:'bearer',storage:'memory',agentKeys:{[advisor]:randomUUID()},assistant:{publicBase:'https://synthetic.invalid',connections:[{advisor,id:'codex',token,customers:'all',max_mode:'propose'}]}};
+// Local in-memory customer flows use the real router and a synthetic model.
+process.env.CRM_INTAKE_WORKER_TOKEN=randomUUID();
+const {workerHeartbeat}=await import('../../packages/server/src/services/intake-worker.ts');
+workerHeartbeat(['antigravity']);
+opts.todayQueryPrompt=async(_,text)=>JSON.stringify(text.includes('周四')?
+  {replies:[{event:'周四',reply:'accepted'},{event:'周六',reply:'tentative'}]}:{replies:[]});
 const h=await buildApp(opts);const {app}=h;
 const origin=await app.listen({host:'127.0.0.1',port:0});
 const b=await chromium.launch({executablePath:process.env.CHROMIUM});
@@ -73,10 +79,12 @@ for(const [width,height] of [[390,844],[430,932],[767,900],[768,900],[1126,701],
    await shot('brief');
    await press('整理跟进');
    await dialog.locator('textarea').first().fill('周四答应来，周六待定，明天下午三点按原计划回电。');
-   await press('整理建议');
-   await dialog.getByText(/整理建议 · 请在下方逐项核对/).waitFor();
+   await press('交给 Agent 整理');
+   await dialog.getByText(/Agent 已整理 · 待核对/).waitFor();
    await shot('follow');
    await dialog.locator('textarea').first().fill('无活动日，客户说以后有空再聊。');
+   assert(await dialog.getByRole('button',{name:'生成核对预览'}).isDisabled());
+   await press('交给 Agent 整理');
    await press('生成核对预览');
    await dialog.getByText(/已核对客户、原话及变更/).waitFor();
    assert((await dialog.innerText()).includes('不变更待办'));

@@ -23,7 +23,7 @@ const ttl = 30 * 60_000;
 function settings(bearer:boolean) {
   const ocr = seoulOcr(process.env.CRM_FAMILY_CARD_OCR_CLI?.trim() ?? '');
   const approved = new Set(process.env.CRM_FAMILY_CARD_MODELS?.split(',').map(s=>s.trim()));
-  const providers = intakeProviderStatus().filter(p => approved.has(p.id) && p.configured)
+  const providers = intakeProviderStatus().filter(p => recognition.shape.provider.safeParse(p.id).success && approved.has(p.id) && p.configured)
     .map(({id,label})=>({id,label}));
   const enc = process.env.ID_VAULT_ENC_KEY_HEX, hmac = process.env.ID_VAULT_HMAC_KEY_HEX;
   const reason = !ocr ? '尚未连接百度手写识别服务，可先手动填写。'
