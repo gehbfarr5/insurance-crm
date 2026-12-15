@@ -1,0 +1,34 @@
+name: CRM UI candidate checks
+on:
+  push:
+    branches:
+      - feat/crm-ux-motion-20261215
+permissions:
+  contents: read
+concurrency:
+  group: crm-ux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Build and run unit tests
+        run: |
+          npm install --global pnpm@11.1.1
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm test
+      - name: Test isolated CRM in Chromium and WebKit
+        run: |
+          npm install --prefix "$RUNNER_TEMP/crm-browser" --no-audit --no-fund playwright@1.57.0
+          "$RUNNER_TEMP/crm-browser/node_modules/.bin/playwright" install --with-deps chromium webkit
+          export NODE_PATH="$RUNNER_TEMP/crm-browser/node_modules"
+          node scripts/tests/crm-ui-polish.cjs 390 430 1440
+          ENGINE=webkit node scripts/tests/crm-ui-polish.cjs 390 430 1440
