@@ -60,8 +60,11 @@ async function run(scenario){
       const attempts=[];
       let settled;
       const arrived=new Promise(r=>settled=r);
-      const mobile=scenario==='mobile';
-      const ctx=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1126,height:701},hasTouch:mobile,serviceWorkers:'block',locale:'zh-CN',timezoneId:'Asia/Shanghai'});
+      const dimensions=/^pan(\d+)(?:x(\d+))?$/.exec(scenario);
+      const w=Number(dimensions?.[1]||0), height=Number(dimensions?.[2]||844);
+      const mobile=w?w<768:scenario==='mobile';
+      const touch=w?w<1100:mobile;
+      const ctx=await browser.newContext({viewport:w?{width:w,height}:mobile?{width:390,height:844}:{width:1126,height:701},hasTouch:touch,serviceWorkers:'block',locale:'zh-CN',timezoneId:'Asia/Shanghai'});
       let holdId=null, release, started;
       const errors=[];
       try{
@@ -101,7 +104,53 @@ async function run(scenario){
           await row(page,members[n-1]).getByRole('button',{name:'未接',exact:true}).click();
           await btn(page,'保存并下一位').click();
         };
-        if(scenario==='reviewcancel'){
+        if(w){
+          await btn(page,'表格').click();
+          const grid=page.locator('.desk-scroll:visible').filter({has:page.locator('table.v2-desk-table')});
+          await grid.locator('tbody tr[data-customer-id]').first().waitFor();
+          if(touch && height<=600) await grid.evaluate(g=>g.scrollIntoView({block:'start'}));
+          const pos=()=>grid.evaluate(g=>({
+            outer:document.scrollingElement.scrollTop,inner:g.scrollTop,left:g.scrollLeft,
+            vertical:g.scrollHeight-g.clientHeight,horizontal:g.scrollWidth-g.clientWidth,
+            overflow:document.documentElement.scrollWidth-innerWidth,coarse:matchMedia('(pointer:coarse)').matches,
+          }));
+          const before=await pos();
+          assert.equal(before.overflow,0,'page must not overflow sideways');
+          assert.equal(before.coarse,touch);
+          assert.ok(before.vertical>60,'the table must have a genuine vertical scroll range');
+          assert.ok(before.horizontal>60,'fixture requires horizontal overflow');
+          if(touch) assert.match(await grid.locator('.v2-col-grip').first().evaluate(g=>getComputedStyle(g).touchAction),/pan-y/);
+          const cdp=await ctx.newCDPSession(page);
+          const swipe=async horizontal=>{
+            const p=await grid.evaluate(g=>{
+              const b=g.getBoundingClientRect(), x=Math.round(b.left+g.clientWidth*.66);
+              const top=Math.max(0,b.top+45), bottom=Math.min(innerHeight,b.bottom);
+              const y=Math.round(top+(bottom-top)*.72);
+              return {x,y,inside:!!document.elementFromPoint(x,y)?.closest('.v2-desk-table tbody')};
+            });
+            assert.ok(p.inside,'gesture must begin on a visible table row');
+            if(!touch){await page.mouse.move(p.x,p.y);await page.mouse.wheel(horizontal?145:0,horizontal?0:145);return;}
+            for(let i=0;i<=10;i++){
+              await cdp.send('Input.dispatchTouchEvent',{type:i?'touchMove':'touchStart',
+                touchPoints:[{x:p.x-(horizontal?i*10:0),y:p.y-(horizontal?0:i*10),id:1}]});
+              await page.waitForTimeout(20);
+            }
+            await page.waitForTimeout(90);
+            await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+          };
+          await swipe(false);
+          await page.waitForFunction(y=>document.querySelector('.desk-scroll:has(.v2-desk-table)').scrollTop>y+30,before.inner);
+          const after=await pos();
+          assert.equal(after.left,before.left,'vertical gesture must not pan columns');
+          assert.equal(after.outer,before.outer,'table should own vertical movement away from edges');
+          await swipe(true);
+          await page.waitForFunction(x=>document.querySelector('.desk-scroll:has(.v2-desk-table)').scrollLeft>x+30,before.left);
+          const corner=await pos();
+          assert.equal(corner.inner,after.inner,'horizontal gesture must not move rows');
+          assert.equal(attempts.length,0,'gestures must not submit CRM actions');
+          assert.equal(await page.evaluate(()=>window.__dial),undefined,'gestures must not start dial');
+          log('table scroll',w,height,touch?'touch':'wheel',corner);
+        }else if(scenario==='reviewcancel'){
           const dial=row(page,members[0]).getByTitle('号码已变，请核对后拨号');
           let confirmations=0;
           page.on('dialog', dialog=>++confirmations===1?dialog.accept():dialog.dismiss());
