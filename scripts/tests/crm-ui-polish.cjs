@@ -139,7 +139,7 @@ async function exercise(browser, app, width) {
     await key('ArrowRight');
     await update.started;
     await focus(dialog.getByRole('radio', {name:'女'}));
-    assert.equal(await dialog.locator('footer button').innerText(), '正在筛选…');
+    assert.equal((await dialog.locator('footer button').innerText()).trim(), '正在筛选…');
     await shot('filter');
     update.release();
     await dialog.getByText('查看结果（1 位）', {exact:true}).waitFor();
