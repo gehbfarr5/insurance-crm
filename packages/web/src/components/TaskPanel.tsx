@@ -185,10 +185,10 @@ function TaskEditor({onClose,onSaved,customer,initialTitle='',onStandalone}:Task
       {!uncertain && <button type="button" className={btnGhost} disabled={busy} onClick={()=>{storeDraft(key,null);onClose()}}>放弃草稿</button>}
       <button type="button" className={btn} disabled={busy} onClick={onClose}>稍后处理</button>
       <button type="submit" className={btnPrimary} disabled={busy || (!uncertain && !canSubmit)}>
-        {busy?'核对中…':uncertain?draft.receipt?'按原件核对':'原编号重试':review?'确认创建':'预览待办'}
+        {busy?(draft.receipt?'正在核对…':'正在提交…'):uncertain?draft.receipt?'按原件核对':'原编号重试':review?'确认创建':'预览待办'}
       </button>
     </>}>
-    {uncertain && <p role="status" className="workflow-warn">原提交尚未核实 · {draft.pending?.request_id?.slice(-8)}</p>}
+    {uncertain && !busy && <p role="status" className="workflow-warn">原提交尚未核实 · {draft.pending?.request_id?.slice(-8)}</p>}
     {restored && !uncertain && <p className="workflow-sub">已恢复本机草稿，关闭面板可继续保留。</p>}
     {!kept && <p role="alert" className="crm-error">设备无法暂存，请保持面板打开。</p>}
     <fieldset className="workflow-fields" disabled={busy || uncertain}>
@@ -226,6 +226,7 @@ function TaskEditor({onClose,onSaved,customer,initialTitle='',onStandalone}:Task
     {(review || uncertain) && <div role="status" className="workflow-summary">
       <strong>CRM · {draft.person?.name} · {draft.title}</strong>
       <p>{actionLabels[draft.action_type]} · {draft.day || '未定日期'} {draft.time && draft.time+' 北京时间'}</p>
+      <p>{draft.priority==='high'?'重点':draft.priority==='low'?'低优先级':'常规'} · {draft.interactionId?'关联原沟通或活动':'不关联沟通'}</p>
       {draft.notes && <p>{draft.notes}</p>}
     </div>}
     {notice && <p role="alert" className="crm-error">{notice}</p>}

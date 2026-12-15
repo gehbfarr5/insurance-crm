@@ -182,7 +182,7 @@ export function FilterBar({
         <div className="crm-desk-filter-tools">
           <div className="crm-desk-search relative min-w-0 flex-1">
             <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[color:var(--muted-foreground)]" />
-            <input ref={searchRef} type="search" aria-label="搜索姓名、手机或地址" value={filters.query}
+            <input ref={searchRef} type="search" enterKeyHint="search" autoComplete="off" autoCorrect="off" spellCheck={false} aria-label="搜索姓名、手机或地址" value={filters.query}
               aria-keyshortcuts={onFocusFirst ? 'ArrowDown' : undefined}
               title={onFocusFirst ? '按 ↓ 移到首位客户' : undefined}
               onChange={event => onChange({ query: event.target.value })}

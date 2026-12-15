@@ -35,9 +35,10 @@ export function useCallQueue(){
     // archived row, an overlay or a preference change, even without routing.
     const otherAction=(event:Event)=>{
       if(!checking.current)return;
-      const button=event.target instanceof Element && event.target.closest('[data-direct-dial]');
-      if(!button || button.getAttribute('data-direct-dial')!==checking.current.id)cancelDial();
+      const button=event.target instanceof Element && event.target.closest('[data-direct-dial],[data-review-dial]');
+      if(!button || (button.getAttribute('data-direct-dial') || button.getAttribute('data-review-dial'))!==checking.current.id)cancelDial();
     };
+    document.addEventListener('pointerdown',otherAction,true);
     document.addEventListener('click',otherAction,true);
     document.addEventListener('input',cancelDial,true);
     document.addEventListener('visibilitychange',returned);
@@ -48,6 +49,7 @@ export function useCallQueue(){
       active.current=false;
       cancelDial();
       window.removeEventListener('pagehide',cancelDial);
+      document.removeEventListener('pointerdown',otherAction,true);
       document.removeEventListener('click',otherAction,true);
       document.removeEventListener('input',cancelDial,true);
       document.removeEventListener('visibilitychange',returned);
@@ -123,6 +125,22 @@ export function useCallQueue(){
     if(old){select(old);notify('此人已有待补通话，请先核对。');return false}
     const controller=new AbortController();
     checking.current={id:c.id,phone:original,controller};
+    let notice:string|undefined;
+    const waiting=window.setTimeout(()=>{
+      if(checking.current?.controller===controller)
+        notice=pushToast({text:'正在核对号码…',durationMs:0,undoLabel:'取消拨号',onUndo:()=>{if(checking.current?.controller===controller)cancelDial()}});
+    },350);
+    const deadline=window.setTimeout(()=>{
+      if(checking.current?.controller!==controller)return;
+      cancelDial();
+      notify('号码核对超时，未拨号，请重试。');
+    },8000);
+    const clearWait=()=>{
+      window.clearTimeout(waiting);
+      window.clearTimeout(deadline);
+      if(notice){dismissToast(notice);notice=undefined}
+    };
+    controller.signal.addEventListener('abort',clearWait,{once:true});
     const path=window.history.state?.crmWorkspaceEntry;
     void api.getCustomer360(c.id,undefined,controller.signal).then(({customer})=>{
       if(!active.current || checking.current?.controller!==controller || document.visibilityState!=='visible' || window.history.state?.crmWorkspaceEntry!==path)return;
@@ -136,7 +154,7 @@ export function useCallQueue(){
       select({...draft,cursor},false);
       window.location.href='tel:'+safe;
     }).catch(e=>{if(active.current && !controller.signal.aborted)notify(e instanceof Error?e.message:'无法核查号码，请稍后再试。')})
-      .finally(()=>{if(checking.current?.controller===controller)checking.current=null});
+      .finally(()=>{clearWait();if(checking.current?.controller===controller)checking.current=null});
     return false;
   }
   return {call,callDrafts,progress,consumeProgress,resumeCall,startCall,dial,cancelDial,saveCall,closeCall,showCall};

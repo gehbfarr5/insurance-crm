@@ -55,24 +55,35 @@ export function WorkspaceSearch({open,onClose,onPick}:{open:boolean;onClose:()=>
     },180);
     return ()=>{clearTimeout(timer);ctrl.abort()};
   },[term,open]);
-  useEffect(()=>{if(open && selected>=0) document.getElementById(id+'-'+selected)?.scrollIntoView({block:'nearest'});},[selected,open,ready,id]);
+  // Network results should not reset a manual scroll.
+  useEffect(()=>{
+    const list=document.getElementById(id);
+    if(open && list) list.scrollTop=0;
+  },[open,q,id]);
   const choose=(row:Pick<Choice,'target'>)=>{onClose();onPick(row.target)};
   return <dialog ref={ref} className="v2-command" aria-label="全局搜索" onKeyDown={e=>{
     if(e.nativeEvent.isComposing||e.keyCode===229)return;
     if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return}
     if(e.target!==box.current||!rows.length)return;
-    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();setIndex((selected+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length)}
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+      e.preventDefault();
+      const next=(selected+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length;
+      setIndex(next);
+      document.getElementById(id+'-'+next)?.scrollIntoView({block:'nearest'});
+    }
     if(e.key==='Enter'&&rows[selected]){e.preventDefault();choose(rows[selected])}
   }}>
     <div>
-      <label className="v2-search-head"><Search size={19}/><input ref={box} role="combobox" aria-label="搜索客户、名单、平台会和待办" autoComplete="off"
-        aria-controls={id} aria-expanded={open} aria-activedescendant={selected>=0?id+'-'+selected:undefined}
+      <div className="v2-search-head"><Search size={19}/><input ref={box} role="combobox" aria-label="搜索客户、名单、平台会和待办" autoComplete="off"
+        aria-controls={id} aria-expanded={open} aria-autocomplete="list" aria-activedescendant={selected>=0?id+'-'+selected:undefined}
         value={q} placeholder="搜索客户、名单、平台会和待办…" onChange={e=>{setQ(e.target.value);setIndex(0)}}/>
+        {q && <button type="button" className="v2-search-clear" aria-label="清空搜索"
+          onClick={()=>{setQ('');setIndex(0);box.current?.focus({preventScroll:true})}}>清空</button>}
         <button type="button" aria-label="关闭搜索" onClick={close}><X size={17}/></button>
-      </label>
-      <div className="v2-search-scroll" role="listbox" id={id} aria-label="搜索结果">
+      </div>
+      <div className="v2-search-scroll" role="listbox" id={id} aria-busy={!!term&&!ready} aria-label="搜索结果">
         {rows.map(({icon:Icon,...row},i)=><button type="button" role="option" key={keyFor(row.target)} tabIndex={-1} id={id+'-'+i} aria-selected={i===selected}
-          onPointerMove={()=>setIndex(i)} onClick={()=>choose(row)}>
+          onPointerMove={e=>{if(e.pointerType==='mouse'&&i!==selected)setIndex(i)}} onClick={()=>choose(row)}>
           <Icon size={17}/><span><strong>{row.label}</strong><small>{row.sub}</small></span>{i===selected&&<CornerDownLeft size={15}/>}
         </button>)}
       </div>
