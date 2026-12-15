@@ -126,18 +126,18 @@ export function useCallQueue(){
     const controller=new AbortController();
     checking.current={id:c.id,phone:original,controller};
     let notice:string|undefined;
-    const waiting=window.setTimeout(()=>{
+    const waiting=setTimeout(()=>{
       if(checking.current?.controller===controller)
         notice=pushToast({text:'正在核对号码…',durationMs:0,undoLabel:'取消拨号',onUndo:()=>{if(checking.current?.controller===controller)cancelDial()}});
     },350);
-    const deadline=window.setTimeout(()=>{
+    const deadline=setTimeout(()=>{
       if(checking.current?.controller!==controller)return;
       cancelDial();
       notify('号码核对超时，未拨号，请重试。');
     },8000);
     const clearWait=()=>{
-      window.clearTimeout(waiting);
-      window.clearTimeout(deadline);
+      clearTimeout(waiting);
+      clearTimeout(deadline);
       if(notice){dismissToast(notice);notice=undefined}
     };
     controller.signal.addEventListener('abort',clearWait,{once:true});
