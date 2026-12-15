@@ -32,5 +32,5 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/crm-browser/node_modules"
           node scripts/tests/crm-ui-polish.cjs 390 430 1440
           ENGINE=webkit node scripts/tests/crm-ui-polish.cjs 390 430 1440
-          node scripts/tests/crm201-browser.cjs 01 background 07 09 boundary lists mobile offline lost 100
+          node scripts/tests/crm201-browser.cjs 01 background reviewcancel 07 09 boundary lists mobile offline lost 100
           node scripts/tests/crm-navigation.cjs 320 390 1126 1440
