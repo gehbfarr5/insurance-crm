@@ -88,7 +88,6 @@ export function DialLink({
   const verify = customer.phone_review === 'changed' ? '号码已变' : customer.phone_review ? '旧名单未记号码' : '';
   return (
     <button type="button" data-direct-dial={verify ? undefined : customer.id}
-      data-review-dial={verify ? customer.id : undefined}
       onClick={(e) => {
         e.stopPropagation();
         if (e.detail > 1) return;

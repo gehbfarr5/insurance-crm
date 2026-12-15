@@ -35,8 +35,8 @@ export function useCallQueue(){
     // archived row, an overlay or a preference change, even without routing.
     const otherAction=(event:Event)=>{
       if(!checking.current)return;
-      const button=event.target instanceof Element && event.target.closest('[data-direct-dial],[data-review-dial]');
-      if(!button || (button.getAttribute('data-direct-dial') || button.getAttribute('data-review-dial'))!==checking.current.id)cancelDial();
+      const button=event.target instanceof Element && event.target.closest('[data-direct-dial]');
+      if(!button || button.getAttribute('data-direct-dial')!==checking.current.id)cancelDial();
     };
     document.addEventListener('pointerdown',otherAction,true);
     document.addEventListener('click',otherAction,true);
