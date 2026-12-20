@@ -621,8 +621,26 @@ export function registerMcpRoute(
               actor,
             );
             if (args.include_reminders === true) {
-              const remindersSyncRes = await remindersSync.syncAll(actor);
-              data = { ...contactRes, reminders_sync: remindersSyncRes };
+              try {
+                const remindersSyncRes = await remindersSync.syncAll(actor);
+                data = { ...contactRes, reminders_sync: remindersSyncRes };
+              } catch (err) {
+                // Contacts and Reminders use independent transports. Keep the
+                // verified contact result visible when the optional reminder
+                // bridge is unavailable so callers do not retry the contact
+                // write as if the whole operation had failed.
+                data = {
+                  ...contactRes,
+                  reminders_sync: {
+                    ok: false,
+                    mode: 'unavailable',
+                    pushed: 0,
+                    updated: 0,
+                    pulled_completed: 0,
+                    errors: [err instanceof Error ? err.message : String(err)],
+                  },
+                };
+              }
             } else {
               data = contactRes;
             }

@@ -657,8 +657,26 @@ export function registerApiRoutes(
           actor,
         );
         if (body.include_reminders === true) {
-          const remindersSyncRes = await remindersSync.syncAll(actor);
-          return { ...contactRes, reminders_sync: remindersSyncRes };
+          try {
+            const remindersSyncRes = await remindersSync.syncAll(actor);
+            return { ...contactRes, reminders_sync: remindersSyncRes };
+          } catch (err) {
+            // Contact writes may already be verified when the independent
+            // reminder bridge fails. Preserve that result and expose the
+            // reminder failure as a structured partial result instead of
+            // turning the whole request into a misleading 500.
+            return {
+              ...contactRes,
+              reminders_sync: {
+                ok: false,
+                mode: 'unavailable',
+                pushed: 0,
+                updated: 0,
+                pulled_completed: 0,
+                errors: [err instanceof Error ? err.message : String(err)],
+              },
+            };
+          }
         }
         return contactRes;
       } catch (err) {

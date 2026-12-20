@@ -356,6 +356,57 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
       expect(missing.json().unlinked_customers).toContain(DEMO_IDS.cust2);
       expect(cardDav.cards.size).toBe(0);
 
+      // Contact writes remain observable when the optional reminder bridge is unavailable.
+      const partialCardDav = new InMemoryMockCardDavTransport();
+      const partialHandle = await buildApp({
+        storage: 'memory',
+        cardDav: partialCardDav,
+        icloudContactsWriteEnabled: true,
+        authMode: 'bearer',
+        agentKeys: { human_web: 'partial-sync-key' },
+      });
+      try {
+        const partialCustomer = await partialHandle.app.inject({
+          method: 'POST',
+          url: '/api/v1/customers',
+          headers: { authorization: 'Bearer partial-sync-key' },
+          payload: { name: '可核对提醒桥接客户', primary_phone: '13900009999' },
+        });
+        expect(partialCustomer.statusCode).toBe(201);
+        const partialCustomerId = partialCustomer.json().id as string;
+        const partialApply = await partialHandle.app.inject({
+          method: 'POST',
+          url: '/api/v1/sync/icloud/apply',
+          headers: { authorization: 'Bearer partial-sync-key' },
+          payload: { customer_id: partialCustomerId, create_missing: true, include_reminders: true },
+        });
+        expect(partialApply.statusCode).toBe(200);
+        expect(partialApply.json().pushed_customers).toContain(partialCustomerId);
+        expect(partialApply.json().reminders_sync).toMatchObject({ ok: false, mode: 'unavailable' });
+
+        const partialMcp = await partialHandle.app.inject({
+          method: 'POST',
+          url: '/crm-mcp',
+          headers: { authorization: 'Bearer partial-sync-key' },
+          payload: {
+            jsonrpc: '2.0',
+            id: 7,
+            method: 'tools/call',
+            params: {
+              name: 'crm_sync_icloud_apply',
+              arguments: { customer_id: partialCustomerId, create_missing: true, include_reminders: true },
+            },
+          },
+        });
+        expect(partialMcp.statusCode).toBe(200);
+        const partialMcpBody = partialMcp.json();
+        expect(partialMcpBody.result.isError).not.toBe(true);
+        expect(JSON.parse(partialMcpBody.result.content[0].text).reminders_sync)
+          .toMatchObject({ ok: false, mode: 'unavailable' });
+      } finally {
+        await partialHandle.close();
+      }
+
       // 1b. Create customer with real-format fictional id_no -> CardDAV receives decrypted 18-digit ID, idempotent on replay, preserves personal notes
       const fullIdRes = await handle.app.inject({
         method: 'POST',

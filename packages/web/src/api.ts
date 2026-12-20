@@ -472,6 +472,14 @@ export const api = {
       pulled_customers: string[];
       created_conflicts: string[];
       skipped_unmatched?: string[];
+      reminders_sync?: {
+        ok: boolean;
+        mode: string;
+        pushed: number;
+        updated: number;
+        pulled_completed: number;
+        errors: string[];
+      };
     }>('api/v1/sync/icloud/apply', {
       method: 'POST',
       body: JSON.stringify(body),
