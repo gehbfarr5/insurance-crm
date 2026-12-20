@@ -1,6 +1,6 @@
 import {
   type CallFilter,
-  CALL_FILTERS,
+  CALL_FILTERS, normalizePhone,
   DESK_SORT_FIELDS,
   FOLLOWUP_VIEWS,
   type FollowupView,
@@ -86,7 +86,7 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date, inc
   const all = await reader.candidates(q, nowDate, includePhone);
 
   const text = q.query?.trim().toLowerCase();
-  const textDigits = q.query?.replace(/\D/g, '') ?? '';
+  const textDigits = normalizePhone(q.query);
   const addr = q.address_query?.trim().toLowerCase();
 
   const candidates = all
@@ -97,7 +97,7 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date, inc
     .filter(({ customer: c, age }) => {
       if (text) {
         const hay = [c.name, c.primary_phone, c.address, c.manual_summary].filter(Boolean).join(' ').toLowerCase();
-        const phoneHit = textDigits.length >= 4 && (c.primary_phone ?? '').includes(textDigits);
+        const phoneHit = textDigits.length >= 4 && normalizePhone(c.primary_phone).includes(textDigits);
         if (!hay.includes(text) && !phoneHit) return false;
       }
       if (q.gender === '男' || q.gender === '女') {

@@ -1,3 +1,5 @@
+import { identityHint } from '../lib/customer-identity.js';
+import { useScheduleReview } from './ScheduleReview.js';
 import { useState } from 'react';
 import { assistantClients, type AgentProposal, type AgentPlan, type AgentReceipt } from '@insurance-crm/shared';
 import { assistantRequest, useAssistantRequest } from '../lib/assistant.js';
@@ -35,10 +37,13 @@ export function AgentProposalReview({initial,onClose,onChanged,onCustomer}:{
   const {busy,error,run}=useAssistantRequest();
   const done=isClosed(item);
   const retry=item.status==='partial'||item.status==='needs_review';
-  const problem=edit ? planProblem(edit) : '';
+  const problem=edit ? planProblem(edit,item.brief?.restriction) : '';
+  const next=(edit??item.plan).next;
+  const schedule=useScheduleReview(!done && !retry && !rejecting && next?.kind!=='existing' ? next?.due_at : null,
+    item.customer_id,next?.kind==='reschedule'?next.id:undefined);
   const ready=(item.status==='ready' && !!item.brief)||retry;
   function send(action:'preview'|'confirm'|'reject'){
-    if((action==='confirm'&&(!ready||!agreed||edit||rejecting)) || (action==='preview' && problem))return;
+    if((action==='confirm'&&(!ready||!agreed||edit||rejecting||schedule.blocked)) || (action==='preview' && problem))return;
     const {proposal_id,revision}=item;
     const body=action==='confirm'?{revision,confirmed:true}:action==='reject'?{revision,reason}:edit?{revision,edit}:{};
     setAgreed(false);
@@ -62,12 +67,12 @@ export function AgentProposalReview({initial,onClose,onChanged,onCustomer}:{
         </> : <>
           {!retry && <button type="button" className={btnGhost} disabled={busy} onClick={()=>{setAgreed(false);setRejecting(true)}}>拒绝</button>}
           {!retry && item.brief && <button type="button" className={btn} disabled={busy} onClick={()=>{setAgreed(false);setEdit(item.plan)}}>修改</button>}
-          {ready ? <button type="button" className={btnPrimary} disabled={busy||!agreed} onClick={()=>send('confirm')}>{retry?'核对回执':'确认写入 CRM'}</button> :
+          {ready ? <button type="button" className={btnPrimary} disabled={busy||!agreed||schedule.blocked} onClick={()=>send('confirm')}>{retry?'核对回执':'确认写入 CRM'}</button> :
             <button type="button" className={btnPrimary} disabled={busy} onClick={()=>send('preview')}>核对最新资料</button>}
         </>}
     </>}>
     <div className="workflow-summary">
-      <strong>{item.customer_name} {item.brief?.phone_last4&&'· 尾号 '+item.brief.phone_last4}</strong>
+      <strong>{item.customer_name} · {identityHint(item.customer_id,item.brief?.phone_last4)}</strong>
       <p className="workflow-sub">{sourceLabel(item.connection)} · {beijingTime(item.created_at)} · 第 {item.revision} 版</p>
       {!done && <p className="workflow-sub">有效至 {beijingTime(item.expires_at)} · 北京时间</p>}
       {item.brief?.restriction && <p className="workflow-warn">{item.brief.restriction}</p>}
@@ -81,6 +86,7 @@ export function AgentProposalReview({initial,onClose,onChanged,onCustomer}:{
       <PlanFields plan={edit} change={setEdit} brief={item.brief} candidates={item.candidates}/>
       {problem && <p role="status" className="workflow-warn">{problem}</p>}
     </fieldset>: <PlanSummary plan={item.plan} brief={item.brief}/>}
+    {schedule.panel}
     {item.results.map((row,index)=><p key={index} className={row.status==='verified'?'workflow-sub':'workflow-warn'}>{receipt(row)}</p>)}
     {rejecting && <label>拒绝原因 · 可选<textarea className="crm-field" disabled={busy} rows={2} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label>}
     {!done&&!edit&&!rejecting&&ready && <label className="workflow-check"><input type="checkbox" disabled={busy}

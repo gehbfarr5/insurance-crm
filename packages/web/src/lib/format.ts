@@ -53,6 +53,29 @@ export const PRIORITY_LABEL: Record<NonNullable<Customer['visit_priority']>, str
   low: '低优',
 };
 
+const BUSINESS_TIME_ZONE = 'Asia/Shanghai';
+const businessParts = new Intl.DateTimeFormat('en-CA', {
+  timeZone: BUSINESS_TIME_ZONE,
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  hourCycle: 'h23',
+});
+type BusinessParts = { year: number; month: number; day: number; hour: number; minute: number };
+function zonedParts(value: string | Date): BusinessParts | null {
+  const date = typeof value === 'string' ? new Date(value) : value;
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = Object.fromEntries(businessParts.formatToParts(date).map(part => [part.type, part.value]));
+  return {
+    year: Number(parts.year), month: Number(parts.month), day: Number(parts.day),
+    hour: Number(parts.hour), minute: Number(parts.minute),
+  };
+}
+function dayKey(parts: Pick<BusinessParts, 'year' | 'month' | 'day'>): string {
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+function dayStamp(day: string): number {
+  return Date.parse(`${day}T00:00:00+08:00`);
+}
+
 export function fmtMoney(v: number | null | undefined): string {
   if (v == null || v === 0) return '—';
   return `¥${Math.round(v).toLocaleString('zh-CN')}`;
@@ -60,37 +83,31 @@ export function fmtMoney(v: number | null | undefined): string {
 
 export function fmtDateTime(iso: string | null | undefined): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ');
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  const parts = zonedParts(iso);
+  if (!parts) return iso.slice(0, 16).replace('T', ' ');
+  return `${dayKey(parts)} ${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
 }
 
 export function fmtShortDate(iso: string | null | undefined): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  const p = (n: number) => String(n).padStart(2, '0');
-  const now = new Date();
-  if (d.getFullYear() === now.getFullYear()) {
-    return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-  }
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const parts = zonedParts(iso);
+  if (!parts) return iso.slice(0, 10);
+  const now = zonedParts(new Date());
+  if (now && parts.year === now.year) return `${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+  return dayKey(parts);
 }
 
 export function fmtLocalDateInput(iso: string | null | undefined): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const parts = zonedParts(iso);
+  return parts ? dayKey(parts) : iso.slice(0, 10);
 }
 
 export function localDateInputToIso(dateStr: string): string | null {
   const m = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return null;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 9, 0, 0, 0);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  const d = new Date(`${dateStr}T09:00:00+08:00`);
+  return Number.isNaN(d.getTime()) || fmtLocalDateInput(d.toISOString()) !== dateStr ? null : d.toISOString();
 }
 
 export function followupUrgency(
@@ -98,28 +115,29 @@ export function followupUrgency(
   now: Date = new Date(),
 ): 'overdue' | 'today' | 'upcoming' | null {
   if (!iso) return null;
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return null;
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const startOfTomorrow = startOfToday + 86_400_000;
-  if (ts < startOfToday) return 'overdue';
-  if (ts < startOfTomorrow) return 'today';
+  const target = zonedParts(iso);
+  const current = zonedParts(now);
+  if (!target || !current) return null;
+  const targetDay = dayKey(target);
+  const currentDay = dayKey(current);
+  if (targetDay < currentDay) return 'overdue';
+  if (targetDay === currentDay) return 'today';
   return 'upcoming';
 }
 
 export function relTime(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = (n: number) => String(n).padStart(2, '0');
-  const hhmm = `${p(d.getHours())}:${p(d.getMinutes())}`;
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const dayDiff = Math.round((startOfToday - startOfTarget) / 86_400_000);
+  const target = zonedParts(iso);
+  const current = zonedParts(now);
+  if (!target || !current) return '';
+  const targetDay = dayKey(target);
+  const currentDay = dayKey(current);
+  const dayDiff = Math.round((dayStamp(currentDay) - dayStamp(targetDay)) / 86_400_000);
+  const hhmm = `${String(target.hour).padStart(2, '0')}:${String(target.minute).padStart(2, '0')}`;
   if (dayDiff === 0) return `今天 ${hhmm}`;
   if (dayDiff === 1) return `昨天 ${hhmm}`;
-  if (d.getFullYear() === now.getFullYear()) return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hhmm}`;
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  if (target.year === current.year) return `${String(target.month).padStart(2, '0')}-${String(target.day).padStart(2, '0')} ${hhmm}`;
+  return targetDay;
 }
 
 function stripSyncBlocks(text: string | null | undefined): string {

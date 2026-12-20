@@ -1,3 +1,4 @@
+import { identityHint } from '../lib/customer-identity.js';
 import { useEffect, useRef, useState } from 'react';
 import type { AgentBrief, AgentOpenFollowups, AssistantRouteResult, AgentProposal, AgentSearchResult } from '@insurance-crm/shared';
 import { assistantTool, assistantRequest, dateRange, dueConditions, dueFilters, type Conditions, type AssistantSession, useAssistantRequest } from '../lib/assistant.js';
@@ -6,7 +7,7 @@ import { beijingTime, responseLabel, actionLabels } from '../lib/campaign-workfl
 import { btn, btnPrimary } from '../lib/ui.js';
 import { WorkflowPanel } from './WorkflowPanel.js';
 import { AgentProposalReview, proposalRequest } from './AgentProposalReview.js';
-import { contactLabel, planProblem, taskLabel } from './AgentPlanFields.js';
+import { AgentTaskLine, contactLabel, planProblem } from './AgentPlanFields.js';
 import { followupProblem, prepareFollowup } from '../lib/agent-followup.js';
 import { FollowupComposer } from './FollowupComposer.js';
 import { AgentStatus, useAgentProvider } from './ProviderChoice.js';
@@ -14,15 +15,15 @@ import { AgentStatus, useAgentProvider } from './ProviderChoice.js';
 function CustomerBrief({brief}:{brief:AgentBrief}) {
   const campaigns=brief.campaigns.filter(item=>item.related!==false);
   return <>
-    <div className="workflow-summary"><strong>最近一次外呼</strong><p>{contactLabel(brief.last_attempt)}</p>
+    <div className="workflow-summary"><strong>最近一次电话记录</strong><p>{contactLabel(brief.last_attempt)}</p>
       <strong>最近一次有效联系</strong><p>{contactLabel(brief.last_contact)}</p></div>
     <div className="workflow-summary"><strong>未完成承诺</strong>
       {!brief.followups.length && <p>未查到未完成待办。</p>}
-      {brief.followups.map(task=><p key={task.id}>{taskLabel(task)}</p>)}</div>
+      {brief.followups.map(task=><p key={task.id}><AgentTaskLine task={task}/></p>)}</div>
     <div className="workflow-summary"><strong>活动答复与到场情况</strong>
       {!campaigns.length && <p>没有已关联的活动。</p>}
       {campaigns.map(item=><p key={item.campaign_id}>{[beijingTime(item.event_date),item.name,
-        item.reply?responseLabel[item.reply]:'暂无答复',
+        item.needs_reconfirmation?'新时间待确认':item.reply?responseLabel[item.reply]:'暂无答复',
         item.attendance==='attended'?'已到场':item.attendance==='not_attended'?'未到场':'到场未登记'].filter(Boolean).join(' · ')}</p>)}</div>
     <p className="workflow-sub">CRM 档案 · {beijingTime(brief.read_at)} 读取 · 北京时间<br/>{brief.coverage}</p>
   </>;
@@ -67,7 +68,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
     session.keep(customerId,prepareFollowup(brief,launch.suggestion,launch.provider));
     if(query.text.trim()===sourceText && !query.files.length)query.clearComposer();
   },[allowSource,brief,customerId,draft,launch,query,session,sourceText,writing]);
-  const problem=followupProblem(draft)||planProblem(draft?.plan??{text:''});
+  const problem=followupProblem(draft)||planProblem(draft?.plan??{text:''},brief?.restriction);
   const showBrief=(row:AgentBrief)=>{select(row);setBrief(row)};
   function lookup(){
     cancel();
@@ -165,7 +166,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
     </>}>
     {brief ? <>
       <div className="workflow-line">
-        <strong>{brief.name} · {brief.phone_last4?'尾号 '+brief.phone_last4:'暂无尾号'}</strong>
+        <strong>{brief.name} · {identityHint(brief.customer_id,brief.phone_last4)}</strong>
         <button type="button" className="crm-link" disabled={busy} onClick={switchPerson}>{due?'返回待办':'切换客户'}</button>
       </div>
       {brief.restriction && <p role="status" className="workflow-warn">{brief.restriction}</p>}
@@ -181,7 +182,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
       </div>
       <p className="workflow-sub">北京时间 · 最多 31 天 · <button type="button" className="crm-link" onClick={()=>update(dateRange(true))}>换到下周</button></p>
       <label>服务类型<select className="crm-field" value={conditions.action} onChange={e=>update({action:e.target.value as Conditions['action']})}>
-        <option value="">全部服务</option>{Object.entries(actionLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
+        <option value="">全部服务</option>{Object.entries(actionLabels).map(([id,label])=><option key={id} value={id}>{id==='other'?label+'（含微信）':label}</option>)}
       </select></label>
       <label>住宅地址含<input className="crm-field" maxLength={40} value={conditions.address} onChange={e=>update({address:e.target.value})}/></label>
       <label className="workflow-check"><input type="checkbox" checked={conditions.exclude} onChange={e=>update({exclude:e.target.checked})}/>排除暂停电话的客户</label>
@@ -193,7 +194,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
       {tasks&&<>
         <p role="status">CRM 待办 · 共 {tasks.total} 项{tasks.total>tasks.items.length?'，仅列前 '+tasks.items.length+' 项，请缩小范围':''}</p>
         {tasks.items.map(item=><button key={item.id} className="assistant-option" type="button" disabled={busy} onClick={()=>choose(item.selection_id)}>
-          <strong>{item.name}</strong><span>{taskLabel(item)}</span></button>)}
+          <strong>{item.name} · {identityHint(item.customer_id,item.phone_last4)}</strong><span><AgentTaskLine task={item}/></span></button>)}
       </>}
     </> : <>
       <label>姓名或手机尾号<input className="crm-field" maxLength={80} placeholder="输入姓名或末四位" value={phrase}
@@ -202,7 +203,7 @@ export function AssistantWorkspace({session,query,onCustomer,onChanged}:{
       {matches && <p role="status">匹配 {matches.total} 位{matches.total>matches.items.length?'，仅列前五位，请缩小范围':''}{matches.total>0?'。请选择要查看的客户。':''}</p>}
       {matches?.items.map(item=><button key={item.selection_id} className="assistant-option" type="button" disabled={busy}
         onClick={()=>choose(item.selection_id)}><strong>{item.name}</strong>
-        <span>{item.phone_last4?'尾号 '+item.phone_last4:'暂无尾号'}{item.customer_id&&session.drafts[item.customer_id]&&' · 有草稿'}</span></button>)}
+        <span>{identityHint(item.customer_id,item.phone_last4)}{item.customer_id&&session.drafts[item.customer_id]&&' · 有草稿'}</span></button>)}
     </>}
     {error && <p role="alert" className="workflow-warn">{error}{writing && brief?' 请先在「待核对」检查建议，或返回摘要重新选择客户。':''}</p>}
   </WorkflowPanel>;

@@ -26,7 +26,7 @@ function taskLayout():Layout {
   } catch { return '列表' }
 }
 
-export function TaskWorkspace<T>({groups,filter,filtered,renderTask,onFilter,sources,ready,readOnly,onSave,onIntake}:{
+export function TaskWorkspace<T>({groups,filter,filtered,renderTask,onFilter,sources,ready,readOnly,onSave,onIntake,onOpenTask}:{
   groups:TaskGroups<T>;
   filter:TaskFilter;
   filtered:T[];
@@ -36,11 +36,12 @@ export function TaskWorkspace<T>({groups,filter,filtered,renderTask,onFilter,sou
   ready:boolean;
   readOnly:boolean;
   onSave:()=>void;
+  onOpenTask?:(id:string)=>void;
   onIntake:(start:IntakeStart)=>void;
 }){
   const [layout,setLayout]=useState(taskLayout);
   const [creating,setCreating]=useState(false);
-  const sections=taskSections(groups,filter);
+  const sections=taskSections(groups,filter).filter(({tasks})=>tasks.length>0);
   const options=todayTaskFilters.map(value=>({
     value,label:value,count:ready?taskSections(groups,value).reduce((sum,section)=>sum+section.tasks.length,0):undefined,
   }));
@@ -67,12 +68,11 @@ export function TaskWorkspace<T>({groups,filter,filtered,renderTask,onFilter,sou
         {sections.map(({lane,tasks})=><section className="task-lane" key={lane} aria-label={lane}>
           <h3>{lane} <span>{tasks.length}</span></h3>
           <ul className="today-rows task-cards">{tasks.map(renderTask)}</ul>
-          {!tasks.length && ready && <p className="today-empty">暂无待办</p>}
         </section>)}
       </div>
       : <ul className={'today-rows '+(layout==='卡片'?'task-cards task-grid':'task-list')}>{filtered.map(renderTask)}</ul>)}
     {creating && !readOnly && <Suspense fallback={<p role="status" className="today-meta">正在打开新建面板…</p>}>
-      <TaskPanel onClose={()=>setCreating(false)} onSaved={message=>{pushToast({text:message,durationMs:3000});onSave()}}
+      <TaskPanel onOpenTask={onOpenTask} onChanged={onSave} onClose={()=>setCreating(false)} onSaved={message=>{pushToast({text:message,durationMs:3000});onSave()}}
         onStandalone={(text,item)=>onIntake({text,item,provider:'manual'})}/>
     </Suspense>}
   </section>;

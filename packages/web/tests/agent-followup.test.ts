@@ -35,6 +35,13 @@ describe('Agent follow-up to advisor review',()=>{
     expect(draft.plan.next).toBeUndefined();
     expect(followupProblem(draft)).toContain('核对');
   });
+  it('仅微信客户不沿用受限电话，改成微信时保留服务内容与时间',()=>{
+    const customer={...brief,restriction:'客户仅微信联系，已暂停电话',followups:[existing]};
+    const next={kind:'new' as const,title:'回电核实家庭保障清单',due_at:'2026-12-16'};
+    const draft=prepareFollowup(customer,{...suggestion,next},'codex',undefined,date);
+    expect(draft.plan.next).toEqual({...next,action_type:'other',title:'微信跟进 · 核实家庭保障清单'});
+    expect(prepareFollowup({...customer,restriction:'客户已要求暂停联系'},{...suggestion,next},'codex',undefined,date).plan.next).toBeUndefined();
+  });
   it('reuses a unique callback without creating a duplicate or inventing a commitment',()=>{
     const draft=prepareFollowup({...brief,followups:[existing]},suggestion,'antigravity',undefined,date);
     expect(draft.plan.next).toEqual({kind:'existing',id:'task'});

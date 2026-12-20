@@ -1,3 +1,4 @@
+import { identityHint, customerNumber, areaHint } from '../lib/customer-identity.js';
 import {
   useCallback,
   useEffect,
@@ -48,15 +49,15 @@ import { AgentNotice, AgentStatus } from './ProviderChoice.js';
 const monthDay = (day: string) => dayLabel(day, { month: 'long', day: 'numeric' });
 const readTime = (time: string) => monthDay(dayKey(time)) + ' ' + clock(time) + ' 读回';
 const calls = {
-  never_called: '从未外呼',
-  exclude_7d: '排除近 7 天已外呼',
+  never_called: '没有电话记录',
+  exclude_7d: '排除近 7 天有电话记录',
   exclude_rejected: '排除曾拒绝',
   invited: '已发出邀约',
 };
 
 const ROTATING_EXAMPLES = [
   '明天下午 3 点约张伟做保单检视，提醒我带方案书…',
-  '筛白云区总保费 5 万以上、近 7 天没外呼的客户…',
+  '筛白云区总保费 5 万以上、近 7 天没有电话记录的客户…',
   '查一下这周还有哪些已约日程…',
   '记一条工作备忘：陈建国月底前确认续期账户…',
 ];
@@ -64,7 +65,7 @@ const ROTATING_EXAMPLES = [
 const SKILL_TEMPLATES = [
   { title: '约客户面谈 + 日程提醒', prompt: '明天下午 3 点约张伟做保单检视，提醒我带方案书' },
   { title: '写工作备忘', prompt: '记一条工作备忘：客户关注子女教育金，月底前准备对比表' },
-  { title: '筛选高净值名单', prompt: '筛 40-55 岁、保费 10 万以上且从未外呼的客户' },
+  { title: '筛选高净值名单', prompt: '筛 40-55 岁、保费 10 万以上且没有电话记录的客户' },
   { title: '查近期日程', prompt: '帮我查明后两天有哪些日程安排' },
 ];
 
@@ -161,9 +162,9 @@ export function QueryContent({
     {result.items.length === 0 ? <p className="today-query-message">没有符合当前条件的客户。</p>
       : <ul className="today-rows">{result.items.map(customer => <li key={customer.id}>
         <button className="today-result-row" disabled={actions.disabled} onClick={() => actions.onCustomer(customer.id)}>
-          <span><strong>{customer.name}</strong>
+          <span><strong>{customer.name}</strong> <small>{customerNumber(customer.id)}</small>
             <small>{[customer.gender, customer.age != null && customer.age + ' 岁',
-              customer.last_call_at ? '上次外呼 ' + monthDay(dayKey(customer.last_call_at)) : '暂无外呼记录'].filter(Boolean).join(' · ')}</small>
+              customer.last_call_at ? '上次电话 ' + monthDay(dayKey(customer.last_call_at)) : '暂无电话记录'].filter(Boolean).join(' · ')}</small>
           </span>
           <ChevronRight size={16} absoluteStrokeWidth aria-hidden="true" />
         </button>
@@ -448,7 +449,7 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                 <button
                   type="button"
                   className="today-ctx-chip-rm"
-                  aria-label={`移除 ${m.name}`}
+                  aria-label={'移除 '+m.name+' '+m.meta}
                   onClick={() => setMentions((prev) => prev.filter((x) => x.id !== m.id))}
                 >
                   <X size={12} strokeWidth={2} />
@@ -615,11 +616,11 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                       disabled={occupied}
                       onClick={() => {
                         setOpenPop(null);
-                        setText('筛保费 5 万以上、近 7 天没外呼的客户');
+                        setText('筛保费 5 万以上、近 7 天没有电话记录的客户');
                         field.current?.focus({ preventScroll: true });
                       }}
                     >
-                      <span>筛高保费未外呼客户</span>
+                      <span>筛高保费无近期电话记录客户</span>
                     </button>
                   </div>
                 )}
@@ -659,13 +660,12 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                     {mentionLoading && <p className="today-pop-empty">正在搜索…</p>}
                     {!mentionLoading && mentionResults.length === 0 && <p className="today-pop-empty">未找到匹配客户</p>}
                     {!mentionLoading && mentionResults.map((c) => {
-                      const meta = [c.primary_phone?'尾号 '+c.primary_phone.slice(-4):'编号 '+c.id.slice(-6), c.address?.slice(0, 4)]
-                        .filter(Boolean)
-                        .join(' · ');
+                      const meta = identityHint(c.id,c.primary_phone,mentionResults.map(x=>x.id));
                       return (
                         <button
                           key={c.id}
                           type="button"
+                          aria-label={'提及 '+c.name+' · '+meta}
                           className="today-pop-item"
                           onClick={() => {
                             setMentions((prev) => (prev.some((x) => x.id === c.id) ? prev : [...prev, { id: c.id, name: c.name, phone:c.primary_phone??undefined, meta }]));
@@ -675,7 +675,7 @@ export function TodayAgent({ query, disabled, onSaved, ...actions }: Props) {
                           }}
                         >
                           <span className="truncate font-[440]">@{c.name}</span>
-                          {meta && <span className="today-pop-hint">{meta}</span>}
+                          <span className="today-pop-hint today-person-hint">{meta} {areaHint(c.address)}</span>
                         </button>
                       );
                     })}

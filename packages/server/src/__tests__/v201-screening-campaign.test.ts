@@ -21,9 +21,10 @@ describe.each(stores)('CRM 2.0.1 %s', storage => {
   });
   afterAll(async () => { await h?.close(); });
 
-  const event = () => h.store.createCampaign({request_id:randomUUID(),name:'合成场次'},actor);
+  const event = (event_date?:string) => h.store.createCampaign({request_id:randomUUID(),name:'合成场次',event_date},actor);
+  const yesterday = () => new Date(Date.now()-86400_000).toISOString();
   const customer = async (prefix = '合成回归', phone?: string) => {
-    const c = await h.store.createCustomer({name:prefix+randomUUID(),source_type:'manual',primary_phone:phone},actor);
+    const c = await h.store.createCustomer({name:prefix+randomUUID(),source_type:'manual',primary_phone:phone??'137'+String(Math.floor(Math.random()*1e8)).padStart(8,'0')},actor);
     if (!c.created) throw new Error('Expected a unique synthetic customer');
     return c.customer;
   };
@@ -63,7 +64,7 @@ describe.each(stores)('CRM 2.0.1 %s', storage => {
 
   it('P1-02 rejects changes beyond the visible page even when the order is unchanged and replays a saved list',async()=>{
     const query = '合成名单'+randomUUID();
-    const number = '100'+String(Math.floor(Math.random()*1e8)).padStart(8,'0');
+    const number = '138'+String(Math.floor(Math.random()*1e8)).padStart(8,'0');
     await customer(query+'甲');
     const second = await customer(query+'乙',number);
     const filters = {query};
@@ -262,7 +263,7 @@ describe.each(stores)('CRM 2.0.1 %s', storage => {
   it('P1-05 counts a two-event call once and matches direct invites, older phone outcomes and MCP without treating attendance as consent',async()=>{
     const query = '合成邀约'+randomUUID();
     const [direct,old,two,attendee] = await Promise.all(['甲','乙','丙','丁'].map(s=>customer(query+s)));
-    const a = await event(), b = await event();
+    const a = await event(yesterday()), b = await event();
     await h.store.logInteraction(old!.id,{channel:'phone',summary:'旧通话',outcome:'invited'},actor);
     await h.store.updateCampaignMember(a.id,direct!.id,{invite_reply:'accepted'},actor);
     await h.store.updateCampaignMember(a.id,attendee!.id,{stage:'screened_in'},actor);
@@ -282,7 +283,7 @@ describe.each(stores)('CRM 2.0.1 %s', storage => {
   });
 
   it('P1-05 retains a legacy invitation through attendance and review without inferring one from attendance alone',async()=>{
-    const query = '合成历史'+randomUUID(), a = await event(), b = await event();
+    const query = '合成历史'+randomUUID(), a = await event(yesterday()), b = await event();
     const c = await customer(query), other = await customer(query), corrected = await customer(query);
     const legacy = await h.store.updateCampaignMember(a.id,c.id,{stage:'invited'},actor);
     await h.store.updateCampaignMember(b.id,c.id,{stage:'screened_in'},actor);

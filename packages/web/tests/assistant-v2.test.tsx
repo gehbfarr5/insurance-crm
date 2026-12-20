@@ -83,7 +83,7 @@ it('restores only the selected draft and never applies its customer to a fresh i
   const drafts=['甲','乙'].map(id=>({localId:id,origin:id,person:{id,name:id+'客户'},text:id+'原文',
     provider:'manual',items:[],selected:[],receipts:[],dirty:true,uncertain:false}));
   vi.stubGlobal('sessionStorage',{getItem:(key:string)=>key==='crm.v1.composer'?JSON.stringify([...drafts,{origin:'broken',items:[]}]):null});
-  expect(intakeDraftSummaries().map(d=>d.title)).toEqual(['甲客户','乙客户']);
+  expect(intakeDraftSummaries().map(d=>d.title)).toEqual(['甲客户 · 编号 甲','乙客户 · 编号 乙']);
   const props={source:null,onClose:noop,onSaved:noop,onCustomer:noop};
   const resumed=renderToStaticMarkup(<IntakePanel {...props} start={{resume:'乙'}}/>);
   expect(resumed).toContain('乙原文');

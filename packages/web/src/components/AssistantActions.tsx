@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { Followup } from '@insurance-crm/shared';
+import { conflictsWithPreference, type Followup } from '@insurance-crm/shared';
 import { AlarmClock, CalendarClock, ChevronRight } from 'lucide-react';
 import { req } from '../api.js';
 import type { AssistantSession } from '../lib/assistant.js';
 import { dayKey, dayOffset } from '../lib/today-date.js';
-import { actionLabels, beijingTime } from '../lib/campaign-workflow.js';
+import { plannedTime, taskListUrl, taskOwners } from '../lib/task-workflow.js';
+import { customerNumber } from '../lib/customer-identity.js';
+import { planLabel } from '../lib/contact-plan.js';
+import { beijingTime } from '../lib/campaign-workflow.js';
 import type { TodayQuery } from '../lib/useTodayQuery.js';
 import './assistant-workflow.css';
 
@@ -25,7 +28,7 @@ export function CommitmentLinks({session}:{session:AssistantSession}){
     const signal=controller.signal;
     setRows(undefined);
     setError('');
-    req<Followup[]>('api/v1/followups?status=open',{signal}).then(items=>{
+    req<Followup[]>(taskListUrl+'&status=open',{signal}).then(items=>{
       if(!signal.aborted)setRows(items.filter(item=>item.status==='open'&&item.due_at)
         .sort((a,b)=>beijingTime(a.due_at).localeCompare(beijingTime(b.due_at))));
     }).catch(e=>{if(!signal.aborted)setError(e instanceof Error?e.message:'承诺读取失败')});
@@ -47,7 +50,7 @@ export function CommitmentLinks({session}:{session:AssistantSession}){
     {!!current.length && <button type="button" onClick={()=>show(today)}>
       <CalendarClock size={16}/>今日承诺 {current.length} 项<ChevronRight size={15}/></button>}
     {next && <button type="button" onClick={()=>show(day(next))}>
-      <CalendarClock size={16}/><span className="truncate">下次{actionLabels[next.action_type]} · {beijingTime(next.due_at)}</span><ChevronRight size={15}/></button>}
+      <CalendarClock size={16}/><span>{conflictsWithPreference(next,next.phone_restriction) ? '需改跟进方式 · '+next.phone_restriction : '下次'+planLabel(next)} · {taskOwners(rows)(next)} · <span className="whitespace-nowrap">{plannedTime(next.due_at)}</span></span><ChevronRight size={15}/></button>}
   </>;
 }
 export function AssistantActions({session,currentId,disabled,query,sendText,canSend}:AssistantActionsProps) {
@@ -61,7 +64,7 @@ export function AssistantActions({session,currentId,disabled,query,sendText,canS
   return <div className="assistant-tools" role="group" aria-label="展业助手">
     {currentId && query.mentions.length<2 && <button disabled={disabled} type="button" onClick={()=>start({mode:'brief',customerId:currentId})}>带入当前客户</button>}
     {person && customerId && <button type="button" disabled={disabled} onClick={()=>start({mode:'brief',customerId})}>
-      {person.name} · 摘要</button>}
+      {person.name} · {customerNumber(customerId)} · 摘要</button>}
     <button type="button" disabled={disabled} onClick={()=>start({mode:'search'})}>{person?'换客户':'查客户'}</button>
     <button type="button" disabled={disabled} onClick={()=>start({mode:'due'})}>未完成承诺</button>
     <button type="button" disabled={disabled || (submittedText && !canSend)}

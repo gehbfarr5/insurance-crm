@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { req } from '../api.js';
+import { plannedTime } from '../lib/task-workflow.js';
+import { clearVerifiedReminder } from '../lib/intake-session.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, inputCls } from '../lib/ui.js';
-import type { AppleDelivery, AppleDeliveryList, AppleDeliveryStatus, AppleDeliveryCategory } from '@insurance-crm/shared';
+import type { IntakeReceipt, AppleDelivery, AppleDeliveryList, AppleDeliveryStatus, AppleDeliveryCategory } from '@insurance-crm/shared';
 import './apple-log.css';
 
 const statuses: Record<AppleDeliveryStatus, string> = {
@@ -17,6 +19,7 @@ const operations: Record<string, string> = {
   create: '新建', update: '更新', delete: '删除', complete: '完成', cancel: '取消', append: '追加',
 };
 const fields: Record<string, string> = {
+  linked_state:'CRM 核对结果', list_id:'列表编号', all_day:'全天',
   title: '标题', body: '正文', description: '日历备注', note: '联系人备注', notes: '备注', desc: '备注',
   start: '开始', end: '结束', status: '状态', completed: '已完成', due_at: '到期', due_date: '到期',
   fullName: '姓名', name: '姓名', phones: '电话', birthday: '生日', address: '地址', company: '单位',
@@ -32,11 +35,19 @@ function display(value: unknown): string {
   if (typeof value === 'object') return Object.entries(value).map(([k,v]) => (fields[k] ?? k) + ' · ' + display(v)).join('\n');
   return String(value);
 }
-function FieldValues({title, data}: {title:string; data?:Record<string,unknown>|null}) {
+function fieldText(key:string, value:unknown, reminder:boolean) {
+  if(reminder && typeof value==='string') {
+    if(key==='status' && (value==='open' || value==='done')) return value==='done'?'已完成':'未完成';
+    if((key==='due_at' || key==='due_date') && Number.isFinite(Date.parse(value))) return plannedTime(value,true);
+    if(key==='linked_state' && (value==='in_sync' || value==='conflict')) return value==='in_sync'?'已核对一致':'其他字段仍需核对';
+  }
+  return display(value);
+}
+function FieldValues({title, data, reminder}: {title:string; data?:Record<string,unknown>|null; reminder:boolean}) {
   const entries = Object.entries(data ?? {});
   if (!entries.length) return null;
   return <section><h4>{title}</h4><dl className="crm-log-fields">{entries.map(([key,value]) =>
-    <div key={key}><dt>{fields[key] ?? key}</dt><dd>{display(value)}</dd></div>)}</dl></section>;
+    <div key={key}><dt>{fields[key] ?? key}</dt><dd>{fieldText(key,value,reminder)}</dd></div>)}</dl></section>;
 }
 const categories: Record<AppleDeliveryCategory,string> = {contacts:'联系人及备注',calendar:'日历及备注',notes:'备忘录',reminders:'提醒事项'};
 type RulesResponse = {
@@ -125,7 +136,10 @@ function AppleLogDialog({id, groupId, initialStatus, onClose}: LogProps & {onClo
       const path = retry ? 'apple-deliveries/' + encodeURIComponent(row.id) + '/retry' : row.reconcile_kind === 'intake'
         ? 'intake/' + encodeURIComponent(row.group_id!) + '/reconcile'
         : 'apple-deliveries/' + encodeURIComponent(row.id) + '/reconcile';
-      await req('api/v1/' + path,{method:'POST',body:'{}'});
+      const response=await req<{items?:IntakeReceipt[]}>('api/v1/' + path,{method:'POST',body:'{}'});
+      if(row.destination==='icloud_reminder' && row.reconcile_kind==='intake' && row.group_id && response?.items) {
+        clearVerifiedReminder(row.group_id,response.items);
+      }
       await reload();
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setChecking(false); }
@@ -154,8 +168,8 @@ function AppleLogDialog({id, groupId, initialStatus, onClose}: LogProps & {onClo
           <dl className="crm-log-fields"><div><dt>目标</dt><dd>{row.target}</dd></div>
             <div><dt>发起人</dt><dd>{row.actor_id}{row.provider ? ' · '+row.provider : ''}</dd></div>
             <div><dt>操作编号</dt><dd>{row.id}</dd></div></dl>
-          <FieldValues title="写入前" data={row.before}/><FieldValues title="拟写内容" data={row.after}/>
-          <FieldValues title="实际读回" data={row.observed}/>
+          <FieldValues reminder={row.destination==='icloud_reminder'} title="写入前" data={row.before}/><FieldValues reminder={row.destination==='icloud_reminder'} title="拟写内容" data={row.after}/>
+          <FieldValues reminder={row.destination==='icloud_reminder'} title="实际读回" data={row.observed}/>
           <h4>执行记录</h4>
           <ol>{row.history.map((attempt,index)=><li key={index}><time dateTime={attempt.at}>{stamp(attempt.at)}</time>
             <span>{statuses[attempt.status] ?? attempt.status}{attempt.message && ' · '+attempt.message}</span></li>)}</ol>

@@ -55,6 +55,7 @@ export type IntakeItem = IntakeItemInput & {
   contact_uid?:string;
   before_contact_fields?:Partial<Record<keyof IntakeContactFields,string|string[]|null>>;
   note_scope?: string;
+  linked_followup?: {id:string; version:number};
 };
 export const intakePreviewInput = z.object({
   provider:agentProvider.optional(),
@@ -98,6 +99,7 @@ export interface CalendarEntry {
 export interface WorkReminder {
   id: string; list_id: string; title: string; notes: string; due_at: string | null;
   completed: boolean; all_day?: boolean | null; editable: boolean; customer_id: string | null; followup_id: string | null;
+  followup_version?: number; priority?: number;
 }
 export interface TodaySource<T> {
   status: 'ready' | 'unavailable'; last_success_at: string | null; message?: string; items: T[];

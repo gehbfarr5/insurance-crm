@@ -22,6 +22,42 @@ function formatYmd(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+export interface DatePopoverRect { left: number; top: number; right: number; bottom: number; }
+export interface DatePopoverViewport { left: number; top: number; width: number; height: number; }
+export interface DatePopoverPlacement {
+  left: number;
+  width: number;
+  top?: number;
+  bottom?: number;
+  maxHeight: number;
+  flipped: boolean;
+}
+
+/** Keep the calendar inside the visual viewport while preserving the trigger edge. */
+export function datePopoverPlacement(
+  anchor: DatePopoverRect,
+  panel: { width: number; height: number },
+  viewport: DatePopoverViewport,
+  margin = 8,
+  gap = 6,
+): DatePopoverPlacement {
+  const width = Math.min(panel.width, Math.max(0, viewport.width - margin * 2));
+  const minLeft = viewport.left + margin;
+  const maxLeft = viewport.left + viewport.width - margin - width;
+  const x = Math.min(Math.max(anchor.left, minLeft), Math.max(minLeft, maxLeft));
+  const below = viewport.top + viewport.height - anchor.bottom - margin - gap;
+  const above = anchor.top - viewport.top - margin - gap;
+  const flipped = panel.height > below && above > below;
+  const available = flipped ? above : below;
+  return {
+    left: x,
+    width,
+    ...(flipped ? { bottom: viewport.top + viewport.height - anchor.top + gap } : { top: anchor.bottom + gap }),
+    maxHeight: Math.max(72, available),
+    flipped,
+  };
+}
+
 function buildMonthCells(year: number, month: number): Array<{ key: string; day: number; outside: boolean }> {
   const firstDow = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -143,6 +179,7 @@ export function DatePickerPopover({
   ariaLabel = '选择日期',
   placeholder = '选择日期',
   showPresets = true,
+  revealOnOpen = false,
 }: {
   value: string;
   onChange: (date: string) => void;
@@ -150,6 +187,7 @@ export function DatePickerPopover({
   ariaLabel?: string;
   placeholder?: string;
   showPresets?: boolean;
+  revealOnOpen?: boolean;
 }) {
   const glideId = useId();
   const today = dayKey(new Date());
@@ -158,6 +196,7 @@ export function DatePickerPopover({
   const parsed = parseYmd(draft || today);
   const [view, setView] = useState({ year: parsed.year, month: parsed.month, dir: 0 });
   const wrapRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const moveFocus = useRef(false);
   const dismiss = () => {
@@ -195,11 +234,65 @@ export function DatePickerPopover({
     };
   }, [open]);
 
+  // In a scrolling detail sheet, an in-flow picker can extend below the
+  // visible actions. Keep the opener and calendar together below its header.
   useLayoutEffect(() => {
-    if (!open || !moveFocus.current) return;
-    moveFocus.current = false;
-    wrapRef.current?.querySelector<HTMLButtonElement>('.ac-dp-grid button[aria-pressed=true]')?.focus();
+    if (!open || !revealOnOpen) return;
+    const reveal=()=>wrapRef.current?.scrollIntoView({block:'nearest',inline:'nearest'});
+    reveal();
+    window.addEventListener('resize',reveal);
+    return ()=>window.removeEventListener('resize',reveal);
+  }, [open, revealOnOpen]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const focusSelected = () => {
+      const active = document.activeElement;
+      if (moveFocus.current || active === trigger.current || !wrapRef.current?.contains(active)) {
+        moveFocus.current = false;
+        wrapRef.current?.querySelector<HTMLButtonElement>('.ac-dp-grid button[aria-pressed=true]')?.focus({ preventScroll: true });
+      }
+    };
+    const frame = window.requestAnimationFrame(focusSelected);
+    return () => window.cancelAnimationFrame(frame);
   }, [draft, open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const position = () => {
+      const wrap = wrapRef.current;
+      const panel = popoverRef.current;
+      if (!wrap || !panel) return;
+      const anchor = wrap.getBoundingClientRect();
+      const visual = window.visualViewport;
+      const viewport: DatePopoverViewport = {
+        left: visual?.offsetLeft ?? 0,
+        top: visual?.offsetTop ?? 0,
+        width: visual?.width ?? window.innerWidth,
+        height: visual?.height ?? window.innerHeight,
+      };
+      const placement = datePopoverPlacement(anchor, { width: panel.offsetWidth || 296, height: panel.offsetHeight || 360 }, viewport);
+      panel.style.position = 'fixed';
+      panel.style.left = `${placement.left}px`;
+      panel.style.width = `${placement.width}px`;
+      panel.style.right = 'auto';
+      panel.style.top = placement.top === undefined ? 'auto' : `${placement.top}px`;
+      panel.style.bottom = placement.bottom === undefined ? 'auto' : `${placement.bottom}px`;
+      panel.style.maxHeight = `${placement.maxHeight}px`;
+    };
+    position();
+    const visual = window.visualViewport;
+    visual?.addEventListener('resize', position);
+    visual?.addEventListener('scroll', position);
+    window.addEventListener('resize', position);
+    window.addEventListener('scroll', position, true);
+    return () => {
+      visual?.removeEventListener('resize', position);
+      visual?.removeEventListener('scroll', position);
+      window.removeEventListener('resize', position);
+      window.removeEventListener('scroll', position, true);
+    };
+  }, [open, view.year, view.month, draft]);
 
   const cells = buildMonthCells(view.year, view.month);
   const monthKey = `${view.year}-${view.month}`;
@@ -237,7 +330,7 @@ export function DatePickerPopover({
       </button>
 
       {open && (
-        <div className="ac-dp-popover" role="dialog" aria-label={ariaLabel}>
+        <div ref={popoverRef} className="ac-dp-popover" role="dialog" aria-label={ariaLabel}>
           <div className="ac-dp-head">
             <button type="button" className="ac-cal-nav-btn" aria-label="上个月" onClick={() => shiftMonth(-1)}>
               <ChevronLeft size={14} strokeWidth={2} />

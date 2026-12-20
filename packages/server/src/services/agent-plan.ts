@@ -1,3 +1,4 @@
+import { phoneRestriction, isFutureCall, conflictsWithPreference } from '@insurance-crm/shared';
 import type { AgentContact, AgentPlan, AgentReceipt, CallResultInput, CampaignListItem, Followup } from '@insurance-crm/shared';
 import { contact } from './agent-customers.js';
 import type { ProposalRecord, Snapshot } from './agent-journal.js';
@@ -9,6 +10,12 @@ function sameDue(a?:string|null,b?:string|null) {
 }
 
 export function validPlan(plan:AgentPlan,detail:Customer360,events:CampaignListItem[],external:boolean) {
+  if (plan.call && isFutureCall(plan.call.occurred_at)) throw new ValidationError('实际通话时间在未来，请改为预约');
+  const restriction = phoneRestriction(detail.customer);
+  if (restriction && plan.call && !plan.call.interaction_id)
+    throw new ValidationError(restriction+'，请从登记通话说明来源后补记');
+  if (restriction && plan.next?.kind==='new' && (conflictsWithPreference(plan.next,restriction) || !plan.next.action_type))
+    throw new ValidationError(restriction+'，请改为合适的跟进方式');
   const members=plan.members??[];
   if(members.length && (!plan.call || plan.call.outcome==='no_answer'))throw new ValidationError('须先核对已接通的原通话才能登记场次答复');
   if(new Set(members.map(m=>m.campaign_id)).size!==members.length)throw new ValidationError('同一场次只能登记一次答复');
@@ -23,6 +30,9 @@ export function validPlan(plan:AgentPlan,detail:Customer360,events:CampaignListI
   if(next.kind!=='new'){
     const original=detail.followups.find(t=>t.id===next.id && t.status==='open');
     if(!original)throw new ValidationError('请重新选择同一客户的未完成待办');
+    if(conflictsWithPreference(original,restriction))
+      throw new ValidationError(restriction+'，请先在待办中核对跟进方式');
+    if(next.kind==='reschedule' && original.icloud_reminder_id)throw new ValidationError('已关联 iCloud，请打开原待办核对提醒后改期');
     if(next.kind==='reschedule' && sameDue(original.due_at,next.due_at))throw new ValidationError('待办时间未变更，请核对原任务');
   }
 }

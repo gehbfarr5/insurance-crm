@@ -1,7 +1,8 @@
-import type { CalendarEntry } from '@insurance-crm/shared';
+import type { CalendarEntry, WorkReminder } from '@insurance-crm/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { readFileSync } from 'node:fs';
 import { WorkCalendar } from '../../components/WorkCalendar.js';
 import { calendarDays, calendarPeriod, calendarTotals, positionCalendarEvents } from '../calendar-layout.js';
 import { dayOffset } from '../today-date.js';
@@ -19,6 +20,11 @@ describe('工作日历',()=>{
   const noop = () => {};
   const props = {anchor:monday,direction:0,readOnly:false,dayAgenda:null,status:'暂未更新',select:noop,onOpen:noop,
     onMode:noop,onCampaign:noop};
+  it('只固定左侧时间轴角标，全天角标随窄屏周表横向滚动',()=>{
+    const css=readFileSync(new URL('../../components/work-calendar.css',import.meta.url),'utf8');
+    expect(css).toContain('.wc-week-head > .wc-corner:first-child,.wc-axis {position:sticky;left:0');
+    expect(css).not.toContain('.wc-corner,.wc-axis {position:sticky;left:0');
+  });
   it('renders seven time lanes and a live time marker with cancellations kept off the axis',()=>{
     vi.useFakeTimers({toFake:['Date']});
     try {
@@ -32,6 +38,19 @@ describe('工作日历',()=>{
       expect(html).toContain('已取消 1 项');
       expect(html).toContain('当天议程');
     } finally { vi.useRealTimers(); }
+  });
+  it('在日历承诺区显示未关联 iCloud 定时提醒并排除已完成项',()=>{
+    const external={id:'external',list_id:'work',title:'给客户回电',notes:'',due_at:monday+'T15:00:00+08:00',
+      completed:false,editable:true,customer_id:null,followup_id:null} as WorkReminder;
+    const done={...external,id:'done',completed:true};
+    const linked={...external,id:'linked',followup_id:'crm-task'};
+    const dayOnly={...external,id:'day-only',title:'准备资料',due_at:monday,all_day:true};
+    const html=renderToStaticMarkup(createElement(WorkCalendar,{...props,mode:'周',days:week,live:true,events:[],
+      reminders:[external,done,linked,dayOnly]}));
+    expect(html).toContain('未关联 iCloud 工作提醒 · 2 项');
+    expect(html).toContain('iCloud · 给客户回电 · 尚未关联 CRM');
+    expect(html).toContain('2026-12-14 全天');
+    expect(html).not.toContain('未关联 iCloud 工作提醒 · 3 项');
   });
   it('renders the seven-column month and no false empty confirmation for an offline calendar',()=>{
     const days=Array.from({length:42},(_,i)=>dayOffset('2026-11-30',i));
@@ -50,6 +69,12 @@ describe('工作日历',()=>{
     expect(days[1].rows[0]).toMatchObject({start:0,end:90,label:'前日续–01:30'});
     expect(days[1].rows[0].event).toBe(crossing);
     expect(calendarTotals(days)).toEqual({scheduled:2,cancelled:0});
+  });
+  it('keeps the next-day marker in month chips for overnight events',()=>{
+    const monthDays = Array.from({length:42},(_,i)=>dayOffset(monday,i));
+    const days = calendarDays(monthDays,[event('overnight',monday+'T23:00:00+08:00',week[1]+'T01:30:00+08:00')]);
+    const html = renderToStaticMarkup(createElement(WorkCalendar,{...props,mode:'月',days:monthDays,live:true,events:[days[0].rows[0].event]}));
+    expect(html).toContain('23:00–次日 会议');
   });
   it('keeps all-day and cancelled events off the timeline and excludes the ending date',()=>{
     const all = event('all','2026-12-12','2026-12-16',{all_day:true});

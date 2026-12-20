@@ -100,7 +100,7 @@ export function BottomToastHost() {
               </div>
             ) : (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5">
-                <span className="font-medium text-[color:var(--foreground)]">{it.text}</span>
+                <span className="min-w-0 break-words font-medium text-[color:var(--foreground)]">{it.text}</span>
                 {it.note && <span className="text-[13px] text-[color:var(--muted-foreground)]">{it.note}</span>}
                 {it.reasonChips && (
                   <span className="flex flex-wrap items-center gap-1.5">
@@ -119,6 +119,7 @@ export function BottomToastHost() {
                 {it.onUndo && (
                   <button
                     type="button"
+                    aria-label={it.undoDescription}
                     onClick={() => undoToast(it.id)}
                     className="touch-action ml-auto inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2.5 text-[13px] font-medium text-[color:var(--primary-soft-fg)] hover:bg-[var(--primary-soft-bg)]"
                   >

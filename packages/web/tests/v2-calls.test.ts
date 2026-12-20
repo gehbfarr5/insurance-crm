@@ -1,11 +1,11 @@
 import { describe, expect, it, afterEach, vi } from 'vitest';
 import { CallResultInputSchema, type DeskCustomer, EMPTY_CALL_STATS, CustomerSchema, phoneRestriction } from '@insurance-crm/shared';
-import { changeCall, decodeQueue, followupRequest, fortnight, newCall, updateQueue, type CallDraft, readLastDesk, saveOrigin, deskStorageKey } from '../src/lib/call-queue.js';
+import { changeCall, decodeQueue, followupRequest, fortnight, isAppointmentDraft, newCall, updateQueue, type CallDraft, readLastDesk, saveOrigin, deskStorageKey } from '../src/lib/call-queue.js';
 import { batchKey, markProgress, nextRow, readAnchor, rememberAnchor, rowState } from '../src/lib/desk-progress.js';
 import { DEFAULT_FILTERS } from '../src/lib/desk-filters.js';
 
-const a={id:crypto.randomUUID(),name:'合成甲',phone:'10000000001'};
-const b={id:crypto.randomUUID(),name:'合成乙',phone:'10000000002'};
+const a={id:crypto.randomUUID(),name:'合成甲',phone:'13800000001'};
+const b={id:crypto.randomUUID(),name:'合成乙',phone:'13800000002'};
 const origin={filters:DEFAULT_FILTERS,offset:50,screening:{id:crypto.randomUUID(),name:'测试批次'}};
 const task=crypto.randomUUID(),member1=crypto.randomUUID(),member2=crypto.randomUUID();
 function composite():CallDraft {
@@ -21,6 +21,24 @@ function row(person:typeof a,tags:string[]=[]):DeskCustomer {
 afterEach(()=>vi.unstubAllGlobals());
 
 describe('通话队列和原名单',()=>{
+  it('预约跨过约定时间仍然是草稿，改为补记须重新选择结果',()=>{
+    vi.useFakeTimers({toFake:['Date']});
+    try {
+      vi.setSystemTime(new Date('2026-12-17T10:00:00+08:00'));
+      const d=changeCall(composite(),{occurred:'2026-12-18T16:30:00+08:00'});
+      expect(isAppointmentDraft(d)).toBe(true);
+      const raw=JSON.stringify([d]);
+      vi.setSystemTime(new Date('2026-12-19T10:00:00+08:00'));
+      const restored=decodeQueue(raw)[0]!;
+      expect(rowState(row(a),{},[restored])).toBe('拟预约');
+      expect(markProgress({},restored,true)).toEqual({});
+      expect(()=>followupRequest({...restored,requestId:crypto.randomUUID()})).toThrow(/预约草稿/);
+      const actual=changeCall(restored,{occurred:'2026-12-18T16:32:00+08:00'});
+      expect(isAppointmentDraft(actual)).toBe(false);
+      expect(actual.outcome).toBe('');
+      expect(actual.summary).toBe(d.summary);
+    } finally {vi.useRealTimers()}
+  });
   it('挂起甲，乙未接，重载再回甲，原草稿不被覆盖',()=>{
     const first=composite(),second=newCall(b,'no_answer',origin);
     const q=updateQueue([first],second.id,second);
@@ -37,7 +55,7 @@ describe('通话队列和原名单',()=>{
     expect(changed.person).toEqual(b);
     expect(changed.summary).toBe('');
     for(const k of ['members','next','interactionId','annotation','requestId'] as const)expect(changed[k]).toBeUndefined();
-    expect(changeCall(original,{person:{...a,phone:'10000000003'}}).interactionId).toBeUndefined();
+    expect(changeCall(original,{person:{...a,phone:'13800000003'}}).interactionId).toBeUndefined();
     expect(changeCall(original,{occurred:'2026-12-12T01:01:00.000Z'}).interactionId).toBeUndefined();
     expect(changeCall({...original,pending:true},{person:b}).person).toEqual(a);
   });
@@ -61,7 +79,7 @@ describe('通话队列和原名单',()=>{
     expect(withTask.next).toMatchObject({due_at:'2026-12-14'});
   });
   it('原名单第 38 位起暂停、无号、待补录均跳过；拒绝过某一场仍可继续',()=>{
-    const rows=Array.from({length:100},(_,k)=>row({id:String(k+1),name:'演示',phone:'1000000'+String(k+1).padStart(4,'0')}));
+    const rows=Array.from({length:100},(_,k)=>row({id:String(k+1),name:'演示',phone:'1380000'+String(k+1).padStart(4,'0')}));
     rows[38]!.tags=['仅微信'];rows[39]!.primary_phone=null;rows[41]!.ever_rejected=true;
     const drafts=[newCall({id:'41',name:'演示'})];
     expect(nextRow(rows,'38',{},drafts)?.id).toBe('42');

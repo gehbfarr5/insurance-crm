@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {describe,expect,it,vi} from 'vitest';
 import {
   activeTasks,beijingTime,dateFromForm,dueAt,eventBinding,eventKey,groupMember,
-  matchMember,mayNeedNotice,nextTask,rosterSearch,scopeChanged,type Member,
+  matchMember,mayNeedNotice,nextTask,replySlot,rosterSearch,scopeChanged,type Member,
 } from '../src/lib/campaign-workflow.js';
 import { CampaignRoster } from '../src/components/CampaignRoster.js';
 import { MemberReview } from '../src/components/MemberReview.js';
@@ -37,6 +37,32 @@ describe('CRM 2.0 场次、追踪和待办',()=>{
     expect(roster.match(/>补充说明</g)).toHaveLength(3);
     expect(roster).not.toMatch(/加入客户|编辑邀约|记会后沟通|记未到场/);
     expect(save).not.toHaveBeenCalled();
+  });
+  it('会前只展示邀约入口，改期旧答复和通知均不计入明确答应',()=>{
+    const moved:Member={...member,invite_reply:null,notified_at:stamp,prior_acceptances:[
+      {event_date:stamp,changed_at:stamp,quote:'原下午三点可以'}]};
+    const future={...campaign,event_date:new Date(Date.now()+9*86400_000).toISOString(),members:[moved]};
+    const roster=renderToStaticMarkup(<CampaignRoster campaign={future} campaigns={[future]} busy={false} readOnly={false}
+      onSaveMember={vi.fn()} onAttendance={vi.fn()} onCustomer={noop} onUnauthorized={noop} onSelect={noop} reload={async()=>{}} issue=""/>);
+    expect(roster).toContain('编辑邀约');
+    expect(roster).toContain('新时间待确认 1 人');
+    expect(roster).toContain('原下午三点可以');
+    expect(roster).not.toMatch(/记会后沟通|记未到场|记到场/);
+    expect(groupMember(moved)).toBe('invited');
+    for (const key of ['notified','unknown','reconfirm'] as const) expect(matchMember(moved,key)).toBe(true);
+    for (const key of ['pending','accepted'] as const) expect(matchMember(moved,key)).toBe(false);
+    expect(matchMember({...moved,invite_reply:'accepted'},'reconfirm')).toBe(false);
+  });
+  it('两通电话分别指向原时段和当前时段，不给缺少证据的旧记录补造日期',()=>{
+    const m={...member,reply_interaction_id:'new',prior_acceptances:[
+      {event_date:'2026-12-26T06:00:00Z',quote:'周一再确认',changed_at:stamp,interaction_id:'old'}]};
+    const current={...campaign,event_date:'2026-12-26T05:00:00Z',members:[m]};
+    const html=renderToStaticMarkup(<CampaignRoster campaign={current} campaigns={[current]} busy={false} readOnly={false}
+      onSaveMember={vi.fn()} onAttendance={vi.fn()} onCustomer={noop} onUnauthorized={noop} onSelect={noop} reload={async()=>{}} issue=""/>);
+    expect(html).toContain('查看答复通话 · 原时段 2026-12-26 14:00');
+    expect(html).toContain('查看答复通话 · 当前时段 2026-12-26 13:00');
+    expect(replySlot(m,'unrelated',current.event_date)).toBe('本次答复');
+    expect(replySlot({...m,invite_reply:'declined'},'new',current.event_date)).toBe('本次答复');
   });
   it('保留日期精度，不把零点误作未定时间',()=>{
     expect(dueAt('','')).toBeNull();

@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
+import { conflictsWithPreference } from '@insurance-crm/shared';
 import type {
-  CalendarEntry, Followup, TodayInsights, TodayResult, TodayScreeningFilters, WorkReminder,
+  CalendarEntry, TodayInsights, TodayResult, TodayScreeningFilters,
 } from '@insurance-crm/shared';
 import { req } from '../api.js';
 import { useTodayData, useWeekPreview, type PartFreshness } from '../lib/useTodayData.js';
@@ -12,17 +13,20 @@ import {
 
 import { TaskWorkspace } from './TaskWorkspace.js';
 import { workNotes } from '../lib/note-workflow.js';
-import { beijingTime, rescheduledDue } from '../lib/campaign-workflow.js';
+import { beijingTime } from '../lib/campaign-workflow.js';
+import { changeCrmTask } from '../lib/task-actions.js';
+import { workTasks, taskLock, plannedTime, taskDifference, taskPriorities, type TaskRow } from '../lib/task-workflow.js';
 import { type TodayDetail as Detail, type TodayLocation } from '../lib/workspace-navigation.js';
-import { pushToast } from '../lib/toast-bus.js';
-import { DatePickerPopover } from './DatePicker.js';
+import { TaskSchedule, TaskSource } from './TaskSchedule.js';
 import { Segmented } from './Motion.js';
+import { ChannelConflict } from './TaskSchedule.js';
 import { WorkCalendar } from './WorkCalendar.js';
 import { TaskCheck } from './TaskCheck.js';
 import { RecentWorkPanel } from './RecentWorkPanel.js';
 
 import { TodayDetail } from './TodayDetail.js';
 import type { CareRecipient } from '../lib/useTodayQuery.js';
+import { pendingReminderDrafts } from '../lib/intake-session.js';
 import type { IntakeStart } from './IntakePanel.js';
 import './today-workspace.css';
 
@@ -52,16 +56,6 @@ function dueTime(value: string | null) {
 function taskGroup(due: string | null, done: boolean, today: string) {
   return done ? '已完成' : !due ? '未定日期' : due < today ? '逾期' : due === today ? '今天' : '以后';
 }
-type TaskRow = {
-  id: string;
-  title: string;
-  due: string | null;
-  done: boolean;
-  person: string | null;
-  crm?: Followup;
-  native?: WorkReminder;
-};
-
 function sourceStatus({ state, updatedAt, partial, updating }: PartFreshness, name: string) {
   if (state === 'live') return null;
   const inProgress = state === 'loading' || updating;
@@ -126,9 +120,10 @@ export function TodayPage({
   const num = view !== 'calendar' ? 21 : mode === '月' ? 42 : mode === '周' ? 7 : 1;
   const end = offset(begin, num);
   const days = Array.from({ length: num }, (_, i) => offset(begin, i));
+  const calendarCustomer = view === 'calendar' ? location.customerId : undefined;
   const setAnchor = (date: string, dir = 0) => {
     setCalDir(dir);
-    onViewChange({ view: 'calendar', date, mode });
+    onViewChange({ view: 'calendar', date, mode, customerId:calendarCustomer });
   };
   const openDay = (date: string) => onView({ view: 'calendar', date, mode: '日' });
   const filter = view === 'tasks' ? location.filter ?? '未完成' : '未完成';
@@ -136,7 +131,12 @@ export function TodayPage({
   const [saveError, setSaveError] = useState('');
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
-  const [nextDue, setNextDue] = useState<{ id: string; date: string } | null>(null);
+  const [pendingReminder,setPendingReminder]=useState(()=>pendingReminderDrafts());
+  useEffect(()=>{
+    const reload=()=>setPendingReminder(()=>pendingReminderDrafts());
+    window.addEventListener('crm:intake-draft-changed',reload);
+    return ()=>window.removeEventListener('crm:intake-draft-changed',reload);
+  },[]);
   const [careFilter, setCareFilter] = useState<'all' | 'birthday' | 'policy_anniversary'>('all');
   const [careLimit,setCareLimit] = useState(5);
   const [insightsError,setInsightsError] = useState(false);
@@ -165,7 +165,6 @@ export function TodayPage({
   }, [active, liveSource, onSource]);
   useLayoutEffect(() => {
     if (detailOrigin.current?.detail === detail && detailOrigin.current) detailOrigin.current.pointer = false;
-    if (!active || !detail) setNextDue(null);
     // A direct result from the assistant or search returns to another workspace.
     // The hidden TodayPage keeps its last detail, but its dialog is already gone.
     if (readOnly) afterClose.current = null;
@@ -189,21 +188,9 @@ export function TodayPage({
     } else onIntake(start);
   };
 
-  const original = source?.reminders.items ?? [];
-  const nativeIds = new Set(original.map(t => t.id));
-  const linkedIds = new Set(original.flatMap(t => t.followup_id ? [t.followup_id] : []));
-  const tasks: TaskRow[] = [
-    ...original.map(t => ({
-      id: 'apple:' + t.id, title: t.title, due: t.due_at, done: t.completed, person: t.customer_id, native: t,
-    })),
-    ...serverTasks.filter(t => !linkedIds.has(t.id) &&
-      !(t.icloud_reminder_id && nativeIds.has(t.icloud_reminder_id)) && t.status !== 'cancelled')
-      .map(t => ({
-        id: 'crm:' + t.id, title: t.title, due: t.due_at, done: t.status === 'done', person: t.customer_id, crm: t,
-      })),
-  ];
+  const tasks = workTasks(serverTasks,source?.reminders.items ?? []);
   tasks.sort((a, b) => Number(a.done) - Number(b.done) || dueTime(a.due) - dueTime(b.due) ||
-    a.title.localeCompare(b.title, 'zh-CN'));
+    a.title.localeCompare(b.title, 'zh-CN') || a.id.localeCompare(b.id));
   const groups: Record<ReturnType<typeof taskGroup>, TaskRow[]> = {
     逾期: [], 今天: [], 以后: [], 未定日期: [], 已完成: [],
   };
@@ -235,50 +222,53 @@ export function TodayPage({
   const nextEvent = summary?.next;
   const notes = workNotes(memos, appleNotes);
 
-  function taskFresh(task: TaskRow) {
-    return !readOnly && (task.native ? freshness.reminders : freshness.tasks).state === 'live';
+  function locked(task:TaskRow) {
+    return taskLock(task,!readOnly && freshness.tasks.state==='live',!readOnly && freshness.reminders.state==='live');
   }
 
-  function nativeTask(task: TaskRow, status: 'done' | 'open', dueDate: string | null) {
-    if (!task.native?.editable || !taskFresh(task)) return;
+  function nativeTask(task: TaskRow, status: 'done' | 'open', dueDate?: string | null) {
+    if (!task.native || locked(task)) return;
     startIntake({
-      provider: 'manual',
-      text: (status === 'done' ? '完成' : '改期') + ' iCloud 原提醒「' + task.title + '」',
+      provider:'manual',
+      reminderAction:{original:task.native,owner:task.owner},
+      text: (status==='done'?'完成':task.done?'恢复':'改期')+' iCloud 原提醒「'+task.title+'」'+
+        (task.crm?'，读回后更新同一条 CRM 待办。':''),
       item: {
-        destination: 'icloud_reminder', operation: 'update', target_id: task.native.id, title: task.title,
-        body: task.native.notes, status, due_at: dueDate,
-        ...(task.person ? { customer_id: task.person } : {}),
+        // Preview reads the original title and notes. Send only the intended change.
+        destination:'icloud_reminder', operation:'update', target_id:task.native.id,
+        ...(dueDate!==undefined?{due_at:dueDate}:{status}),
+        ...(task.person ? {customer_id:task.person} : {}),
       },
     });
   }
 
-  async function changeCrm(task: TaskRow, status: 'done' | 'open', dueDate?: string) {
-    if (!taskFresh(task) || !task.crm || task.crm.icloud_reminder_id || lock.current) return;
-    lock.current = true;
+  async function changeCrm(task: TaskRow, change: Parameters<typeof changeCrmTask>[2]) {
+    if (locked(task) || !task.crm || task.native || lock.current) return;
+    lock.current=true;
     setBusy(true);
     setSaveError('');
     try {
-      const next = dueDate ? rescheduledDue(dueDate, task.due) : undefined;
-      const result = await req<Followup>('api/v1/followups/' + task.crm.id, {
-        method: 'PATCH', body: JSON.stringify({
-          expected_version: task.crm.version, destination: 'crm_only', status,
-          ...(next ? { due_at: next } : {}),
-        }),
-      });
-      const read = await req<Followup[]>('api/v1/followups?customer_id=' + task.crm.customer_id);
-      if (!read.some(row => row.id === result.id && row.id === task.crm?.id && row.status === status &&
-          row.version === result.version && (!next || beijingTime(row.due_at) === beijingTime(next)))) {
-        throw new Error('原待办尚未读回，请刷新核对。');
-      }
-      refresh();
-      onSaved?.();
-      pushToast({ text: status === 'done' ? '已完成 CRM 待办' : next ? 'CRM 待办已改期' : 'CRM 待办已恢复', durationMs: 2800 });
+      await changeCrmTask(task.crm,task.owner!,change,()=>{refresh();onSaved?.()});
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
-    } finally {
-      lock.current = false;
-      setBusy(false);
+      refresh();
+    } finally {lock.current=false;setBusy(false)}
+  }
+
+  function toggleTask(task:TaskRow) {
+    const status=task.done?'open':'done';
+    if(task.native) return nativeTask(task,status);
+    const trigger=document.activeElement;
+    if(trigger?.matches('.crm-task-check')) {
+      const area=trigger.closest('.task-workspace, .today-rows');
+      const buttons=Array.from(area?.querySelectorAll<HTMLButtonElement>('.today-task-row .today-result-row')??[]);
+      const index=buttons.findIndex(b=>b.parentElement===trigger.parentElement);
+      // Focus the adjacent task's details, never its destructive action.
+      const neighbor=buttons[index+1]??buttons[index-1]??area?.querySelector<HTMLButtonElement>('.task-actions button');
+      neighbor?.focus({preventScroll:true});
+      neighbor?.scrollIntoView({block:'nearest',inline:'nearest'});
     }
+    void changeCrm(task,{status});
   }
 
   const eventRow = (event: CalendarEntry, dated = false) => <li key={eventKey(event)}>
@@ -293,19 +283,26 @@ export function TodayPage({
   function taskRow(task: TaskRow) {
     const due = dueDay(task.due);
     const group = taskGroup(due, task.done, today);
-    const caption = !due || due === today ? group : dayLabel(due, shortDate);
-    const exactTime = task.due && task.due.length > 10 && !task.native?.all_day ? ' ' + clock(task.due) : '';
+    const reason=locked(task) || (pendingReminder(task.native)?'原写入待核对，点开继续':'');
+    const difference=taskDifference(task);
+    const priority=task.crm && taskPriorities[task.crm.priority];
+    const sourceLabel=task.native || task.crm?.icloud_reminder_id ? 'iCloud 提醒事项' : 'CRM 待办';
+    const label=[task.title,task.owner,priority,plannedTime(task.due),difference].filter(Boolean).join(' · ');
     return <li className="today-task-row" key={task.id}>
-      <TaskCheck
-        done={task.done} disabled={!taskFresh(task) || busy || Boolean(task.native && !task.native.editable) || Boolean(task.crm?.icloud_reminder_id && !task.native)}
-        label={(task.done ? '已完成：' : task.native ? '预览完成原提醒：' : '完成 CRM 待办：') + task.title}
-        onComplete={() => task.native ? nativeTask(task, 'done', task.due) : void changeCrm(task, 'done')}
-      />
-      <button className="today-result-row" onClick={trigger => openDetail({ kind: 'task', id: task.id }, trigger)}>
-        <span><strong>{task.title}</strong><small>{task.native ? 'iCloud 提醒事项' : 'CRM 待办'}{exactTime}</small></span>
-        <span className="today-tag" data-tone={group === '逾期' ? 'amber' : undefined}>
-          {group === '逾期' || task.done ? group : caption}
+      <TaskCheck done={task.done} disabled={busy} locked={reason}
+        label={label} native={!!task.native} onToggle={()=>toggleTask(task)}/>
+      <button className="today-result-row" onClick={trigger=>openDetail({kind:'task',id:task.id},trigger)}>
+        <span>
+          <strong>{task.title}</strong>
+          {task.owner && <small className="task-owner">{task.owner} · <b data-priority={task.crm?.priority}>{priority}</b></small>}
+          <small>{plannedTime(task.due)} · {sourceLabel}</small>
+          {task.crm && !task.done && conflictsWithPreference(task.crm,task.crm.phone_restriction) &&
+            <small className="task-lock-reason">需改跟进方式 · {task.crm.phone_restriction}</small>}
+          {reason && <small className="task-lock-reason">{reason}</small>}
+          {difference && <small className="task-lock-reason">{difference}</small>}
+          {!difference && !reason && task.crm?.sync_state==='conflict' && <small className="task-lock-reason">其他字段仍需核对</small>}
         </span>
+        <span className="today-tag" data-tone={group==='逾期'?'amber':undefined}>{group}</span>
       </button>
     </li>;
   }
@@ -328,7 +325,7 @@ export function TodayPage({
     {sourceStatus(freshness.reminders, 'iCloud 工作提醒')}
     {sourceStatus(freshness.tasks, 'CRM 待办')}
   </>;
-  const saveFailure = saveError && <p role="alert" className="today-error">待办保存失败 · {saveError}</p>;
+  const saveFailure = saveError && <p role="alert" className="today-error">待办需核对 · {saveError}</p>;
 
   function detailContent(selection: Detail): { title: string; body: ReactNode } {
     if (selection.kind === 'event') {
@@ -353,34 +350,44 @@ export function TodayPage({
       </> };
     }
     if (selection.kind === 'task') {
-      const task = tasks.find(item => item.id === selection.id || (item.native?.followup_id && selection.id === "crm:"+item.native.followup_id));
+      const task = tasks.find(item=>item.id===selection.id || (item.crm && selection.id==='crm:'+item.crm.id));
       if (task) {
-        const date = nextDue?.id === task.id ? nextDue.date : dueDay(task.due) ?? '';
-        const linked = task.crm?.icloud_reminder_id && !task.native;
-        return { title: task.title, body: <>
-          <p className="today-meta">{task.native ? 'iCloud 提醒事项' : 'CRM 待办'} · {taskGroup(dueDay(task.due), task.done, today)}
-            {task.due && ' · ' + dayLabel(dueDay(task.due)!, fullDate)}
-            {task.due && task.due.length > 10 && !task.native?.all_day && ' ' + clock(task.due) + ' 北京时间'}</p>
-          {!taskFresh(task) && <p className="today-meta">原任务尚未核实，暂时只读。</p>}
-          {(task.native?.notes || task.crm?.notes) && <p className="today-detail-text">{task.native?.notes ?? task.crm?.notes}</p>}
-          {linked && <p className="today-meta">原 iCloud 提醒尚未读到，完成或改期需先核对原项。</p>}
+        const {crm,native}=task;
+        const reason=locked(task);
+        const sourceLabel=native || crm?.icloud_reminder_id?'iCloud 提醒事项':'CRM 待办';
+        const pending=pendingReminder(native);
+        const difference=taskDifference(task);
+        return { title:task.title, body:<>
+          {crm && <p className="task-detail-owner">{task.owner} · <b data-priority={crm.priority}>{taskPriorities[crm.priority]}</b></p>}
+          <p>计划 {plannedTime(task.due,true)}</p>
+          <p className="today-meta">{sourceLabel} · {taskGroup(dueDay(task.due),task.done,today)}
+            {crm && ' · 创建 '+beijingTime(crm.created_at)}
+            {crm?.completed_at && ' · CRM 完成 '+beijingTime(crm.completed_at)}</p>
+          {difference && <p className="workflow-warn">{difference}。{!pending && '如有中断的写入，请到「待核对」查看回执。'}</p>}
+          {!difference && native && crm?.sync_state==='conflict' && <p className="workflow-warn">
+            当前计划和完成状态一致，其他字段仍需核对。本次操作不会覆盖 CRM 标题和备注。
+          </p>}
+          {crm?.notes && <p className="today-detail-text">{crm.notes}</p>}
+          {native?.notes && native.notes!==crm?.notes && <p className="today-detail-text">{native.notes}</p>}
+          {crm && <ChannelConflict task={crm} busy={busy||readOnly||!!pending||!!reason} onChange={()=>void changeCrm(task,{wechat:true})}/>}
+          {crm && <TaskSource key={crm.id} task={crm} disabled={readOnly}/>}
+          {pending && !readOnly ? <p className="today-meta">这条提醒还有一笔写入待核对。打开原回执不会重复提交。</p>
+            : reason ? <p className="today-meta">{reason}，暂不能完成、恢复或改期。
+            {!readOnly && <button className="crm-link" disabled={refreshing} onClick={refresh}>重新核对</button>}
+          </p> : <p className="today-meta">{native
+              ? crm?'先预览 iCloud 原提醒，确认并读回后更新关联 CRM 待办的相应状态或时间。':'仅修改 iCloud 原提醒，确认前可预览。'
+              :'仅修改这条 CRM 待办。'}</p>}
           {saveFailure}
           <div className="today-detail-actions">
-            {task.person && <button className="crm-control" disabled={readOnly} onClick={() => onCustomer(task.person!)}>原客户</button>}
-            {task.native && !task.native.editable && <p className="today-meta">原提醒只读。</p>}
-            {task.done && task.crm && !linked && <button className="crm-control" disabled={!taskFresh(task) || busy}
-              onClick={() => void changeCrm(task, 'open')}>恢复为未完成</button>}
-            {!task.done && !linked && (!task.native || task.native.editable) && <>
-              <DatePickerPopover
-                value={date}
-                disabled={!taskFresh(task) || busy}
-                ariaLabel="新到期日期"
-                onChange={(next) => setNextDue({ id: task.id, date: next })}
-              />
-              <button className="crm-control" disabled={!taskFresh(task) || !date || busy || date===dueDay(task.due)}
-                onClick={() => task.native ? nativeTask(task, 'open', rescheduledDue(date, task.due, task.native.all_day)) : void changeCrm(task, 'open', date)}>改期</button>
-            </>}
+            {task.person && <button className="crm-control" disabled={readOnly} onClick={()=>onCustomer(task.person!)}>原客户</button>}
+            {pending && !readOnly && <button className="crm-control" disabled={busy} onClick={()=>startIntake({resume:pending})}>继续核对原写入</button>}
+            {!pending && !reason && <button className="crm-control" disabled={busy} onClick={()=>toggleTask(task)}>
+              {task.done ? (native?'预览恢复原提醒':'恢复为未完成') : (native?'预览完成原提醒':'标记完成')}
+            </button>}
           </div>
+          {!pending && !reason && !task.done && !(crm && conflictsWithPreference(crm,crm.phone_restriction) && !native) && <TaskSchedule key={task.id+':'+task.due+':'+crm?.version}
+            task={crm ?? undefined} due={task.due} busy={busy} native={!!native} popover
+            onSave={due=>native?nativeTask(task,'open',due):void changeCrm(task,{due_at:due})}/>}
         </> };
       }
     } else {
@@ -733,13 +740,18 @@ export function TodayPage({
     </Suspense>}
     {view === 'tasks' && <TaskWorkspace groups={groups} filter={filter} filtered={filtered} renderTask={taskRow}
       onFilter={value => onViewChange({view:'tasks', filter:value})} sources={taskSources} ready={tasksReady}
-      readOnly={readOnly} onSave={() => {refresh();onSaved?.()}} onIntake={startIntake} />}
+      readOnly={readOnly} onSave={() => {refresh();onSaved?.()}} onIntake={startIntake}
+      onOpenTask={id=>onView({...location,detail:{kind:'task',id:'crm:'+id}})}/>}
     {view === 'calendar' && <WorkCalendar
+      commitments={serverTasks} tasksLive={freshness.tasks.state==='live'}
+      reminders={source?.reminders.items ?? []} remindersLive={freshness.reminders.state==='live'}
+      customerId={calendarCustomer}
+      onTask={(id,event)=>openDetail({kind:'task',id:'crm:'+id},event)}
       days={days} anchor={anchor} mode={mode} direction={calDir} events={events} readOnly={readOnly}
       live={freshness.calendar.state==='live'} status={sourceStatus(freshness.calendar,'iCloud 工作日历')}
       dayAgenda={agenda} select={setAnchor} onCampaign={()=>onCampaign()}
       onOpen={(event,trigger)=>openDetail({kind:'event',event},trigger)}
-      onMode={(mode,date)=>{setCalDir(0);onViewChange({view:'calendar',date,mode})}}
+      onMode={(mode,date)=>{setCalDir(0);onViewChange({view:'calendar',date,mode,customerId:calendarCustomer})}}
     />}
     {visibleDetail && <TodayDetail title={visibleDetail.title} onClose={onBack} trigger={origin?.trigger ?? null}
       pointer={origin?.pointer ?? false}>{visibleDetail.body}</TodayDetail>}

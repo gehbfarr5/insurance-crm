@@ -59,6 +59,15 @@ it('manual read mode keeps supported templates local and never sends ambiguous t
   await expect(ask('筛选白云区总保费 5 万以上、近 7 天没外呼的客户')).resolves.toMatchObject({
     kind:'screening',filters:{address_query:'白云区',min_premium:50000,call_filter:'exclude_7d'},
   });
+  await expect(ask('筛选近七天没有电话记录的客户')).resolves.toMatchObject({
+    kind:'screening',filters:{call_filter:'exclude_7d'},
+  });
+  await expect(ask('筛白云区总保费 5 万以上、近 7 天没有电话记录的客户')).resolves.toMatchObject({
+    kind:'screening',filters:{address_query:'白云区',min_premium:50000,call_filter:'exclude_7d'},
+  });
+  await expect(ask('筛 40-55 岁、保费 10 万以上且没有电话记录的客户')).resolves.toMatchObject({
+    kind:'screening',filters:{min_age:40,max_age:55,min_premium:100000,call_filter:'never_called'},
+  });
   await expect(ask('筛 34-50 岁、保费 12 万以上且从未外呼的客户')).resolves.toMatchObject({
     kind:'screening',filters:{min_age:34,max_age:50,min_premium:120000,call_filter:'never_called'},
   });

@@ -1,0 +1,47 @@
+b[data-priority] { font-size: 12px; font-weight: 500; }
+b[data-priority="high"] { color: light-dark(#994e00, #fbbf24); font-weight: 650; }
+.task-time-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(145px,100%),1fr));
+  align-items: end;
+  gap: 8px 12px;
+  min-inline-size: 0;
+}
+.task-time-fields > label, .task-time-fields > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+.task-time-fields > div:has(.ac-dp-popover) { grid-column: 1 / -1; }
+.task-time-fields input { min-width: 0; width: 100%; }
+.task-time-fields > .crm-link { justify-self: start; min-height: 36px; }
+.task-schedule, .task-existing {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.task-schedule { margin-top: 10px; }
+.task-save-status { padding: 8px; border-radius: 6px; background: var(--success-bg); color: var(--foreground); }
+.task-existing { border-top: 1px solid var(--border); padding-block: 12px; }
+.task-existing p, .task-schedule p { margin: 0; }
+.task-source { font-size: 13px; overflow-wrap: anywhere; }
+.task-source blockquote {
+  border-inline-start: 2px solid var(--border);
+  margin: 6px 0;
+  padding-inline-start: 10px;
+  color: var(--foreground);
+  white-space: pre-wrap;
+}
+.task-source > .crm-link { min-height: 34px; }
+.task-schedule .crm-actions, .task-existing .crm-actions { flex-wrap: wrap; }
+
+.schedule-review { display:grid; gap:5px; font-size:12.5px; line-height:1.6; padding:9px 0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; color:var(--muted-foreground); }
+.schedule-review[data-warning] { padding:11px; border:1px solid var(--border); border-inline-start:3px solid #bd802a; background:color-mix(in srgb, #e8a538 10%,var(--background)); border-radius:9px; color:var(--foreground); }
+.schedule-review strong { font-size:13px; font-weight:600; }
+.schedule-review p { margin:0; white-space:normal; }
+.schedule-review label { display:flex !important; flex-direction:row !important; align-items:flex-start; gap:7px; padding:6px 0; cursor:pointer; }
+.schedule-review input[type=checkbox] { flex:none; margin-top:3px; width:16px; height:16px; accent-color:var(--primary); }

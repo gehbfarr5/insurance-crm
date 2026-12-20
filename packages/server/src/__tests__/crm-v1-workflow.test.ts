@@ -31,7 +31,7 @@ describe.each(stores)('CRM V1 %s workflow', storage => {
   afterAll(async () => { await h?.close(); });
 
   async function customer() {
-    const result = await h.store.createCustomer({name:'合成客户 '+randomUUID().slice(0,8),source_type:'manual'},actor);
+    const result = await h.store.createCustomer({name:'合成客户 '+randomUUID().slice(0,8), primary_phone: '135'+String(Math.floor(Math.random()*1e8)).padStart(8,'0'),source_type:'manual'},actor);
     if (!result.created) throw new Error('合成夹具应为新增客户');
     return result.customer.id;
   }
@@ -87,7 +87,7 @@ describe.each(stores)('CRM V1 %s workflow', storage => {
 
   it('protects scoped attendance and reads corrections and the original followup from the same member',async () => {
     const c=await customer(), other=await customer();
-    const campaign=await h.store.createCampaign({request_id:randomUUID(),name:'合成现场记录'},actor);
+    const campaign=await h.store.createCampaign({request_id:randomUUID(),name:'合成现场记录',event_date:new Date(Date.now()-3600_000).toISOString()},actor);
     const member=await h.store.updateCampaignMember(campaign.id,c,{stage:'screened_in',round2_notes:'旧版原文'},actor);
     const path='/api/v1/campaigns/'+campaign.id+'/members/'+c;
     const mark=(payload:object)=>h.app.inject({method:'PUT',url:path+'/attendance',headers,payload});

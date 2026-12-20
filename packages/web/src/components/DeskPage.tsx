@@ -1,5 +1,7 @@
 import { phoneRestriction } from '@insurance-crm/shared';
-import { deskStorageKey, saveOrigin, type CallDraft } from '../lib/call-queue.js';
+import { deskStorageKey, isAppointmentDraft, saveOrigin, type CallDraft } from '../lib/call-queue.js';
+import { beijingTime } from '../lib/campaign-workflow.js';
+import { customerNumber } from '../lib/customer-identity.js';
 import type { CallProgress } from '../lib/useCallQueue.js';
 import { batchKey, directDial, readAnchor, readAnchorPosition, rememberAnchor, markProgress, readProgress, rowState, nextRow } from '../lib/desk-progress.js';
 import { DeskBatch } from './DeskBatch.js';
@@ -27,7 +29,7 @@ export function DeskPage({
   location, listRef, onListReady, customerId, onCustomer, onCloseCustomer, onListChange, onScreening,
   entryId, standalone, profileDrafts, backToLive,
   onToast,
-  onUnauthorized, active, onOpenMemo, onCalendar, onCampaign, onCall, onDial, onCancelDial, revision,
+  onUnauthorized, active, onOpenMemo, onCalendar, onOpenTask, onCampaign, onCall, onDial, onCancelDial, revision,
 }: {
   callDrafts: CallDraft[];
   onResume: (d:CallDraft)=>void;
@@ -47,7 +49,7 @@ export function DeskPage({
   profileDrafts: Map<string, ProfileDraft>;
   backToLive: boolean;
   active:boolean; revision:number;
-  onOpenMemo:(person:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
+  onOpenMemo:(person:PersonRef)=>void; onCalendar:()=>void; onOpenTask?:(id:string)=>void; onCampaign:(id:string)=>void;
   onCancelDial:()=>void;
   onCall:(c:PersonRef | null,outcome?:QuickOutcome,cursor?:CallDraft['cursor'])=>void;
   onDial:(c:PersonRef,cursor?:CallDraft['cursor'])=>boolean;
@@ -405,6 +407,10 @@ export function DeskPage({
 
   // Keep the tab order in sync with the visual order without remounting the filter editor.
   const mobile = useMobileDesk();
+  // The table has more fields than a phone can present without a second
+  // horizontal scroll surface. Keep the compact customer cards as the only
+  // mobile presentation and retain the full table for desktop workflows.
+  const effectivePresentation = mobile ? 'list' : presentation;
   const columns = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const menu = columns.current;
@@ -431,7 +437,7 @@ export function DeskPage({
       window.removeEventListener('keydown', dismiss);
       window.removeEventListener('crm:back', dismiss);
     };
-  }, [active, detailOpen, presentation]);
+  }, [active, detailOpen, effectivePresentation]);
   const counts = <div key="counts" className="v2-view-counts" aria-label="客户工作概览">
     {([['all','符合条件'],['overdue','已逾期'],['today','今日跟进'],['next_week','下周联系']] as const).map(([key,label])=>
       <button key={key} type="button" aria-pressed={filters.view===key}
@@ -460,16 +466,16 @@ export function DeskPage({
   />;
 
   return (
-    <div ref={scopeRef} className="crm-desk flex min-h-0 flex-1 flex-col bg-[var(--background)]">
-      <div className="flex min-h-0 flex-1 flex-col" hidden={showDetail}>
+    <div ref={scopeRef} className="crm-desk flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--background)]">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col" hidden={showDetail}>
         <div className="crm-desk-header">
           <h1 className="sr-only">客户</h1>
           <div className="crm-actions">
             <div className="crm-segmented" aria-label="客户显示方式">
-              <button aria-pressed={presentation==='table'} className="crm-choice" onClick={()=>setPresentation('table')}>表格</button>
-              <button aria-pressed={presentation==='list'} className="crm-choice" onClick={()=>setPresentation('list')}>列表</button>
+              {!mobile && <button aria-pressed={effectivePresentation==='table'} className="crm-choice" onClick={()=>setPresentation('table')}>表格</button>}
+              <button aria-pressed={effectivePresentation==='list'} className="crm-choice" onClick={()=>setPresentation('list')}>列表</button>
             </div>
-            {presentation==='table'&&<details ref={columns} className="v2-columns">
+            {effectivePresentation==='table'&&<details ref={columns} className="v2-columns">
               <summary className={btn}>显示列</summary><div>
                 <button className={btn} onClick={()=>showColumns(['总保费','沟通感受'])}>连续邀约</button>
                 <button className={btn} onClick={()=>showColumns(['快捷登记','居住地区'])}>服务回访</button>
@@ -482,10 +488,13 @@ export function DeskPage({
             </details>}
             <button className={btn} onClick={()=>setNewCustomer(true)}>新建客户</button>
             <button className="touch-action crm-control crm-control--primary" onClick={()=>onCall(null)}>记通话</button></div></div>
-        {callDrafts.length>0&&<div className="v2-drafts" aria-label="待补录通话"><span>待补录 {callDrafts.length}</span>
-          {callDrafts.map(d=><button key={d.id} className={btn} onClick={()=>onResume(d)}>
-            {d.person?.name??'待选客户'} · {new Date(d.occurred).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})}{d.pending?' · 待核对':''}
-          </button>)}
+        {callDrafts.length>0&&<div className="v2-drafts" aria-label="通话和预约草稿"><span>待处理 {callDrafts.length}</span>
+          <div className="v2-call-drafts">
+            {callDrafts.map(d=><button key={d.id} className={btn} onClick={()=>onResume(d)}>
+              <span>{d.person?.name??'待选客户'}{d.person && ' · '+customerNumber(d.person.id)} · {isAppointmentDraft(d)?'拟预约':d.pending?'待核对':'待补录'}</span>
+              <span className="whitespace-nowrap">{beijingTime(d.occurred)} 北京</span>
+            </button>)}
+          </div>
         </div>}
         {!snapshot && (mobile ? [filterBar, counts] : [counts, filterBar])}
         <SavedScreenings current={snapshot} backToLive={backToLive} filters={filters} total={ready ? total : undefined}
@@ -503,7 +512,7 @@ export function DeskPage({
         {listReady && fromTodayQuery?.selectionKey && loaded?.key !== fromTodayQuery.selectionKey && (
           <p role="status" className="px-4 py-2 text-[var(--muted-foreground)]">客户名单已更新，正在显示同一条件的当前结果。</p>
         )}
-        {presentation==='table' ? <DeskTable {...listProps} hidden={hidden} onChangeStage={handleChangeStage} />
+        {effectivePresentation==='table' ? <DeskTable {...listProps} hidden={hidden} onChangeStage={handleChangeStage} />
           : <DeskCardList {...listProps} />}
         <footer className="mt-auto flex h-[44px] shrink-0 items-center justify-between border-t border-[var(--card-border)] bg-[var(--background)] px-4 text-[12px] text-[color:var(--muted-foreground)] md:px-6">
           <span className="tnum" role="status">
@@ -561,7 +570,7 @@ export function DeskPage({
         onToast={onToast}
         onChanged={() => {setReloadKey(k=>k+1);setDrawerTick(k=>k+1)}}
         refreshSignal={drawerTick+revision}
-        onOpenMemo={onOpenMemo} onCalendar={onCalendar} onCampaign={onCampaign}
+        onOpenMemo={onOpenMemo} onCalendar={onCalendar} onOpenTask={onOpenTask} onCampaign={onCampaign}
       />
     </div>
   );

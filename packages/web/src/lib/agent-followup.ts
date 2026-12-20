@@ -1,3 +1,4 @@
+import { conflictsWithPreference, isCallTask, wechatTitle } from '@insurance-crm/shared';
 import type { AgentBrief, AgentPlan, AgentProvider, FollowupInterpretation } from '@insurance-crm/shared';
 import { beijingTime } from './campaign-workflow.js';
 import { dayKey, dayOffset } from './today-date.js';
@@ -40,10 +41,14 @@ export function prepareFollowup(brief: AgentBrief, suggestion: FollowupInterpret
   }
   const next = suggestion.next;
   if (next) {
-    const callback = /回电|回访|打给|打电话/.test(next.title);
-    const matches = brief.followups.filter(t => t.title === next.title || (callback && t.action_type === 'call'));
+    const callback = isCallTask(next) || /回电|回访|打给|打电话/.test(next.title);
+    const matches = brief.followups.filter(t => !conflictsWithPreference(t,brief.restriction) &&
+      (t.title === next.title || (callback && t.action_type === 'call')));
     const sameTime = matches.filter(t => next.due_at && beijingTime(t.due_at) === beijingTime(next.due_at));
-    if (next.kind === 'new') {
+    if (callback && brief.restriction) {
+      if(next.kind === 'new' && brief.restriction.includes('仅微信'))
+        plan.next = { kind:'new', action_type:'other', title:wechatTitle(next.title), due_at:next.due_at };
+    } else if (next.kind === 'new') {
       if (!sameTime.length && !matches.some(t => t.title === next.title && !next.due_at)) {
         plan.next = { kind:'new', title:next.title, due_at:next.due_at, action_type:callback ? 'call' : 'other' };
       } else if (sameTime.length === 1 && plan.call) {

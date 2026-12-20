@@ -10,7 +10,7 @@ export type TodayDetail =
 export type TodayLocation = (
   | { view: 'notes' }
   | { view: 'home'; date?: string }
-  | { view: 'calendar'; date?: string; mode?: '日' | '周' | '月' }
+  | { view: 'calendar'; date?: string; mode?: '日' | '周' | '月'; customerId?: string }
   | { view: 'tasks'; filter?: (typeof todayTaskFilters)[number] }
 ) & { detail?: TodayDetail };
 export interface DeskLocation {

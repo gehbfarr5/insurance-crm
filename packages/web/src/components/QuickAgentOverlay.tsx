@@ -71,7 +71,7 @@ export function QuickAgentOverlay({
               <button disabled={!editor.canWrite} className="today-quick-pill" onClick={write}><NotebookPen size={14}/>记一笔</button>
               <button disabled={disabled} className="today-quick-pill" onClick={()=>{onClose();onQuickCall();}}><Phone size={14}/>补录通话</button>
               <button disabled={disabled || occupied} className="today-quick-pill" onClick={()=>fill('查一下未来两周有哪些日程')}><CalendarDays size={14}/>查日程</button>
-              <button disabled={disabled || occupied} className="today-quick-pill" onClick={()=>fill('筛选近七天没有外呼的客户')}><UsersRound size={14}/>筛客户</button>
+              <button disabled={disabled || occupied} className="today-quick-pill" onClick={()=>fill('筛选近七天没有电话记录的客户')}><UsersRound size={14}/>筛客户</button>
             </div>
             <AssistantActions query={query} canSend={canSend} sendText={()=>submit()} session={session} currentId={currentId} disabled={disabled}/>
           </div>}

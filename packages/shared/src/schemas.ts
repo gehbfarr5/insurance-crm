@@ -1,4 +1,4 @@
-import { InviteReplySchema, EventBindingSchema, type MemberReview } from './crm-workflow.js';
+import { SharedPhoneSchema, InviteReplySchema, EventBindingSchema, type MemberReview } from './crm-workflow.js';
 import { z } from 'zod';
 
 export const GENDER_VALUES = ['男', '女', '未知'] as const;
@@ -126,6 +126,7 @@ export const CreateCustomerInputSchema = z.object({
   birthday_source: z.enum(BIRTHDAY_SOURCES).optional(),
   age_override: z.number().int().min(0).max(120).nullable().optional(),
   primary_phone: z.string().nullable().optional(),
+  shared_phone: SharedPhoneSchema.optional(),
   phones: z.array(PhoneEntrySchema).optional(),
   address: z.string().nullable().optional(),
   company_or_occupation: z.string().nullable().optional(),
@@ -148,6 +149,7 @@ export const UpdateCustomerInputSchema = z.object({
   birthday_source: z.enum(BIRTHDAY_SOURCES).optional(),
   age_override: z.number().int().min(0).max(120).nullable().optional(),
   primary_phone: z.string().nullable().optional(),
+  shared_phone: SharedPhoneSchema.optional(),
   phones: z.array(PhoneEntrySchema).optional(),
   address: z.string().nullable().optional(),
   company_or_occupation: z.string().nullable().optional(),
@@ -206,6 +208,8 @@ export const CallOccurredAtSchema = z.string().datetime({ offset: true })
     message: '通话时间须包含秒和明确的时区偏移',
   });
 export const CallIntakePreviewInputSchema = z.object({
+  selected_customer_id: z.string().uuid().optional(),
+  shared_phone: SharedPhoneSchema.optional(),
   phone: z.string().trim().min(1).max(64),
   occurred_at: CallOccurredAtSchema,
   time_precision: z.enum(['minute', 'second']).default('minute'),
@@ -214,6 +218,9 @@ export const CallIntakePreviewInputSchema = z.object({
 export type CallIntakePreviewInput = z.infer<typeof CallIntakePreviewInputSchema>;
 
 export const CreateInteractionInputSchema = z.object({
+  shared_phone: SharedPhoneSchema.optional(),
+  expected_phone: z.string().max(64).nullable().optional(),
+  call_reason: z.string().trim().min(1).max(300).optional(),
   request_id: z.string().uuid().optional(),
   crm_only: z.boolean().optional(),
   campaign_id: z.string().nullable().optional(),
@@ -231,6 +238,10 @@ export const CreateInteractionInputSchema = z.object({
 export type CreateInteractionInput = z.infer<typeof CreateInteractionInputSchema>;
 
 export const FollowupSchema = z.object({
+  // Optional task-list projection. Never part of the task write contract.
+  customer_name: z.string().nullable().optional(),
+  customer_phone_last4: z.string().nullable().optional(),
+  phone_restriction: z.string().nullable().optional(),
   external_sync_allowed: z.boolean().optional(),
   id: z.string(),
   customer_id: z.string(),
@@ -288,6 +299,12 @@ export const CampaignSchema = z.object({
 });
 export type Campaign = z.infer<typeof CampaignSchema>;
 
+export const PriorAcceptanceSchema = z.object({
+  event_date: z.string().nullable(), quote: z.string().nullable(), changed_at: z.string(),
+  interaction_id: z.string().uuid().optional(),
+});
+export type PriorAcceptance = z.infer<typeof PriorAcceptanceSchema>;
+
 export const CampaignMemberSchema = z.object({
   id: z.string(),
   campaign_id: z.string(),
@@ -297,6 +314,8 @@ export const CampaignMemberSchema = z.object({
   last_call_at: z.string().nullable().default(null),
   /** Read-only roster evidence for this event. Older servers may omit it. */
   ever_invited: z.boolean().optional(),
+  prior_acceptances: z.array(PriorAcceptanceSchema).optional(),
+  reply_interaction_id: z.string().uuid().optional(),
   invite_reply: InviteReplySchema.nullable().optional(),
   notified_at: z.string().datetime({offset:true}).nullable().optional(),
   invite_result: z.string().nullable().default(null),
@@ -332,6 +351,7 @@ export type UpdateCampaignInput = z.infer<typeof UpdateCampaignInputSchema>;
 export const CampaignAttendanceInputSchema = z.object({
   outcome: z.enum(['attended', 'not_attended']),
   previous_attendance_id: z.string().uuid().nullable(),
+  expected_campaign_updated_at: CampaignTransferDate.optional(),
   correction_reason: z.string().trim().min(1).max(2000).optional(),
   occurred_at: CampaignTransferDate.optional(),
 }).strict();
@@ -356,6 +376,7 @@ export interface CampaignListItem extends Campaign {
 }
 
 export const CampaignMemberInputSchema = z.object({
+  expected_campaign_updated_at: CampaignTransferDate.optional(),
   customer_id: z.string().uuid(),
   expected_updated_at: CampaignTransferDate.nullable().optional(),
   stage: z.enum(CAMPAIGN_STAGES).optional(),

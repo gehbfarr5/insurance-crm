@@ -7,12 +7,21 @@ import { directDial, nextRow, readAnchorPosition, rememberAnchor, rowState } fro
 import { DEFAULT_FILTERS } from '../src/lib/desk-filters.js';
 
 const row=(position:number,review?:DeskCustomer['phone_review']):DeskCustomer=>({
-  ...CustomerSchema.parse({id:crypto.randomUUID(),name:'演示'+position,primary_phone:'100000000'+position,
+  ...CustomerSchema.parse({id:crypto.randomUUID(),name:'演示'+position,primary_phone:'13800000'+String(position).padStart(3,'0'),
     created_at:'2026-12-11T15:00:00Z',updated_at:'2026-12-11T15:00:00Z'}),
   ...EMPTY_CALL_STATS,age:null,id_no:null,original_position:position,phone_review:review,
 });
 
 afterEach(()=>vi.unstubAllGlobals());
+
+it('名单将拟预约草稿与已有待办的时间分开标注',()=>{
+  const person={...row(3),next_action_at:'2026-12-18T06:10:00Z'};
+  const html=renderToStaticMarkup(<DeskCardList items={[person]} anchor={null} states={new Map([[person.id,'拟预约']])}
+    unavailable={[]} onContinue={vi.fn()} loading={false} onOpen={vi.fn()} onQuick={vi.fn()} onDial={vi.fn(()=>false)}/>);
+  expect(html).toContain('有预约草稿');
+  expect(html).toContain('已有待办 · <span class="whitespace-nowrap">2026-12-18 14:10</span>');
+  expect(html).toMatch(/aria-describedby="[^"]+-status [^"]+-plan"/);
+});
 
 describe('T12 · 固定名单的复核与占位',()=>{
   it.each(['changed','unknown'] as const)('用户核对 %s 号码前不会进入拨号流程',review=>{

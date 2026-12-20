@@ -1,7 +1,7 @@
 import { type CalendarEntry } from '@insurance-crm/shared';
 import { describe, expect, it } from 'vitest';
 import { todayScreeningToDeskFilters, toDeskParams } from '../desk-filters.js';
-import { defaultAgenda, eventOverlaps } from '../today-date.js';
+import { defaultAgenda, eventOverlaps, eventTime } from '../today-date.js';
 
 function event(id: string, start: string, end: string, overrides?: Partial<CalendarEntry>): CalendarEntry {
   return {
@@ -31,6 +31,12 @@ describe('Today default agenda', () => {
     const allDay = event('all-day', '2026-12-03', '2026-12-04', { all_day: true });
     expect(defaultAgenda([tomorrow, allDay], now).todayEvents).toEqual([allDay]);
     expect(eventOverlaps(allDay, '2026-12-04')).toBe(false);
+  });
+  it('labels a meeting that crosses midnight instead of implying it ends on the same day', () => {
+    const overnight = event('overnight', '2026-12-18T23:00:00+08:00', '2026-12-19T01:30:00+08:00');
+    expect(eventTime(overnight)).toBe('23:00–次日 01:30');
+    const multiDay = event('multi-day', '2026-12-18T23:00:00+08:00', '2026-12-20T01:30:00+08:00');
+    expect(eventTime(multiDay)).toBe('23:00–2026-12-20 01:30');
   });
   it('uses exactly the same customer conditions when opening the existing desk', () => {
     const filters = {

@@ -248,13 +248,21 @@ describe('Insurance CRM Server REST + MCP + KJGX + iCloud Sync', () => {
     const pullData = pullRes.json() as {
       mode: string;
       count: number;
-      items: Array<{ followup_id: string; list_name: string; title: string }>;
+      items: Array<{ followup_id: string; list_name: string; title: string; icloud_reminder_id: string | null }>;
     };
     expect(pullData.mode).toBe('iphone_shortcut_direct');
     expect(pullData.count).toBeGreaterThan(0);
     expect(pullData.items[0]!.list_name).toBe('工作待办 Work');
 
-    const targetFollowupId = pullData.items[0]!.followup_id;
+    const target=pullData.items.find(f=>f.icloud_reminder_id)!;
+    const targetFollowupId = target.followup_id;
+    const wrong = await handle.app.inject({
+      method:'POST',url:'/api/v1/sync/reminders/shortcut-ack',
+      headers:{authorization:'Bearer test-web-key'},
+      payload:{items:[{followup_id:targetFollowupId,icloud_reminder_id:'different-reminder',status:'done'}]},
+    });
+    expect(wrong.statusCode).toBe(409);
+    expect((await handle.store.getFollowup(targetFollowupId)).status).toBe('open');
     const ackRes = await handle.app.inject({
       method: 'POST',
       url: '/api/v1/sync/reminders/shortcut-ack',
@@ -263,7 +271,7 @@ describe('Insurance CRM Server REST + MCP + KJGX + iCloud Sync', () => {
         items: [
           {
             followup_id: targetFollowupId,
-            icloud_reminder_id: 'shortcut-rem-001',
+            icloud_reminder_id: target.icloud_reminder_id,
             icloud_list_id: '工作待办 Work',
             status: 'done',
           },
@@ -284,7 +292,7 @@ describe('Insurance CRM Server REST + MCP + KJGX + iCloud Sync', () => {
       (f) => f.id === targetFollowupId,
     );
     expect(doneItem).toBeDefined();
-    expect(doneItem?.icloud_reminder_id).toBe('shortcut-rem-001');
+    expect(doneItem?.icloud_reminder_id).toBe(target.icloud_reminder_id);
   });
 
   it('reports MacServer-free Reminders bridge status cleanly when unconfigured', async () => {

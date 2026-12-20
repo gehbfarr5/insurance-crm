@@ -43,7 +43,7 @@ export function confirmIds(draft: IntakePreview, selected: string[], receipts: I
 
 export function cleanItem(item: IntakeItem): IntakeItemInput & { id: string } {
   const {ready: _ready, message: _message, before: _before, target_label: _label, before_contact_fields: _original,
-    calendar_uid: _calendar, contact_uid: _contact, note_scope: _scope, ...fields} = item;
+    calendar_uid: _calendar, contact_uid: _contact, note_scope: _scope, linked_followup: _link, ...fields} = item;
   return fields;
 }
 

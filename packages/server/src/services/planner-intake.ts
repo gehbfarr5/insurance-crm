@@ -42,6 +42,12 @@ function calendarReadback(event:CalendarEntry):Observed {
 function reminderReadback(row:WorkReminder):Observed {
   return {id:row.id,list_id:row.list_id,title:row.title,body:row.notes,due_at:row.due_at,status:row.completed?'done':'open',all_day:row.all_day};
 }
+function linkedMessage(item:IntakeItem, observed:Observed) {
+  if (!item.linked_followup || (item.status===undefined && item.due_at===undefined)) return;
+  const field=item.status===undefined?'计划时间':item.due_at===undefined?'完成状态':'完成状态和计划时间';
+  const warning=observed.linked_state==='in_sync'?'':'。其他字段仍需核对，请查看原提醒和 CRM 记录。';
+  return '已核实原提醒和关联 CRM 待办的'+field+warning;
+}
 function contactReadback(card:CardDavContactRecord,fields:Observed):Observed {
   return {id:card.href,uid:card.parsed.uid,etag:card.etag,...fields};
 }
@@ -214,6 +220,10 @@ export class PlannerIntake {
       assertRule(matches.length<2,'有多条同名提醒，请选择原事项');
       if (matches.length) {
         const match=matches[0];
+        if (match.followup_id) {
+          assertRule(match.editable && match.followup_version,'关联的原提醒暂时只读，请核对');
+          item.linked_followup={id:match.followup_id,version:match.followup_version};
+        }
         item.operation='update';item.target_id=match.id;
         item.before={title:match.title,body:match.notes,due_at:match.due_at,status:match.completed?'done':'open'};
         item.title=item.title??match.title; item.body=item.body??match.notes;
@@ -411,6 +421,7 @@ export class PlannerIntake {
     if (item.destination==='icloud_reminder') {
       const row=await this.o.reminders.executeWork(item,remember,dispatch);
       Object.assign(observed,reminderReadback(row));
+      if(row.linkedState)observed.linked_state=row.linkedState;
       return row.id;
     }
     if (item.destination==='icloud_calendar') {
@@ -479,8 +490,12 @@ export class PlannerIntake {
         await this.o.journal.finish(draftId,{id:key,status:'needs_review',delivery_mode:mode,record_id:recordId,message:'已登记原事项编号，待核对实际写入'});
       },()=>{dispatched=true;},observed);
       receipt={id:key,status:'verified',delivery_mode:mode,record_id:nativeId};
+      const message=linkedMessage(item,observed);
+      if(message)receipt.message=message;
     } catch (error) {
-      receipt={id:key,status:dispatched && !(error instanceof ConflictError)?'needs_review':'blocked',
+      // Once a reminder has been dispatched, a CRM version conflict needs a
+      // read-only reconciliation. Marking it blocked would invite a second write.
+      receipt={id:key,status:dispatched && (item.destination==='icloud_reminder' || !(error instanceof ConflictError))?'needs_review':'blocked',
         delivery_mode:mode,record_id:nativeId,message:errorText(error)};
     }
     await this.o.journal.finish(draftId,receipt,this.logChange(draftId,item,data,actor,mode,receipt.status,receipt.message,observed));
@@ -551,10 +566,13 @@ export class PlannerIntake {
       try { verified=await this.readOriginal(item,data,observed,receipt.record_id); }
       catch (error) { message=errorText(error); }
       if (verified) {
-        receipt.status='verified';receipt.record_id=verified;delete receipt.message;
+        receipt.status='verified';receipt.record_id=verified;
+        const detail=linkedMessage(item,observed);
+        if(detail)receipt.message=detail;
+        else delete receipt.message;
       } else receipt.message=message;
       await this.o.journal.finish(id,receipt,this.logChange(id,item,data,actor,receipt.delivery_mode??'direct',receipt.status,
-        verified?'已按原件核对':message,observed));
+        verified?(receipt.message??'已按原件核对'):message,observed));
     }
     return {items:receipts};
   }
@@ -578,7 +596,10 @@ export class PlannerIntake {
         ? await this.o.reminders.readIdentifiedWorkReminder(id)
         : (await this.o.reminders.listWork()).find(r=>r.id===id);
       if(row) Object.assign(observed,reminderReadback(row));
-      return row && matchesWorkReminder(item,row) ? row.id:undefined;
+      if (!row || !matchesWorkReminder(item,row)) return undefined;
+      const state=await this.o.reminders.applyLinkedReadback(item,row);
+      if(state)observed.linked_state=state;
+      return row.id;
     }
     if(item.destination==='icloud_calendar' && item.target_id && this.o.calendar) {
       const e=await this.o.calendar.get(item.target_id);

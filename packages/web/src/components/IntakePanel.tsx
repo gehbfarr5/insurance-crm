@@ -1,7 +1,10 @@
+import { identityHint } from '../lib/customer-identity.js';
 import { useEffect, useRef, useState } from 'react';
 import {AppleLogButton} from './AppleLogDialog.js';
 import type { IntakeContactFields, IntakeItemInput, IntakePreview, IntakeReceipt, TodayResult } from '@insurance-crm/shared';
 import { req } from '../api.js';
+import { matchesReminderPreview, plannedTime, type ReminderAction } from '../lib/task-workflow.js';
+import { persistDraft, storedDrafts } from '../lib/intake-session.js';
 import { useDialogControl } from '../lib/dialog.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
 import { cleanItem as clean, confirmedReceipts, confirmIds, draftFields, isFinalOrOutstanding, readyIds, receiptCounts } from '../lib/intake-draft.js';
@@ -10,6 +13,8 @@ import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
 export type IntakeStart = {
   person?: PersonRef; people?: PersonRef[]; text?: string; item?: IntakeItemInput;
   provider?: Provider; preview?: IntakePreview; resume?: boolean | string;
+  reminderAction?: ReminderAction;
+  memoOwnerId?: string;
 };
 export const destLabels: Record<IntakeItemInput['destination'], string> = {
   crm_timeline: 'CRM · 客户时间轴',
@@ -34,54 +39,15 @@ const usesSelectedCustomer = (dest: Editable['destination']) =>
   dest === 'crm_timeline' || dest === 'contact_note' || dest === 'contact_fields' || dest === 'icloud_reminder';
 const initialOperation = (dest: Editable['destination']) =>
   dest === 'contact_note' || dest === 'contact_fields' || dest === 'icloud_calendar' ? 'update' : 'create';
-const localDraftKey = 'crm.v1.composer';
-type LocalDraft = {
-  text: string;
-  person: PersonRef | null;
-  items: Editable[];
-  phone: string;
-  occurred: string;
-  origin: string;
-  localId: string;
-  people?: PersonRef[];
-  provider?: Provider;
-  draft: IntakePreview | null;
-  receipts: IntakeReceipt[];
-  dirty: boolean;
-  selected: string[];
-  uncertain: boolean;
-};
-function storedDrafts():LocalDraft[] {
-  try {
-    const raw=sessionStorage.getItem(localDraftKey);
-    if(!raw)return [];
-    const value=JSON.parse(raw);
-    // A previous client stored a single object under this per-session key.
-    const entries=Array.isArray(value)?value:[value];
-    return entries.filter(row=>row && typeof row.origin==='string' && typeof row.text==='string' &&
-      Array.isArray(row.items) && Array.isArray(row.receipts) && Array.isArray(row.selected))
-      .map(row=>({...row,localId:row.localId??'legacy'}));
-  } catch {return [];}
-}
-
 export function intakeDraftSummaries() {
   return storedDrafts().map(row=>({
     id:row.localId,
-    title:row.person?.name || (row.people?.length ? row.people.length+' 位客户' :
+    title:row.reminderAction?.owner || row.reminderAction?.original.title || (row.person && row.person.name+' · '+identityHint(row.person.id,row.person.phone)) || (row.people?.length ? row.people.length+' 位客户' :
       row.items.length ? destLabels[row.items[0].destination] : '未选目的地'),
     status:row.uncertain?'待核对':row.receipts.length?receiptCounts(row.receipts, row.dirty?[]:row.draft?.items.filter(item=>!item.ready).map(item=>item.id)):'待编辑',
   }));
 }
 
-function persistDraft(id:string, entry?:LocalDraft) {
-  const existing=storedDrafts();
-  const next=existing.filter(row=>row.localId!==id);
-  if (entry) next.unshift(entry);
-  else if (existing.length===next.length) return;
-  if(next.length)sessionStorage.setItem(localDraftKey,JSON.stringify(next));
-  else sessionStorage.removeItem(localDraftKey);
-  window.dispatchEvent(new Event('crm:intake-draft-changed'));
-}
 function timeInput(value: string | undefined) {
   if (!value) return '';
   const date = new Date(value);
@@ -121,7 +87,7 @@ export function IntakePanel({
     !people.some(p=>p.id===i.customer_id);
   const { ref } = useDialogControl(true, onClose);
   const [person, setPerson] = useState<PersonRef | null>(initial?.person ?? start.person ?? null);
-  const origin=start.item ? requestedOrigin : person?.id ?? (multi ? 'multi' : 'today');
+  const origin=start.item ? requestedOrigin : initial?.origin ?? person?.id ?? (multi ? 'multi' : 'today');
   const [provider, setProvider] = useState(() => start.provider ?? initial?.provider);
   const [phone, setPhone] = useState(initial?.phone ?? start.person?.phone ?? '');
   const [occurred, setOccurred] = useState(initial?.occurred ?? '');
@@ -144,9 +110,16 @@ export function IntakePanel({
   const agent = useAgentProvider(needsAgent);
   const [selected, setSelected] = useState<string[]>(initial?.selected ?? (incoming ? readyIds(incoming,[]) : []));
   const receiptRevision=useRef(0);
+  const action=start.reminderAction ?? initial?.reminderAction;
+  const memoOwnerId=start.memoOwnerId ?? initial?.memoOwnerId;
+  const previewItem=draft?.items[0];
+  const memoMismatch=!!(memoOwnerId && (person?.id!==memoOwnerId || (draft && (draft.items.length!==1 ||
+    previewItem?.customer_id!==memoOwnerId || previewItem.destination!=='crm_timeline' ||
+    previewItem.operation!=='create' || previewItem.outcome))));
+  const mismatch=memoMismatch || !!(action && previewItem?.ready && !matchesReminderPreview(action,previewItem));
   const submission=draft ? confirmIds(draft,selected,receipts).filter(id=>{
     const item=items.find(row=>row.id===id);
-    return !!item && !needsOwner(item);
+    return !mismatch && !!item && !needsOwner(item);
   }) : [];
   useEffect(()=>{
     if(start.preview)sessionStorage.setItem('crm.v1.intake',start.preview.draft_id);
@@ -154,11 +127,13 @@ export function IntakePanel({
   useEffect(() => {
     const done=items.length>0 && items.every(i=>receipts.some(r=>r.id===i.id && r.status==='verified'));
     try{
-      persistDraft(localId,done || (!text && !items.length) ? undefined :
-        {localId, origin, person, people, provider, text, items, phone, occurred, draft, receipts, dirty, selected, uncertain});
+      // A one-click preview is not a new editable note. Keep only pending writes for recovery.
+      const previewOnly=action && !uncertain && !receipts.some(r=>r.status!=='blocked');
+      persistDraft(localId,done || previewOnly || (!text && !items.length) ? undefined :
+        {localId, origin, person, people, provider, text, items, phone, occurred, draft, receipts, dirty, selected, uncertain,reminderAction:action,memoOwnerId});
       setCacheError(false);
     } catch {setCacheError(true);}
-  }, [localId,origin,person,people,provider,text,items,phone,occurred,draft,receipts,dirty,selected,uncertain]);
+  }, [localId,origin,person,people,provider,text,items,phone,occurred,draft,receipts,dirty,selected,uncertain,action,memoOwnerId]);
   const update = (id: string, patch: Partial<Editable>) => {
     setItems((rows) => rows.map((i) => (i.id === id ? { ...i, ...patch } : i)));
     setDirty(true);
@@ -239,6 +214,20 @@ export function IntakePanel({
   const hasQueued=receipts.some(r=>r.status==='queued' || r.status==='running');
   const draftId=draft?.draft_id;
   useEffect(()=>{
+    if(!action || !draftId) return;
+    const sync=(e:Event)=>{
+      const result=(e as CustomEvent<{groupId:string;items:IntakeReceipt[]}>).detail;
+      if(result.groupId!==draftId || locked.current || !result.items.length) return;
+      ++receiptRevision.current;
+      setReceipts(result.items);
+      setSelected([]);
+      setUncertain(false);
+      onSaved();
+    };
+    window.addEventListener('crm:reminder-reconciled',sync);
+    return ()=>window.removeEventListener('crm:reminder-reconciled',sync);
+  },[action,draftId,onSaved]);
+  useEffect(()=>{
     if (!hasQueued || !draftId) return;
     let active=true,loading=false;
     const refresh=async()=>{
@@ -250,7 +239,7 @@ export function IntakePanel({
         if (!active || locked.current || receiptRevision.current!==version) return;
         setReceipts(result.receipts);
         setError('');
-        if (!result.receipts.some(r=>r.status==='queued' || r.status==='running' || r.status==='needs_review')) onSaved();
+        if (!result.receipts.some(r=>r.status==='queued' || r.status==='running')) onSaved();
       } catch (e) {
         if(active) setError(e instanceof Error?e.message:'暂未取得后台回执');
       } finally {loading=false;}
@@ -315,11 +304,12 @@ export function IntakePanel({
   const frozen = busy || uncertain;
   const customerLocked=items.some(item=>finished(item.id) && (item.customer_id || usesSelectedCustomer(item.destination)));
   const blockedInPreview=dirty ? [] : draft?.items.filter(item=>!item.ready || needsOwner(item)).map(item=>item.id);
+  const title=action?'核对原提醒':memoOwnerId?'核对客户备忘':'记一笔';
   return (
-    <dialog aria-label="记一笔" ref={ref} className="crm-modal crm-intake">
+    <dialog aria-label={title} ref={ref} className="crm-modal crm-intake">
       <div className="crm-modal-inner">
         <header className="crm-section-head">
-          <h2>记一笔</h2>
+          <h2>{title}</h2>
           <button className={btn} onClick={onClose} disabled={busy}>
             收起
           </button>
@@ -331,6 +321,12 @@ export function IntakePanel({
           </button>
         )}
         {needsAgent && <AgentStatus agent={agent}/>}
+        {memoOwnerId && person && <div className="workflow-summary">
+          <strong>{person.name} · {identityHint(person.id,person.phone)}</strong>
+          <p>仅保存到这位客户的时间轴，不计作联络。其他客户请另写备忘。</p>
+        </div>}
+        {memoMismatch && <p role="alert" className="crm-error">客户或保存位置与原稿不一致，请收起后重新核对。</p>}
+        {!action && !memoOwnerId && <>
         <label>
           原始输入
           <textarea
@@ -368,6 +364,7 @@ export function IntakePanel({
             }}
           />
         </fieldset>}
+        </>}
         {items.some((i) => i.outcome) && (
           <fieldset disabled={frozen} className="crm-pair">
             <label>
@@ -419,7 +416,7 @@ export function IntakePanel({
                 <h3>
                   {index + 1}. {destLabels[item.destination]}
                 </h3>
-                {!immutable && (
+                {!action && !memoOwnerId && !immutable && (
                   <button
                     className="crm-link"
                     disabled={frozen}
@@ -432,7 +429,15 @@ export function IntakePanel({
                   </button>
                 )}
               </div>
-              <fieldset className="crm-fields" disabled={frozen || immutable}>
+              {action ? <div className="workflow-summary">
+                <strong>{action.original.title}</strong>
+                {action.owner && <p>{action.owner}</p>}
+                <p>原计划 {plannedTime(action.original.due_at,true)} · {action.original.completed?'已完成':'未完成'}</p>
+                {item.due_at!==undefined ? <p><strong>新计划 {plannedTime(item.due_at,true)}</strong> · 不修改完成状态</p> :
+                  <p><strong>{item.status==='done'?'标记完成':'恢复为未完成'}</strong> · 不修改计划时间</p>}
+                {action.original.notes && <details><summary>原提醒备注</summary><p className="whitespace-pre-wrap">{action.original.notes}</p></details>}
+                {mismatch && !receipt && <p className="crm-error" role="alert">原提醒或关联待办已变化，请收起后刷新核对。本次未写入。</p>}
+              </div> : <fieldset className="crm-fields" disabled={frozen || immutable}>
                 {multi && usesSelectedCustomer(item.destination) &&
                   <label>此项关联客户
                     <select className={inputCls} value={item.customer_id ?? ''} onChange={event=>{
@@ -441,10 +446,10 @@ export function IntakePanel({
                       update(item.id,{customer_id,...(isContact?{target_id:undefined,etag:undefined,...(item.target_id?{body:''}:{})}:{})});
                     }}>
                       <option value="">请选择此项所属客户</option>
-                      {people.map(p=><option key={p.id} value={p.id}>{p.name} · {p.phone?'尾号 '+p.phone.slice(-4):'编号 '+p.id.slice(-6)}</option>)}
+                      {people.map(p=><option key={p.id} value={p.id}>{p.name} · {identityHint(p.id,p.phone,people.map(x=>x.id))}</option>)}
                     </select>
                   </label>}
-                <div className="crm-pair">
+                {!memoOwnerId && <div className="crm-pair">
                   <label>
                     写入路径
                     <select
@@ -490,7 +495,7 @@ export function IntakePanel({
                       {item.destination === 'apple_note' && <option value="delete">移至最近删除</option>}
                     </select>
                   </label>
-                </div>
+                </div>}
                 {item.operation !== 'create' && item.destination !== 'contact_note' && item.destination !== 'contact_fields' &&
                   (targetEntries ? (
                     <label>
@@ -512,7 +517,7 @@ export function IntakePanel({
                         )}
                         {targetEntries.map((x) => (
                           <option key={x.id} value={x.id}>
-                            {x.title} · {'start' in x ? x.start : (x.due_at ?? '未定日期')}
+                            {x.title} · {'start' in x ? x.start : plannedTime(x.due_at)}
                           </option>
                         ))}
                       </select>
@@ -527,7 +532,7 @@ export function IntakePanel({
                       />
                     </label>
                   ))}
-                {item.destination === 'crm_timeline' && (
+                {!memoOwnerId && item.destination === 'crm_timeline' && (
                   <label>
                     沟通类型
                     <select
@@ -550,17 +555,18 @@ export function IntakePanel({
                     <summary>原对象写前内容</summary>
                     {Object.entries(checked.before).map(([k, v]) => (
                       <p className="crm-note-line" key={k}>
-                        {beforeLabels[k] ?? k} · {v ?? '—'}
+                        {beforeLabels[k] ?? k} · {k==='due_at'?plannedTime(v,true):k==='status' && v==='open'?'未完成':k==='status' && v==='done'?'已完成':v ?? '—'}
                       </p>
                     ))}
                   </details>
                 )}
-                {item.destination !== 'crm_timeline' && item.destination !== 'contact_note' && item.destination !== 'contact_fields' && (
+                {(item.destination !== 'crm_timeline' || !item.outcome) && item.destination !== 'contact_note' && item.destination !== 'contact_fields' && (
                   <label>
                     {item.operation === 'delete' ? '待删除的标题' : '最终标题'}
                     <input
                       className={inputCls}
                       readOnly={item.operation === 'delete'}
+                      maxLength={memoOwnerId ? 300 : undefined}
                       value={item.title ?? ''}
                       placeholder={item.destination === 'icloud_reminder' ? (person ? person.name + ' 具体动作' : '具体动作，有明确对象时以人名开头') : undefined}
                       onChange={(e) => update(item.id, { title: e.target.value })}
@@ -588,7 +594,8 @@ export function IntakePanel({
                 {item.destination!=='contact_fields' && (                <label>
                   {item.operation === 'delete' ? '待删除的正文' : '最终正文'}
                   <textarea
-                    rows={3}
+                    rows={memoOwnerId?8:3}
+                    maxLength={memoOwnerId?16000:undefined}
                     className={inputCls}
                     placeholder={item.destination === 'contact_note' ? 'YYYY-MM-DD 交流事实，每行一条' :
                       item.destination === 'icloud_reminder' ? '填写这项待办的实际来源或背景' : undefined}
@@ -643,18 +650,28 @@ export function IntakePanel({
                     </select>
                   </label>
                 )}
-              </fieldset>
+              </fieldset>}
+              {item.destination==='icloud_reminder' && !receipt && !mismatch && <>
+                {!action && item.due_at!==undefined && <small>计划 {plannedTime(item.due_at,true)}</small>}
+                {checked?.ready && !dirty && <p className="workflow-sub">
+                  {checked.linked_followup && (item.status!==undefined || item.due_at!==undefined)
+                    ? '将修改 iCloud 原提醒，读回核实后更新同一条 CRM 待办的'+(item.status===undefined?'计划时间':item.due_at===undefined?'完成状态':'完成状态和计划时间')+'。'
+                    : '仅修改 iCloud 提醒事项。'}
+                </p>}
+              </>}
               {checked && !dirty && (
                 <label className="crm-check">
                   <input
                     type="checkbox"
-                    disabled={!checked.ready || !!receipt || frozen || needsOwner(item)}
+                    disabled={mismatch || !checked.ready || !!receipt || frozen || needsOwner(item)}
                     checked={submission.includes(item.id)}
                     onChange={(e) =>
                       setSelected((ids) => (e.target.checked ? [...ids, item.id] : ids.filter((x) => x !== item.id)))
                     }
                   />
-                  {receipt?.status==='blocked'?'修改后重新预览':immutable?'已提交':needsOwner(item)?'需选择客户':checked.ready ? '确认此项' : '保留草稿'} · {checked.target_label ?? destLabels[item.destination]}{' '}
+                  {mismatch?'请重新核对':receipt?.status==='blocked'?(action?'未写入，请返回核对':'修改后重新预览'):immutable?'已提交':needsOwner(item)?'需选择客户':checked.ready ? '确认此项' : action?'暂不可写':'保留草稿'} · {checked.target_label ?? destLabels[item.destination]}
+                  {checked.customer_id && checked.destination==='crm_timeline' &&
+                    ' · '+identityHint(checked.customer_id,[person,...people].find(p=>p?.id===checked.customer_id)?.phone)}{' '}
                   {checked.message}
                 </label>
               )}
@@ -694,7 +711,9 @@ export function IntakePanel({
             {submission.some(id=>items.some(i=>i.id===id && (i.destination==='crm_work_memo' || i.destination==='crm_timeline'))) &&
               <small>CRM 事项确认后立即保存，iCloud 事项可交给首尔后台执行。</small>}
             <button className={btn} disabled={busy || uncertain} onClick={()=>void confirm('background')}>确认，后台写入 iCloud</button></>}
-          {dirty || !draft || needsAgent ? (
+          {action && !dirty && draft && submission.length===0 && (uncertain || receipts.length>0) ? (
+            <button className={btnPrimary} disabled={busy} onClick={onClose}>收起回执</button>
+          ) : dirty || !draft || needsAgent ? (
             <button
               className={btnPrimary}
               disabled={frozen || !text.trim() || (needsAgent ? !agent.ready : !items.length)}

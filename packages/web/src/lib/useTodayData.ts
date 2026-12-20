@@ -1,3 +1,4 @@
+import { taskListUrl } from './task-workflow.js';
 import { useCallback, useEffect, useState } from 'react';
 import type { CampaignListItem, RecentWork, TodayResult, TodaySource } from '@insurance-crm/shared';
 import { ApiRequestError, ApiUnauthorizedError, getBearerToken, req } from '../api.js';
@@ -234,7 +235,7 @@ export function useTodayData({
     void Promise.all([
       restore,
       getApple(),
-      getList('tasks', () => req('api/v1/followups')),
+      getList('tasks', () => req(taskListUrl)),
       getList('memos', () => req('api/v1/memos')),
       getList('appleNotes', async () => (await req<{items: TodayData['appleNotes']}>('api/v1/apple-notes')).items),
       getList('recentWork', async () => [await req<RecentWork>('api/v1/recent-work')]),

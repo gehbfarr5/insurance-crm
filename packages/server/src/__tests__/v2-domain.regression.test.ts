@@ -63,6 +63,22 @@ describe('导入草稿的重复确认与终态', () => {
   });
 });
 
+describe('客户搜索口径', () => {
+  it('全文搜索覆盖来源和标签，备用号码与空白摘要筛选保持一致', async () => {
+    const target = await store.createCustomer({
+      name: '合成搜索口径样本', source_type: 'icloud_contact', primary_phone: null,
+      phones: [{ value: '13800001234', label: 'mobile', is_primary: true }],
+      tags: ['仅微信', '重点'], manual_summary: '  ',
+    }, actor);
+    if (!target.created) throw new Error('Expected a searchable synthetic profile');
+    expect((await store.searchCustomers({ query: 'icloud_contact' })).customers.map(c => c.id)).toContain(target.customer.id);
+    expect((await store.searchCustomers({ query: '重点' })).customers.map(c => c.id)).toContain(target.customer.id);
+    expect((await store.searchCustomers({ query: '13800001234' })).customers.map(c => c.id)).toContain(target.customer.id);
+    expect((await store.searchCustomers({ only_with_phone: true })).customers.map(c => c.id)).toContain(target.customer.id);
+    expect((await store.searchCustomers({ has_manual_summary: true })).customers.map(c => c.id)).not.toContain(target.customer.id);
+  });
+});
+
 describe('联系人冲突处理结果与 CRM 档案一致', () => {
   it('采纳远端 fullName 后读回的客户姓名必须与决议相同', async () => {
     const customer = await addCustomer('合成冲突本地姓名');
@@ -106,13 +122,13 @@ describe('有效联络与外呼尝试分别统计', () => {
     if (kind === '内部备忘') {
       await store.createMemo({ request_id: randomUUID(), customer_id: customer.id, body: '内部核对资料' }, actor);
     } else {
-      await store.logInteraction(customer.id, { channel: 'phone', outcome: 'no_answer', summary: '未接' }, actor);
+      await store.logInteraction(customer.id, { channel: 'phone', call_reason:'档外号码', outcome: 'no_answer', summary: '未接' }, actor);
     }
     const facts = await new RecentWorkService(store).facts('2026-12-11T16:00:00.000Z', actor.actorId);
     const { week } = summarizeWork(facts.filter(fact => fact.customer_id === customer.id), undefined, now);
     expect(week).toMatchObject({ calls: kind === '未接电话' ? 1 : 0, contacted: 0 });
     expect((await contactedCount()) - before).toBe(0);
-    await store.logInteraction(customer.id, { channel: 'phone', outcome: 'connected', summary: '已接通' }, actor);
+    await store.logInteraction(customer.id, { channel: 'phone', call_reason:'档外号码', outcome: 'connected', summary: '已接通' }, actor);
     expect((await contactedCount()) - before).toBe(1);
   });
 });
@@ -134,7 +150,7 @@ describe('工作台和平台会使用同一份客户事实', () => {
     const campaign = await store.createCampaign({ name: '合成活动', request_id: randomUUID() }, actor);
     await store.updateCampaignMember(campaign.id, customer.id, { stage: 'screened_in' }, actor);
     const input = {
-      request_id: randomUUID(), campaign_id: campaign.id, channel: 'phone', outcome: 'invited', summary: '已邀约',
+      request_id: randomUUID(), campaign_id: campaign.id, channel: 'phone', call_reason:'档外号码', outcome: 'invited', summary: '已邀约',
     } as const;
     await store.logInteraction(customer.id, input, actor);
     await store.logInteraction(customer.id, input, actor);

@@ -8,6 +8,7 @@ export interface ToastEntry {
   durationMs: number;
   paused: boolean;
   undoLabel?: string;
+  undoDescription?: string;
   onUndo?: () => void;
   reasonChips?: readonly string[];
   onReason?: (reason: string) => void;

@@ -16,7 +16,7 @@ export interface RemindersSyncOptions {
 
 const workList = '工作待办 Work';
 const workReminderRow = z.object({id:z.string().min(1),title:z.string(),desc:z.string().default(''),
-  due_date:z.string().nullable(),completed:z.boolean(),all_day:z.boolean().nullable().optional()});
+  due_date:z.string().nullable(),completed:z.boolean(),all_day:z.boolean().nullable().optional(),priority:z.number().optional()});
 
 export function workReminderRecordId(itemId: string) {
   return 'Reminder/' + itemId.toUpperCase();
@@ -25,6 +25,10 @@ export function workReminderRecordId(itemId: string) {
 export function matchesWorkReminder(item: IntakeItem, row: WorkReminder) {
   if (item.operation === 'create') {
     item = {...item,body:item.body ?? '',due_at:item.due_at ?? null,status:item.status ?? 'open'};
+  } else if (item.linked_followup && item.before) {
+    // A status-only write may not clear a deadline, or a move reopen a task.
+    item = {...item, due_at:item.due_at===undefined ? item.before.due_at : item.due_at,
+      status:item.status ?? (item.before.status==='done'?'done':'open')};
   }
   const dueMatches = item.due_at === undefined || (item.due_at === null && row.due_at === null) ||
     (!!item.due_at && !!row.due_at && (item.due_at.length === 10
@@ -42,10 +46,11 @@ const contentFields = ['title', 'desc', 'completed', 'due_date', 'priority'] as 
 
 function sameReminderField(field: typeof contentFields[number], a: ReminderContent, b: ReminderContent) {
   return a[field] === b[field] || (field === 'due_date' && a.due_date && b.due_date &&
-    Date.parse(a.due_date) === Date.parse(b.due_date));
+    a.due_date.length>10 && b.due_date.length>10 && Date.parse(a.due_date) === Date.parse(b.due_date));
 }
 
 function sameReminder(actual: NativeFollowup, desired: ReminderContent) {
+  if(actual.due_date && actual.all_day!=null && actual.all_day!==(desired.due_date?.length===10)) return false;
   return contentFields.every(field => sameReminderField(field, actual, desired));
 }
 
@@ -112,8 +117,9 @@ export class RemindersSyncService {
     return data.reminders.map(r=>{
       const linked=links.get(r.id);
       return {id:r.id,list_id:data.list_id,title:r.title,notes:r.desc,completed:r.completed,
-        due_at:r.all_day && r.due_date ? r.due_date.slice(0,10) : r.due_date,all_day:r.all_day??null,editable:this.writeEnabled,
-        customer_id:linked?.customer_id ?? null,followup_id:linked?.id ?? null};
+        due_at:r.all_day && r.due_date ? r.due_date.slice(0,10) : r.due_date,all_day:r.all_day??null,priority:r.priority,
+        editable:this.writeEnabled && linked?.external_sync_allowed!==false && linked?.status!=='cancelled',
+        customer_id:linked?.customer_id ?? null,followup_id:linked?.id ?? null,followup_version:linked?.version};
     });
   }
 
@@ -138,7 +144,8 @@ export class RemindersSyncService {
     if (!this.writeEnabled) throw new IcloudWriteLockedError('iCloud 工作待办写入已关闭');
     const rows=await this.listWork();
     const old=item.target_id ? rows.find(r=>r.id===item.target_id) : undefined;
-    if (item.operation==='update' && (!old || !item.before || old.title!==item.before.title || old.notes!==item.before.body ||
+    if (item.operation==='update' && (!old?.editable || !item.before ||
+        old.followup_id!==(item.linked_followup?.id ?? null) || old.followup_version!==item.linked_followup?.version || old.title!==item.before.title || old.notes!==item.before.body ||
         old.due_at!==item.before.due_at || (old.completed?'done':'open')!==item.before.status)) {
       throw new ValidationError('原待办已变化，请重新预览');
     }
@@ -167,7 +174,45 @@ export class RemindersSyncService {
     if (!plannedId) await remember(id);
     const read = plannedId ? await this.readIdentifiedWorkReminder(id) : (await this.listWork()).find(r=>r.id===id);
     if (!read || !matchesWorkReminder(item,read)) throw new Error('原工作待办写后读回未通过');
-    return read;
+    const linkedState=await this.applyLinkedReadback(item,read);
+    return {...read,linkedState};
+  }
+
+  // The intake preview pins both IDs and the CRM version. Never mark CRM done
+  // on dispatch alone. A read-only reconciliation can finish a lost response.
+  async applyLinkedReadback(item:IntakeItem, row:WorkReminder) {
+    const link=item.linked_followup;
+    if (!link || (item.status===undefined && item.due_at===undefined)) return;
+    const task=await this.store.getFollowup(link.id);
+    if (row.id!==item.target_id || row.followup_id!==link.id || task.icloud_reminder_id!==row.id ||
+        task.customer_id!==row.customer_id || task.external_sync_allowed===false || task.status==='cancelled' ||
+        !matchesWorkReminder(item,row)) throw new ConflictError('原提醒或关联已变化，请分别核对原件和 CRM');
+    const status=item.status===undefined ? task.status : row.completed ? 'done' : 'open';
+    const due=item.due_at===undefined ? task.due_at : row.due_at;
+    const sameDue=task.due_at===due || (task.due_at && due && task.due_at.length>10 && due.length>10 &&
+      Date.parse(task.due_at)===Date.parse(due));
+    const applied=task.status===status && sameDue;
+    if (!applied && task.version!==link.version) throw new ConflictError('原提醒已读回，CRM 版本已变化，请重新核对');
+    const {customer}=await this.store.getCustomer360(task.customer_id);
+    const {desired}=followupReminder({...task,status,due_at:due},customer);
+    const observed={id:row.id,title:row.title,desc:row.notes,due_date:row.due_at,all_day:row.all_day??null,
+      completed:row.completed,priority:row.priority??0};
+    const matches=sameReminder(observed,desired);
+    const state=matches?'in_sync':'conflict';
+    // A retry may find the requested fields already in place. Recheck the
+    // rest of the original instead of inheriting an old "in sync" label.
+    if (applied && (task.version!==link.version || state===task.sync_state)) return state;
+    await this.store.upsertFollowup({id:task.id,customer_id:task.customer_id,expected_version:link.version,
+      status,due_at:due,sync_state:state,last_synced_payload:matches?observed:undefined},
+      {actorType:'sync_daemon',actorId:'icloud_readback'},row.id);
+    const saved=await this.store.getFollowup(link.id);
+    if (saved.icloud_reminder_id!==row.id || saved.customer_id!==task.customer_id ||
+        saved.version!==link.version+1 || saved.status!==status ||
+        (saved.due_at!==due && (!saved.due_at || !due || saved.due_at.length<=10 || due.length<=10 ||
+          Date.parse(saved.due_at)!==Date.parse(due)))) {
+      throw new ConflictError('原提醒已读回，CRM 待办尚未核实，请按原编号核对');
+    }
+    return saved.sync_state;
   }
 
   startAutoSync(intervalSec: number): void {
@@ -318,13 +363,15 @@ export class RemindersSyncService {
     const seed=seedFromLog(entry);
     if(exact) {
       const follow=await this.store.getFollowup(crmId);
-      if(follow.version!==after.crm_version && (follow.icloud_reminder_id!==(items[0]?.id ?? null) || follow.sync_state!=='in_sync'))
+      const status=entry.operation==='delete' ? undefined : desired.completed ? 'done' : 'open';
+      if(follow.version!==after.crm_version && (follow.icloud_reminder_id!==(items[0]?.id ?? null) ||
+        follow.sync_state!=='in_sync' || (status && follow.status!==status)))
         throw new ValidationError('CRM 待办版本已变，请核对');
       if(follow.version===after.crm_version)await this.store.upsertFollowup({id:follow.id,customer_id:follow.customer_id,
-        status:entry.operation!=='delete' && desired.completed ? 'done' : undefined,
+        status,
         icloud_reminder_id:items[0]?.id ?? null,icloud_list_id:list,last_synced_payload:items[0] ?? null,
         sync_state:'in_sync',expected_version:follow.version},
-        {actorType:'sync_daemon',actorId:'icloud_readback'});
+        {actorType:'sync_daemon',actorId:'icloud_readback'},follow.icloud_reminder_id ?? undefined);
     }
     await journal.record({...seed,observed},exact?'verified':'needs_review',exact?'原提醒和关联已核对':'原提醒与确认内容仍有差异');
     return journal.get(id);
@@ -363,6 +410,9 @@ export class RemindersSyncService {
       if(!old && followup.icloud_reminder_id && !remove)throw new Error('关联提醒已移除，请先核对，不会重新创建');
       seed.before=old ? {...old} : {};
       const base = old && followup.icloud_reminder_id ? await this.baseline(followup, old.id) : undefined;
+      if (explicitStatus && old && followup.icloud_reminder_id && !sameReminder(old,{...desired,completed:old.completed})) {
+        throw new ConflictError('原提醒内容与 CRM 不一致，请在待办中重新核对');
+      }
       const pullCompletion = !remove && !explicitStatus && !!old?.completed && followup.status === 'open' && base?.completed !== true;
       if (pullCompletion) {
         desired.completed = true;
@@ -399,9 +449,9 @@ export class RemindersSyncService {
         if(remove ? !!observed : !observed || !sameReminder(observed,desired)) throw new Error('原提醒写后读回不一致');
       }
       const updated=await this.store.upsertFollowup({id:followup.id,customer_id:followup.customer_id,
-        status:pullCompletion?'done':undefined,icloud_reminder_id:remove?null:observed!.id,icloud_list_id:list,
+        status:pullCompletion?'done':explicitStatus?followup.status:undefined,icloud_reminder_id:remove?null:observed!.id,icloud_list_id:list,
         last_synced_payload:remove?null:observed!,
-        sync_state:'in_sync',expected_version:followup.version},actor);
+        sync_state:'in_sync',expected_version:followup.version},actor,followup.icloud_reminder_id ?? undefined);
       await this.deliveries?.record({...seed,observed:observed ? {...observed} : {status:'absent'}},
         'verified','已按原件及列表核对提醒状态');
       return {synced:true,followup:updated};
@@ -522,7 +572,7 @@ export class RemindersSyncService {
               last_synced_payload: observed,
               expected_version: local.version,
             },
-            { actorType: 'sync_daemon', actorId: 'icloud_reminders_sync' },
+            { actorType: 'sync_daemon', actorId: 'icloud_reminders_sync' }, local.icloud_reminder_id!,
           );
           if (takeCompletion) pulledCompleted += 1;
         } catch (err) {

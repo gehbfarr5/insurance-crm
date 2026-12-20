@@ -1,4 +1,4 @@
-import { businessDay, EMPTY_CALL_STATS, type CallStats, type Customer, type Followup, type FollowupView } from '@insurance-crm/shared';
+import { businessDay, isFutureCall, EMPTY_CALL_STATS, type CallStats, type Customer, type Followup, type FollowupView } from '@insurance-crm/shared';
 import { createHash } from 'node:crypto';
 
 type Touch = { channel: string; outcome: string; record_kind?: string | null };
@@ -52,7 +52,7 @@ export function memoryFacts(
     // Keep a recorded attempt out of "never called" even if the device
     // clock runs ahead. Effective contact still requires an elapsed time.
     const f = factFor(facts,c.customer_id);
-    if (c.channel === 'phone') f.called = true;
+    if (c.channel === 'phone' && !isFutureCall(c.occurred_at,now)) f.called = true;
     if (!Number.isFinite(time) || time > now.getTime() || !effectiveContact(c)) continue;
     if (!f.lastContactAt || time > Date.parse(f.lastContactAt)) f.lastContactAt = new Date(time).toISOString();
     if (range && time >= (range.start ?? -Infinity) && time < (range.endExclusive ?? Infinity)) {

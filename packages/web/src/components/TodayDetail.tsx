@@ -15,12 +15,26 @@ export function TodayDetail({ title, children, onClose, trigger, pointer }: {
   const [animate] = useState(pointer);
   const exit = useRef<Animation | null>(null);
 
+  // A refresh may disable or remove the active action (e.g. restoring a task).
+  // Keep keyboard focus inside this dialog, away from the inverse action.
+  useEffect(() => {
+    const dialog = ref.current;
+    if (dialog?.open && document.activeElement === document.body) {
+      dialog.querySelector<HTMLButtonElement>('header button')?.focus({ preventScroll: true });
+    }
+  });
+
   useEffect(() => () => {
     exit.current?.cancel();
     const target = originalTrigger.current;
     requestAnimationFrame(() => {
-      if (target?.isConnected && target.getClientRects().length && !document.querySelector('dialog[open]')) {
+      if (document.querySelector('dialog[open]')) return;
+      if (target?.isConnected && target.getClientRects().length) {
         target.focus({ preventScroll: true });
+      } else if (document.activeElement === document.body) {
+        // The task may have left the selected filter.
+        const filter = document.querySelector<HTMLButtonElement>('.task-actions [aria-checked="true"]');
+        if (filter?.getClientRects().length) filter.focus();
       }
     });
   }, []);

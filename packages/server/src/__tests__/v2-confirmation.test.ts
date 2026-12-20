@@ -20,11 +20,11 @@ describe.each(stores)('CRM 2.0 %s · call and service confirmations', storage =>
     source_call_id: randomUUID(), occurred_at: '2026-12-12T16:00:00+08:00', summary: '合成接听记录', outcome: 'connected' as const,
   });
   async function customer() {
-    const result = await h.store.createCustomer({ name: '测试客户' + randomUUID(), source_type: 'manual' }, actor);
+    const result = await h.store.createCustomer({ name: '测试客户' + randomUUID(), primary_phone: '135'+String(Math.floor(Math.random()*1e8)).padStart(8,'0'), source_type: 'manual' }, actor);
     if (!result.created) throw new Error('Expected unique test record');
     return result.customer;
   }
-  const event = () => h.store.createCampaign({ request_id: randomUUID(), name:'合成活动' }, actor);
+  const event = (event_date?:string) => h.store.createCampaign({ request_id: randomUUID(), name:'合成活动', event_date }, actor);
   async function read(id: string): Promise<CampaignListItem> {
     const result = (await h.store.listCampaigns()).find(c => c.id === id);
     if (!result) throw new Error('Expected test campaign');
@@ -140,7 +140,8 @@ describe.each(stores)('CRM 2.0 %s · call and service confirmations', storage =>
   });
 
   it('links a reviewed member to a subsequent event, existing calendar occurrence or a new CRM-only task', async () => {
-    const c = await customer(), a = await event(), b = await event();
+    const c = await customer(), a = await event(new Date(Date.now()-86400_000).toISOString()),
+      b = await event(new Date(Date.now()+86400_000).toISOString());
     const m = await h.store.updateCampaignMember(a.id,c.id,{stage:'screened_in'},actor);
     const route = '/campaigns/' + a.id + '/members/' + c.id + '/reviews';
     const next = { kind:'campaign',campaign_id:b.id };
@@ -170,10 +171,17 @@ describe.each(stores)('CRM 2.0 %s · call and service confirmations', storage =>
       summary:'合成旧通话',outcome:'connected' },actor)).interaction.id;
     for (let i = 0; i < 20; i++) await h.store.logInteraction(c.id, { channel:'wechat',
       occurred_at:'2026-11-01T10:30:00+08:00', summary:'合成沟通' + i,outcome:'connected' },actor);
-    expect((await h.store.getCustomer360(c.id)).interactions).toHaveLength(20);
+    const initial = await h.store.getCustomer360(c.id);
+    expect(initial.interactions).toHaveLength(20);
+    expect(initial.interactions_truncated).toBe(true);
     const check = (id:string) => h.app.inject({method:'GET',url:'/api/v1/customers/'+id+'?include_interaction_id='+first});
-    expect((await check(c.id)).json().interactions).toHaveLength(21);
+    const selected = await check(c.id);
+    expect(selected.json().interactions).toHaveLength(21);
+    expect(selected.json().interactions_truncated).toBe(true);
     expect((await check(other.id)).json().interactions).toHaveLength(0);
+    const page = await h.app.inject({method:'GET',url:'/api/v1/customers/'+c.id+'?interaction_offset=20&interaction_limit=20'});
+    expect(page.json().interactions).toHaveLength(1);
+    expect(page.json().interactions_truncated).toBe(false);
   });
 
   it('invalidates notifications when the schedule changes but not on a notes edit',async()=>{

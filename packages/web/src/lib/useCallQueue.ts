@@ -1,10 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { phoneOwners } from '../components/PhoneReview.js';
+import { customerNumber } from './customer-identity.js';
+import { normalizePhone } from '@insurance-crm/shared';
 import { phoneRestriction } from '@insurance-crm/shared/desk';
 import { api } from '../api.js';
 import type { PersonRef } from '../components/CustomerPicker.js';
 import { dismissToast, pushToast } from './toast-bus.js';
 import type { DeskLocation } from './workspace-navigation.js';
-import { callStorageKey, type CallDraft, type CallOutcome, newCall, readQueue, updateQueue } from './call-queue.js';
+import { callStorageKey, type CallDraft, type CallOutcome, isAppointmentDraft, newCall, readQueue, updateQueue } from './call-queue.js';
 
 export type CallProgress={draft:CallDraft;next:boolean;skipped:boolean;};
 const notify=(text:string)=>pushToast({text,durationMs:3500});
@@ -87,7 +90,7 @@ export function useCallQueue(){
   }
   function startCall(c:PersonRef|null,outcome:CallOutcome|''='',origin?:DeskLocation,cursor?:CallDraft['cursor']){
     const prior=state.current.find(r=>c && r.person?.id===c.id && !r.verified);
-    if(prior){notify('前一通仍待登记，请核实客户及时间。');select(prior);return}
+    if(prior){notify(isAppointmentDraft(prior)?'这位客户有未完成的预约，请先核对。':'前一通仍待登记，请核实客户及时间。');select(prior);return}
     select({...newCall(c,outcome,origin),cursor});
   }
   function closeCall(d:CallDraft,next=false,skipped=false) {
@@ -101,16 +104,16 @@ export function useCallQueue(){
     }
     if(!d.person&&!d.pending&&!d.summary.trim()&&!d.outcome){write(d.id);return false}
     if(d.pending || (!skipped && !d.verified)){
-      write(d.id,d);
+      write(d.id,!d.pending && isAppointmentDraft(d)?{...d,appointmentDraft:true}:d);
     }else write(d.id);
     if(selectedNow && d.person && d.origin)setProgress({draft:d,next,skipped});
     if(d.verified && !d.pending)pushToast({
       id:'call-result',
-      text:d.replyChanged ? (d.person?.name??'')+' · 原通话已核实，场次答复已有更正，已保留最新记录。'
+      text:d.appointment ? (d.person?.name??'')+' · 已转为 CRM 预约，未记通话' : d.replyChanged ? (d.person?.name??'')+' · 原通话已核实，场次答复已有更正，已保留最新记录。'
         : '已核实 · '+(d.person?.name??'')+' · '+(d.members?.length?d.members.length+' 场答复':'通话记录')+(d.next?' · 已关联待办':''),
       durationMs:3500,
     });
-    else if(!skipped)notify(d.pending?'待核对，已保留原编号':'已留在待补录，未写入通话');
+    else if(!skipped)notify(d.pending?'待核对，已保留原编号':isAppointmentDraft(d)?'已暂存预约草稿，未写入待办或通话':'已留在待补录，未写入通话');
     return selectedNow;
   }
   const consumeProgress=useCallback((done:CallProgress)=>{
@@ -122,7 +125,7 @@ export function useCallQueue(){
     cancelDial();
     if(!active.current || document.visibilityState!=='visible')return false;
     const old=state.current.find(r=>r.person?.id===c.id && !r.verified);
-    if(old){select(old);notify('此人已有待补通话，请先核对。');return false}
+    if(old){select(old);notify(isAppointmentDraft(old)?'这位客户有未完成的预约，请先核对。':'此人已有待补通话，请先核对。');return false}
     const controller=new AbortController();
     checking.current={id:c.id,phone:original,controller};
     let notice:string|undefined;
@@ -142,13 +145,19 @@ export function useCallQueue(){
     };
     controller.signal.addEventListener('abort',clearWait,{once:true});
     const path=window.history.state?.crmWorkspaceEntry;
-    void api.getCustomer360(c.id,undefined,controller.signal).then(({customer})=>{
+    void api.getCustomer360(c.id,undefined,controller.signal).then(async ({customer})=>{
       if(!active.current || checking.current?.controller!==controller || document.visibilityState!=='visible' || window.history.state?.crmWorkspaceEntry!==path)return;
       if(customer.id!==c.id || original!==customer.primary_phone || c.name!==customer.name) throw new Error('客户或号码已变更，请刷新名单并重新核实。');
       const reason=phoneRestriction(customer);
       if(reason)throw new Error(reason);
-      const safe=original?.replace(/[\s()-]/g,'');
-      if(!safe || !/^\+?\d{3,18}$/.test(safe))throw new Error('请先核对电话号码。');
+      const safe = normalizePhone(original);
+      const owners=await phoneOwners(safe,controller.signal);
+      if(!active.current || checking.current?.controller!==controller || document.visibilityState!=='visible' ||
+         window.history.state?.crmWorkspaceEntry!==path)return;
+      if(!owners.some(x=>x.id===c.id))throw new Error('未能核对号码归属，请刷新名单。');
+      if(owners.length>1 && !window.confirm('以下客户共用号码尾号 '+safe.slice(-4)+'，请核对通话对象。\n'+
+        owners.map(x=>x.name+' · '+customerNumber(x.id,owners.map(y=>y.id))).join('\n')+
+        '\n确认拨给 '+c.name+' · '+customerNumber(c.id,owners.map(x=>x.id))+'？'))return;
       const draft=newCall({id:c.id,name:c.name,phone:original},'',origin);
       checking.current=null;
       select({...draft,cursor},false);

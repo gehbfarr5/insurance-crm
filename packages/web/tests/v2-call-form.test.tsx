@@ -6,13 +6,19 @@ import {api,req,ApiRequestError} from '../src/api.js';
 import {CallRecorder} from '../src/components/CallRecorder.js';
 import {changeCall,newCall,type CallDraft} from '../src/lib/call-queue.js';
 import {DEFAULT_FILTERS} from '../src/lib/desk-filters.js';
+import {beijingInputToIso} from '../src/lib/campaign-workflow.js';
 
 vi.mock('../src/api.js',async orig=>{
   const real=await orig<typeof import('../src/api.js')>();
   return {...real,req:vi.fn(),api:{...real.api,getCustomer360:vi.fn(),annotateCall:vi.fn(),logInteraction:vi.fn()}};
 });
 afterEach(()=>vi.resetAllMocks());
-const c={id:crypto.randomUUID(),name:'模拟客户',phone:'10000000006'};
+const c={id:crypto.randomUUID(),name:'模拟客户',phone:'13800000006'};
+// These handler probes use server rendering (effects don't mount). Supply the
+// resolved identity read; the actual preflight and write calls still run below.
+vi.mock('../src/lib/call-contact.js',()=>({useCallContact:(person?:typeof c)=>({
+  customer:person,number:person?.phone,review:{blocked:false},restriction:null,loading:false,blocked:false,
+})}));
 const origin={filters:DEFAULT_FILTERS,offset:0,screening:null};
 const interactionId=crypto.randomUUID();
 function press(n:ReactNode,label:string):undefined|(()=>void) {
@@ -42,7 +48,33 @@ function success(){
   vi.mocked(api.getCustomer360).mockResolvedValue({interactions:[row]} as unknown as Awaited<ReturnType<typeof api.getCustomer360>>);
 }
 describe('外呼登记的实际提交路径',()=>{
+  it('通话时间输入固定按北京时间解析，不随设备时区漂移',()=>{
+    expect(beijingInputToIso('2026-12-18T10:00')).toBe('2026-12-18T02:00:00.000Z');
+    expect(beijingInputToIso('2026-12-18T10:00:15')).toBe('2026-12-18T02:00:15.000Z');
+    expect(beijingInputToIso('')).toBeNull();
+  });
   const render=(draft:CallDraft)=>renderToStaticMarkup(<CallRecorder draft={draft} onChange={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()}/>);
+  it('未来预约隐藏通话结果，过了约定时刻也不会显示为已接通',()=>{
+    const d=changeCall(newCall(c,'connected',origin),{occurred:new Date(Date.now()+86400_000).toISOString()});
+    const markup=render(d);
+    expect(markup).toContain('核对预约');
+    expect(markup).toContain('预约备注');
+    expect(markup).not.toMatch(/通话结果|已接通|未接并下一位|保存并下一位/);
+    const old={...d,occurred:new Date(Date.now()-3600_000).toISOString()};
+    expect(render(old)).toContain('已实际通话，改为补记');
+    expect(render(old)).not.toContain('已接通');
+    expect(form(old,'已实际通话，改为补记').change).toHaveBeenCalledWith(
+      expect.objectContaining({outcome:'',appointmentDraft:false}));
+  });
+  it('回电核对的日期和时分完整显示，底部操作和滚动表单分开',()=>{
+    const next={kind:'new',action_type:'call',title:'核实面谈资料',due_at:'2020-01-03T09:05:00Z'} as const;
+    const draft:CallDraft={...newCall(c,'connected',origin),occurred:'2020-01-02T02:52:00Z',next};
+    const html=render(draft);
+    expect(html).toContain('<span class="whitespace-nowrap">2020-01-02 10:52 北京时间</span>');
+    expect(html).toContain('<span class="whitespace-nowrap">2020-01-03 17:05 北京时间</span>');
+    expect(html).toMatch(/<\/div><div class="crm-actions v2-call-buttons">.*<\/div><\/dialog>$/);
+    expect(render({...draft,next:{...next,due_at:'2020-01-03'}})).toContain('2020-01-03 · 未定时');
+  });
   it('快捷记通话和换人后的草稿没有原名单，未接只保存本次，不提示下一位',async()=>{
     const d=newCall(c);
     const replacement=changeCall(newCall(c,'',origin),{person:{...c,id:crypto.randomUUID()}});
@@ -131,6 +163,15 @@ describe('外呼登记的实际提交路径',()=>{
       expect(last.requestId).toBeUndefined();
       expect(last.next).toBeUndefined();
     }else expect(last).toMatchObject({id:d.id,pending:true,requestId:d.requestId,next:d.next});
+  });
+  it('明确未写入的场次冲突仍然保留新回电的时分和原话',async()=>{
+    const next={kind:'new',title:'回电',action_type:'call',due_at:'2026-12-18T08:00:00Z'} as const;
+    const d={...newCall(c,'connected',origin),summary:'周五四点回电',pending:true,requestId:crypto.randomUUID(),next};
+    vi.mocked(req).mockRejectedValueOnce(new ApiRequestError('活动已变化',409,'not_committed'));
+    const result=form(d,'按原编号核对');
+    await vi.waitFor(()=>expect(result.change).toHaveBeenLastCalledWith(expect.objectContaining({
+      pending:false,requestId:undefined,next,summary:d.summary})));
+    expect(result.close).not.toHaveBeenCalled();
   });
   it('重放成功后读回原场次已更正，保留更新的结果并结束待核对',async()=>{
     const member={campaign_id:crypto.randomUUID(),expected_updated_at:null,label:'周末场',reply:'accepted' as const};

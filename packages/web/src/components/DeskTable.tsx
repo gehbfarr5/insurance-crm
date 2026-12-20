@@ -1,23 +1,38 @@
 import { phoneRestriction, type Customer, type DeskCustomer, RAPPORT_TAGS } from '@insurance-crm/shared';
+import { plannedTime } from '../lib/task-workflow.js';
+import { beijingTime } from '../lib/campaign-workflow.js';
 import { Phone, Star } from 'lucide-react';
 import { useState, useSyncExternalStore, type Ref } from 'react';
 import {
   fmtDateTime,
   fmtMoney,
-  fmtShortDate,
-  followupUrgency,
   OUTCOME_LABEL,
   OUTCOME_TONE,
   RAPPORT_LABEL,
   RAPPORT_TONE,
   relTime,
 } from '../lib/format.js';
-import { badgeCls, selectCls } from '../lib/ui.js';
+import { badgeCls, btn, selectCls } from '../lib/ui.js';
 import { RollingNumber } from './Motion.js';
 import { deskRows } from '../lib/desk-progress.js';
 
 import { QuickActions, type QuickOutcome } from './QuickActions.js';
 export { QuickActions, type QuickOutcome } from './QuickActions.js';
+
+export function DeskRegistration({customer,restriction=phoneRestriction(customer),onQuick,compact=false}:{
+  customer:DeskCustomer;
+  restriction?:string|null;
+  onQuick:(c:DeskCustomer,o?:QuickOutcome)=>void;
+  compact?:boolean;
+}) {
+  if (!restriction) return <QuickActions onQuick={o=>onQuick(customer,o)}/>;
+  return <button type="button" className={btn+' h-7 shrink-0 px-2'}
+    title={restriction+'，请先说明通话来源'}
+    aria-label={compact?'补记'+customer.name+'的通话，须说明来源':undefined}
+    onClick={e=>{e.stopPropagation();onQuick(customer)}}>
+    {compact?'补记':'说明来源并补记'}
+  </button>;
+}
 
 export function CallSummary({ c }: { c: DeskCustomer }) {
   return (
@@ -49,8 +64,10 @@ export function CallSummary({ c }: { c: DeskCustomer }) {
 }
 
 export function FollowupStageCell({ c }: { c: DeskCustomer }) {
-  const urgency = followupUrgency(c.next_action_at);
-  const dateText = fmtShortDate(c.next_action_at);
+  const day = beijingTime(c.next_action_at).slice(0, 10);
+  const today = beijingTime(new Date().toISOString()).slice(0, 10);
+  const urgency = day === today ? 'today' : day < today ? 'overdue' : 'upcoming';
+  const dateText = c.next_action_at && plannedTime(c.next_action_at);
   const dateCls =
     urgency === 'overdue'
       ? 'text-[color:var(--error)] font-medium'
@@ -65,7 +82,7 @@ export function FollowupStageCell({ c }: { c: DeskCustomer }) {
       </span>
       {dateText && (
         <span className={`tnum whitespace-nowrap text-[13px] ${dateCls}`}>
-          {urgency === 'overdue' ? `逾期 ${dateText}` : urgency === 'today' ? `今日` : dateText}
+          {urgency === 'overdue' ? `逾期 ${dateText}` : urgency === 'today' ? `今日 ${dateText}` : dateText}
         </span>
       )}
     </div>
@@ -83,7 +100,10 @@ export function DialLink({
 }) {
   const reason=phoneRestriction(customer);
   if (reason || !customer.primary_phone) {
-    return <span className="text-[color:var(--muted-foreground)]" title={reason??undefined}>{customer.primary_phone?"已暂停电话":"电话待补"}</span>;
+    const stopped = reason === '客户已要求暂停联系' || reason === '客户已停用';
+    return <span className="text-[color:var(--muted-foreground)]" title={reason??undefined}>
+      {!customer.primary_phone ? '电话待补' : reason?.includes('格式') ? '号码待核对' : stopped ? '已暂停全部联系' : customer.tags.includes('仅微信') ? '仅微信' : '已暂停电话'}
+    </span>;
   }
   const verify = customer.phone_review === 'changed' ? '号码已变' : customer.phone_review ? '旧名单未记号码' : '';
   return (
@@ -140,7 +160,7 @@ export function DeskTable({
   message?: React.ReactNode;
   scrollRef: Ref<HTMLDivElement>;
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
-  onQuick: (c: DeskCustomer, o: QuickOutcome) => void;
+  onQuick: (c: DeskCustomer, o?: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
   onChangeStage: (c: DeskCustomer, tag: Customer['rapport_tag']) => void;
 }) {
@@ -160,16 +180,16 @@ export function DeskTable({
       {c.original_position&&<small className="text-[color:var(--muted-foreground)]">{c.original_position}</small>}
       <button type="button" className="desk-customer-name truncate text-left hover:underline" onClick={e=>{e.stopPropagation();onOpen(c,e.detail>0)}}>{c.name}</button>
       {c.visit_priority==='high'&&<Star size={14} className="shrink-0 text-[color:var(--warning)]" aria-label="重点"/>}
-      <small className="v2-table-bio">{[c.gender!=='未知'?c.gender:'',c.age!=null?c.age+'岁':''].filter(Boolean).join(' ')}</small>
+      <small className="v2-table-bio">{[c.gender!=='未知'?c.gender:'',c.age!=null?c.age+(c.birthday?'周岁':'岁（估）'):''].filter(Boolean).join(' ')}</small>
       {states.get(c.id)&&<small className="v2-progress">{states.get(c.id)}</small>}
     </div>],
     ['拨号',155,c=><DialLink customer={c} onDial={onDial} compact/>],
     ['居住地区',150,c=><span title={c.address??''}>{c.address||'地址待补'}</span>],
     ['上次结果与备注',215,c=><span title={c.last_call_summary||c.manual_summary||''}>
       {c.last_call_outcome?(OUTCOME_LABEL[c.last_call_outcome]??c.last_call_outcome)+' · ':''}{c.last_call_summary||c.manual_summary||'—'}</span>],
-    ['下次行动',130,c=>c.next_action_at?fmtShortDate(c.next_action_at):'—'],
+    ['下次行动',158,c=>c.next_action_at?<span className="tnum" title={plannedTime(c.next_action_at,true)}>{plannedTime(c.next_action_at)}</span>:'—'],
     ['有效联络',116,c=>c.last_contact_at?relTime(c.last_contact_at):'暂无'],
-    ['快捷登记',232,c=><QuickActions onQuick={o=>onQuick(c,o)}/>],
+    ['快捷登记',232,c=><DeskRegistration customer={c} onQuick={onQuick}/>],
     ['沟通感受',122,c=><select className={selectCls+' h-7'} value={c.rapport_tag} aria-label={'修改'+c.name+'沟通感受'}
       onClick={e=>e.stopPropagation()} onChange={e=>onChangeStage(c,e.target.value as Customer['rapport_tag'])}>
       {RAPPORT_TAGS.map(t=><option key={t} value={t}>{RAPPORT_LABEL[t]}</option>)}

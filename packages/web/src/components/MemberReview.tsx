@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CampaignListItem, EventBinding, Followup, MemberReviewInput } from '@insurance-crm/shared';
+import { preferredPlan, timedDraft } from '../lib/contact-plan.js';
+import { useScheduleReview } from './ScheduleReview.js';
+import { identityHint } from '../lib/customer-identity.js';
+import { conflictsWithPreference, phoneRestriction, isNextCampaign, type CampaignListItem, type EventBinding, type Followup, type MemberReviewInput } from '@insurance-crm/shared';
 import { api, ApiRequestError } from '../api.js';
 import { activeTasks, beijingTime, nextTask, type FollowupDraft, type Member, type NextStep } from '../lib/campaign-workflow.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
 import { EventLookup } from './CampaignBinding.js';
+import { ExistingTask } from './TaskSchedule.js';
+import { plannedTime, sameDeadline } from '../lib/task-workflow.js';
 import { TaskFields } from './TaskPanel.js';
 import { WorkflowPanel } from './WorkflowPanel.js';
 
@@ -22,6 +27,9 @@ export function MemberReview({
   const [stage,setStage]=useState<NonNullable<MemberReviewInput['stage']>|''>('');
   const [choice,setChoice]=useState<NextStep['kind']|'none'>('none');
   const [followup,setFollowup]=useState('');
+  const [editing,setEditing]=useState<string>();
+  const [moving,setMoving]=useState(false);
+  const [restriction,setRestriction]=useState<string|null>(null);
   const [tasks,setTasks]=useState<Followup[]>();
   const [draft,setDraft]=useState<FollowupDraft>({title:'',action_type:'call',day:'',time:''});
   const [nextCampaign,setNextCampaign]=useState('');
@@ -34,21 +42,38 @@ export function MemberReview({
   const [pending,setPending]=useState<Omit<MemberReviewInput,'followup_id'>>();
   const [receipt,setReceipt]=useState<{interaction_id:string;followup_id:string|null}>();
   const lock=useRef(false);
-  const available=campaigns.filter(c=>c.id!==campaignId && (c.status==='active' || c.status==='draft'));
+  const sourceCampaign=campaigns.find(c=>c.id===campaignId);
+  const available=campaigns.filter(c=>sourceCampaign && isNextCampaign(sourceCampaign,c))
+    .sort((a,b)=>Date.parse(a.event_date!)-Date.parse(b.event_date!));
   const selected=available.find(c=>c.id===nextCampaign);
   const currentTask=tasks?.find(t=>t.id===followup);
+  const conflictingTask=currentTask && conflictsWithPreference(currentTask,restriction);
   const stale=reviewVersion!==member.updated_at;
-  const incomplete=choice==='existing' ? !currentTask : choice==='campaign' ? !selected :
+  const incomplete=choice==='existing' ? !currentTask || conflictingTask : choice==='campaign' ? !selected :
     choice==='event' ? !event : choice==='new' ? !tasks || !draft.title.trim() :
     !quote.trim() && !judgment.trim() && !stage;
-  const blocked=!pending && (frozen || stale || incomplete);
+  const schedule=useScheduleReview(choice==='new' && !pending && !editing ? timedDraft(draft) : null,member.customer_id);
+  const blocked=!pending && (frozen || stale || incomplete || !!editing || schedule.blocked ||
+    (choice==='new' && conflictsWithPreference(draft,restriction)));
+  const taskCard=(t:Followup,allowUse:boolean)=><ExistingTask key={t.id} task={t} restriction={restriction} owner={member.customer_name}
+    disabled={busy || !!pending || (!!editing && editing!==t.id)}
+    onEditing={active=>setEditing(active?t.id:undefined)} onSaving={setMoving}
+    onUse={allowUse?()=>{setFollowup(t.id);setChoice('existing')}:undefined}
+    onSaved={saved=>{
+      setTasks(rows=>rows && activeTasks(rows.map(f=>f.id===saved.id?saved:f),member.customer_id));
+      // Rescheduling does not select this task as the next step.
+    }}/>;
 
   useEffect(()=>{
     let current=true;
     setTasks(undefined);
     setLoadError('');
     api.getCustomer360(member.customer_id).then(d=>{
-      if(current) setTasks(activeTasks(d.followups,member.customer_id));
+      if(!current)return;
+      const reason=phoneRestriction(d.customer);
+      setRestriction(reason);
+      if(reason)setDraft(old=>old.action_type==='call' && !old.title ? {...old,...preferredPlan(reason)} : old);
+      setTasks(activeTasks(d.followups,member.customer_id));
     }).catch((e:Error)=>{if(current) setLoadError(e.message)});
     return ()=>{current=false};
   },[member.customer_id,retry]);
@@ -61,7 +86,7 @@ export function MemberReview({
     if(choice==='new') return nextTask(draft);
     if(choice==='campaign'){
       if (!selected) throw new Error('请核对可用的下一场活动');
-      return {kind:'campaign',campaign_id:selected.id};
+      return {kind:'campaign',campaign_id:selected.id,expected_event_date:selected.event_date!};
     }
     if(choice==='event'){
       if (!event) throw new Error('请先选择已核实的原日程');
@@ -96,7 +121,7 @@ export function MemberReview({
         if(!task || saved.followup_id!==review.followup_id ||
           (body.next.kind==='existing' && saved.followup_id!==body.next.id) ||
           (body.next.kind==='new' && (task.external_sync_allowed!==false || task.interaction_id!==saved.interaction_id ||
-            task.title!==body.next.title || beijingTime(task.due_at)!==beijingTime(body.next.due_at))))
+            task.title!==body.next.title || !sameDeadline(task.due_at,body.next.due_at))))
           throw new Error('关联的回访待办尚未读回。');
       }
       if (body.next?.kind==='campaign'){
@@ -120,9 +145,9 @@ export function MemberReview({
     } finally {lock.current=false;setBusy(false)}
   }
 
-  return <WorkflowPanel title={member.customer_name+' · 会后沟通'} busy={busy} onClose={close} onSubmit={()=>void save()}
+  return <WorkflowPanel title={member.customer_name+' · '+identityHint(member.customer_id,member.customer_phone_last4)+' · 会后沟通'} busy={busy || moving} onClose={close} onSubmit={()=>void save()}
     actions={<>
-      <button type="button" className={btn} disabled={busy} onClick={close}>返回</button>
+      <button type="button" className={btn} disabled={busy || moving} onClick={close}>返回</button>
       <button type="submit" className={btnPrimary} disabled={busy || blocked}>
         {busy?'正在核对…':receipt?'读回原记录':pending?'按原编号重试':'保存会后沟通'}
       </button>
@@ -130,9 +155,9 @@ export function MemberReview({
     {pending && !busy && <p className="workflow-warn" role="status">{receipt?'已提交，请读回原记录核对，不要重复新建。':'提交结果待核实，请按原编号重试。'}</p>}
     {member.round2_notes && <p className="workflow-sub">上次判断 · {member.round2_notes}</p>}
     {stale && !pending && <p className="workflow-warn" role="alert">名单已有更新，请核对后再保存。
-      <button className={btn} type="button" onClick={()=>{setVersion(member.updated_at);setRetry(v=>v+1);setFollowup('')}}>载入最新版本</button>
+      <button className={btn} type="button" disabled={moving} onClick={()=>{setEditing(undefined);setVersion(member.updated_at);setRetry(v=>v+1);setFollowup('')}}>载入最新版本</button>
     </p>}
-    <fieldset className="workflow-fields" disabled={busy || !!pending}>
+    <fieldset className="workflow-fields" disabled={busy || moving || !!pending}>
       <label>客户原话
         <textarea value={quote} placeholder="例如，这周时间不方便，下次合适再说" maxLength={20000} rows={3}
           onChange={e=>setQuote(e.target.value)} className={inputCls}/>
@@ -147,7 +172,7 @@ export function MemberReview({
         </select>
       </label>
       <label>下一步
-        <select className={inputCls} value={choice} onChange={e=>{setChoice(e.target.value as typeof choice);setEvent(null);setError('')}}>
+        <select className={inputCls} disabled={!!editing} value={choice} onChange={e=>{setChoice(e.target.value as typeof choice);setEvent(null);setError('')}}>
           <option value="none">暂无行动，只留记录</option>
           <option value="existing">沿用已有待办</option>
           <option value="new">新建 CRM 待办</option>
@@ -156,20 +181,31 @@ export function MemberReview({
         </select>
       </label>
       {choice==='existing' && <label>选择未完成的待办
-        <select className={inputCls} value={followup} onChange={e=>setFollowup(e.target.value)} required>
+        <select className={inputCls} disabled={!!editing} value={followup} onChange={e=>setFollowup(e.target.value)} required>
           <option value="">{!tasks?'正在查找…':tasks.length?'请选择':'没有未完成的待办'}</option>
-          {tasks?.map(t=><option key={t.id} value={t.id}>{t.title} · {beijingTime(t.due_at)||'未定日期'}</option>)}
+          {tasks?.map(t=><option key={t.id} value={t.id}>{conflictsWithPreference(t,restriction)?'需改跟进方式 · ':''}{t.title} · {plannedTime(t.due_at)}</option>)}
         </select>
       </label>}
       {choice==='existing' && tasks?.length===0 && <button className={btn} type="button" onClick={()=>setChoice('new')}>改为新建 CRM 待办</button>}
-      {choice==='existing' && currentTask && <p className="workflow-sub">只关联该待办，不修改原定时间。</p>}
+      {choice==='existing' && currentTask && <>
+        <p className="workflow-sub">{conflictingTask?'这条待办暂不能沿用，请先核对跟进方式，或改选其他待办。':'保存沟通时只关联这条待办。如需调整时间，请先单独改期。'}</p>
+        {taskCard(currentTask,false)}
+      </>}
       {choice==='new' && <>
         {!tasks && !loadError && <p className="workflow-sub" role="status">正在核对已有待办…</p>}
-        {tasks?.length ? <button type="button" className={btn} onClick={()=>setChoice('existing')}>已有 {tasks.length} 项待办，先查看</button> : null}
-        <TaskFields draft={draft} change={data=>setDraft({...draft,...data})}/>
+        {!!tasks?.length && <details className="workflow-summary" onToggle={e=>{
+          if(!e.currentTarget.open && editing)e.currentTarget.open=true;
+        }}>
+          <summary>已有 {tasks.length} 项待办，先查看</summary>
+          {tasks.map(t=>taskCard(t,true))}
+          <p className="workflow-sub">仅查看不会更改选择。继续填写下方内容可另建待办。</p>
+        </details>}
+        <TaskFields draft={draft} change={data=>setDraft({...draft,...data})} restriction={restriction}/>
+        {schedule.panel}
         <p className="workflow-sub">只在 CRM 建立，不新增外部提醒。</p>
       </>}
       {choice==='campaign' && <>
+        <p className="workflow-sub">仅列出晚于本场、尚未开场且时间已定的场次。已登记的历史关联仍可在成员记录中查看。</p>
         <label>下一场活动
           <select className={inputCls} value={nextCampaign} onChange={e=>setNextCampaign(e.target.value)} required>
             <option value="">{available.length?'选择下次活动':'暂无其他可选场次'}</option>

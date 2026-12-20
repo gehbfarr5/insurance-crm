@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CallOccurredAtSchema, FOLLOWUP_ACTION_TYPES, type Campaign, type Interaction } from './schemas.js';
+import { CallOccurredAtSchema, FOLLOWUP_ACTION_TYPES, type Campaign, type Followup, type Interaction } from './schemas.js';
 import { InviteReplySchema, TaskDeadlineSchema, type InviteReply } from './crm-workflow.js';
 
 const id=z.string().uuid();
@@ -53,11 +53,14 @@ export type AgentContact=Pick<Interaction,'id'|'occurred_at'|'channel'|'outcome'
 export interface AgentCampaign {
   campaign_id:string; name:string; event_date:string|null; status:Campaign['status'];
   related?:boolean;
+  needs_reconfirmation?:boolean;
   reply:InviteReply|null; attendance:'attended'|'not_attended'|null;
 }
 export interface AgentTask {
   id:string; title:string; due_at:string|null; action_type:typeof FOLLOWUP_ACTION_TYPES[number];
   selection_id:string; name:string;
+  customer_id?:string; phone_last4?:string|null; phone_restriction?:string|null;
+  priority?:Followup['priority']; linked_reminder?:boolean;
   status?:'open'; source?:'crm'; expires_at?:string;
 }
 export interface AgentOpenFollowups {total:number;items:AgentTask[]}

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { formatMuseReminderPayload } from '@insurance-crm/shared';
 import { buildApp } from '../app.js';
 
 const databaseUrl = process.env.CRM_RECOVERY_TEST_DATABASE;
@@ -43,11 +44,18 @@ async function setup() {
     remindersFetch:mock,icloudRemindersWriteEnabled:true});
   if (!databaseUrl) {
     for (const demo of await h.store.listFollowups()) {
-      await h.store.upsertFollowup({id:demo.id,customer_id:demo.customer_id},{...actor,crmOnly:true});
+      // Leave demo links intact and give each a matching original. A CRM-only
+      // write cannot detach an existing iCloud reminder.
+      const id=demo.icloud_reminder_id;
+      if (!id) continue;
+      const {customer}=await h.store.getCustomer360(demo.customer_id);
+      const original=formatMuseReminderPayload(demo,customer.name,customer.legacy_group_key);
+      records.set(id,{id,title:original.title,desc:original.notes,due_date:original.dueDate,
+        priority:original.priority==='High'?1:0,completed:demo.status==='done'});
     }
   }
   const name = '合成待办客户';
-  const created = await h.store.createCustomer({name},actor);
+  const created = await h.store.createCustomer({name,source_type:'manual'},actor);
   if (!created.created) throw new Error('Fixture customer was not created');
   const customer = created.customer;
   const create = async () => {

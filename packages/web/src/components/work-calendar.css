@@ -66,7 +66,7 @@
 }
 .wc :is(.wc-week-date,.wc-cell-day)[aria-current=date] span {box-shadow:inset 0 0 0 1px var(--wc-muted);font-weight:550}
 .wc :is(.wc-week-date,.wc-cell-day)[aria-pressed=true] span {background:var(--primary);color:var(--primary-foreground);box-shadow:none}
-.wc-corner,.wc-axis {position:sticky;left:0;background:var(--background);z-index:4;font-size:11px;color:var(--wc-muted)}
+.wc-week-head > .wc-corner:first-child,.wc-axis {position:sticky;left:0;background:var(--background);z-index:4;font-size:11px;color:var(--wc-muted)}
 .wc-corner:nth-child(9) {border-bottom:0;min-height:30px}
 .wc-all,.wc-cell {display:flex;flex-direction:column;gap:3px;padding:3px;min-width:0}
 .wc-axis {text-align:right}
@@ -134,3 +134,11 @@
     opacity:1!important;transform:none!important
   }
 }
+
+.wc-commitments { padding:10px 16px; border-bottom:var(--wc-edge); font-size:12px; line-height:1.6; color:var(--muted-foreground); }
+.wc-commitments strong, .wc-commitments time { color:var(--foreground); font-weight:550; }
+.wc-commitments summary { cursor:pointer; }
+.wc-commitments p { color:var(--foreground); }
+.wc-commitments div { margin:5px 0; display:flex; flex-wrap:wrap; gap:5px; max-height:145px; overflow:auto; }
+.cal-commitment { padding:6px 10px; text-align:left; display:flex; gap:5px 10px; flex-wrap:wrap; background:var(--surface-subtle); border:1px solid var(--border); border-radius:8px; cursor:pointer; overflow-wrap:anywhere; }
+.cal-commitment:hover { background:var(--hover); }

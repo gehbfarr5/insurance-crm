@@ -18,7 +18,14 @@ export const dayLabel = (key: string, form: Intl.DateTimeFormatOptions) =>
   new Date(key + 'T12:00:00+08:00').toLocaleDateString('zh-CN', { timeZone: tz, ...form });
 export const clock = (value: string) => timeKey.format(new Date(value));
 export const eventDay = (event: CalendarEntry) => event.start.length === 10 ? event.start : dayKey(event.start);
-export const eventTime = (event: CalendarEntry) => event.all_day ? '全天' : clock(event.start) + '–' + clock(event.end);
+export const eventTime = (event: CalendarEntry) => {
+  if (event.all_day) return '全天';
+  const startDay = eventDay(event);
+  const endDay = event.end.length === 10 ? event.end : dayKey(event.end);
+  if (startDay === endDay) return clock(event.start) + '–' + clock(event.end);
+  const nextDay = dayOffset(startDay, 1) === endDay;
+  return clock(event.start) + '–' + (nextDay ? '次日 ' : endDay + ' ') + clock(event.end);
+};
 export const eventKey = (event: CalendarEntry) => event.id + '/' + (event.recurrence_id ?? '');
 
 export function eventOverlaps(event: CalendarEntry, day: string) {

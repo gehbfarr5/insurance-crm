@@ -15,8 +15,8 @@ const GENDER_OPTIONS = [
 
 const CALL_OPTIONS: ReadonlyArray<{ value: CallFilter; label: string }> = [
   { value: 'all', label: '全部' },
-  { value: 'never_called', label: '未拨打' },
-  { value: 'exclude_7d', label: '排除近7天' },
+  { value: 'never_called', label: '无电话记录' },
+  { value: 'exclude_7d', label: '排除近 7 天有记录' },
   { value: 'exclude_rejected', label: '排除有过拒绝记录' },
   { value: 'invited', label: '已邀约' },
 ];
@@ -24,14 +24,14 @@ const CALL_OPTIONS: ReadonlyArray<{ value: CallFilter; label: string }> = [
 const SORT_OPTIONS: ReadonlyArray<{ value: DeskSortField; label: string }> = [
   { value: 'premium', label: '总保费' },
   { value: 'age', label: '年龄' },
-  { value: 'call_count', label: '拨打次数' },
-  { value: 'last_call_at', label: '上次拨打' },
+  { value: 'call_count', label: '电话次数' },
+  { value: 'last_call_at', label: '上次电话' },
 ];
 
 const CALL_LABELS: Record<CallFilter, string> = {
   all: '全部',
-  never_called: '未拨打',
-  exclude_7d: '排除近7天',
+  never_called: '无电话记录',
+  exclude_7d: '排除近 7 天有记录',
   exclude_rejected: '排除有过拒绝记录',
   invited: '已邀约',
 };
@@ -397,7 +397,7 @@ export function FilterBar({
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[13px] font-medium text-[color:var(--muted-foreground)]">外呼防重呼状态</div>
+              <div className="text-[13px] font-medium text-[color:var(--muted-foreground)]">电话记录筛选</div>
               <div className="flex flex-wrap gap-1.5">
                 {CALL_OPTIONS.map((o) => (
                   <button

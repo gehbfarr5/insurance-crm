@@ -1,3 +1,5 @@
+import { normalizePhone, phoneKind } from '@insurance-crm/shared';
+
 export interface ImportLine {
   row: number;
   draft: { name: string; primary_phone: string | null; address: string | null; note: string | null };
@@ -57,14 +59,14 @@ export function previewImport(raw: string): ImportLine[] {
     const row = idx + (hasHeader ? 2 : 1);
     const value = (index: number) => cells[hasHeader ? indices[index]! : index] ?? '';
     const name = value(0), original = value(1);
-    const phone = original.replace(/[ ()\-]/g,'').replace(/^(?:\+86|0086)/,'');
+    const phone = phoneKind(original) === 'invalid' ? original : normalizePhone(original);
     const draft = { name, primary_phone:phone || null, address:value(2) || null, note:value(3) || null };
     const warnings: string[] = [];
     let blocked = false;
     if (!name) { warnings.push('缺少姓名'); blocked = true; }
     if (cells.slice(hasHeader ? header.length : 4).some(Boolean)) {warnings.push('多余列，请检查分隔符');blocked = true;}
     if (!original) warnings.push('电话待补');
-    else if (!/^\d{7,15}$/.test(phone)) { warnings.push('请核对电话号码'); blocked = true; }
+    else if (phoneKind(original) === 'invalid') { warnings.push('请核对电话号码'); blocked = true; }
     const key = JSON.stringify(draft);
     if (seen.has(key)) { warnings.push('本批重复，已跳过'); blocked = true; }
     seen.add(key);

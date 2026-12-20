@@ -10,7 +10,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../services/store
 // PostgreSQL is opt-in, with a dedicated synthetic database. Never use DATABASE_URL.
 const databaseUrl=process.env.CRM_AGENT_TEST_DATABASE;
 const stores=databaseUrl ? ['memory','postgres'] as const : ['memory'] as const;
-const phone=()=>'100'+String(randomInt(100_000_000)).padStart(8,'0');
+const phone=()=>'139'+String(randomInt(100_000_000)).padStart(8,'0');
 const call=()=>({source_call_id:randomUUID(),occurred_at:'2026-11-14T12:00:00+08:00',outcome:'connected' as const});
 const confirmation=(p:AgentProposal)=>({revision:p.revision,confirmed:true});
 
@@ -90,6 +90,11 @@ describe.each(stores)('Agent business · %s',storage=>{
     const open=await service.call(scope,'open_followups',{...range,action_type:'call',exclude_paused:true});
     expect(open.total).toBe(1);
     expect(open.items[0]).toMatchObject({status:'open',source:'crm'});
+    expect(open.items[0]).not.toHaveProperty('customer_id');
+    expect(open.items[0]).not.toHaveProperty('phone_restriction');
+    const internal=await service.call(human,'open_followups',range);
+    expect(internal.items.find(row=>row.customer_id===paused.id)?.phone_restriction).toContain('暂停电话');
+    expect(internal.items.find(row=>row.customer_id===c.id)?.phone_last4).toBe(c.primary_phone?.slice(-4));
     expect((await service.call(scope,'open_followups',range)).total).toBe(2);
     expect((await service.call(scope,'open_followups',{...range,address_query:undefined})).total).toBe(3);
     expect((await service.call(scope,'open_followups',{selection_id:brief.selection_id,address_query:'南区'})).total).toBe(0);

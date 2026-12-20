@@ -14,6 +14,10 @@ import {
 } from '../today-cache.js';
 
 const token = 'synthetic-browser-token';
+it('keeps pending tasks and meetings cached while checking the owner of a number',()=>{
+  expect(affectedTodayParts('api/v1/customers/phone-review','POST')).toEqual([]);
+  expect(affectedTodayParts('api/v1/customers/abc','PATCH')).toContain('tasks');
+});
 it('only invalidates business records after a human assistant confirmation',()=>{
   const prefix='api/v1/assistant/';
   for(const path of ['customer_brief','propose_followup','proposals/id/preview','proposals/id/reject','interpret','workflow']){

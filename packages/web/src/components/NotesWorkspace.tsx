@@ -6,26 +6,33 @@ import { beijingTime } from '../lib/campaign-workflow.js';
 import { filterNotes, noteItem, noteKind, noteTypes, workNotes, type NoteFilter, type WorkNote } from '../lib/note-workflow.js';
 import { btn, btnGhost, btnPrimary, inputCls } from '../lib/ui.js';
 import type { IntakeStart } from './IntakePanel.js';
+import { storedDrafts } from '../lib/intake-session.js';
 import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
 import { Segmented } from './Motion.js';
 import { WorkflowPanel } from './WorkflowPanel.js';
 import './notes-workspace.css';
 
-type NoteCategory=Exclude<NoteFilter,'all'>;
-type Draft={category:NoteCategory;person:PersonRef|null;title:string;body:string};
+import { finishDraft, hasText, selectDraft, type NoteBook, type NoteCategory, type NoteDraft as Draft } from '../lib/note-drafts.js';
+import { identityHint } from '../lib/customer-identity.js';
 type Compose=(start:IntakeStart)=>void;
 const categories=(Object.keys(noteTypes) as NoteFilter[]).map(value=>({value,label:noteTypes[value]}));
 
-function NoteEditor({draft,onChange,onPreview,onClose}:{
+function NoteEditor({draft,onChange,onPreview,onClose,others,choose}:{
+  others:Draft[];choose:(category:NoteCategory,person:PersonRef|null)=>void;
   draft:Draft;onChange:(next:Draft)=>void;onPreview:Compose;onClose:()=>void;
 }){
   const {title,body,person,category}=draft;
   const [error,setError]=useState('');
-  const ready=body.trim() && (category!=='customer' || person) && (category!=='apple' || title.trim());
+  const [switching,setSwitching]=useState(false);
+  function pick(next:NoteCategory, recipient:PersonRef|null) {
+    setError(''); setSwitching(false); choose(next,recipient);
+  }
+  const ready=!switching && body.trim() && (category!=='customer' || person) && (category!=='apple' || title.trim());
   function preview(){
+    if(!ready)return;
     try{
       const item=noteItem(category,title,body,person?.id);
-      onPreview({text:body,provider:'manual',item,...(category==='customer' && person?{person}:{})});
+      onPreview({text:body,provider:'manual',item,...(category==='customer' && person?{person,memoOwnerId:person.id}:{})});
     }catch(e){setError(e instanceof Error?e.message:'请核对备忘内容')}
   }
   return <WorkflowPanel title="新建备忘" busy={false} onClose={onClose} onSubmit={preview}
@@ -35,23 +42,33 @@ function NoteEditor({draft,onChange,onPreview,onClose}:{
     </>}>
     <label>保存位置
       <select className={inputCls} value={category}
-        onChange={e=>onChange({...draft,category:e.target.value as NoteCategory,person:null})}>
+        onChange={e=>pick(e.target.value as NoteCategory,null)}>
         <option value="work">CRM · 工作备忘</option>
         <option value="customer">CRM · 客户备忘</option>
         <option value="apple">iCloud · 备忘录</option>
       </select>
     </label>
     {category==='customer' && <div className="workflow-party"><span>客户档案</span>
-      <CustomerPicker person={person} onChange={next=>onChange({...draft,person:next,
-        ...(person && person.id!==next?.id?{title:'',body:''}:{})})}/>
+      {switching && person && <div className="workflow-sub">
+        原稿保留在 {person.name} · {identityHint(person.id,person.phone)}，换人后单独填写。{' '}
+        <button type="button" className="crm-link" onClick={()=>setSwitching(false)}>取消更换</button>
+      </div>}
+      <CustomerPicker key={person?.id || 'unassigned'} person={switching?null:person}
+        onChange={next=>next?pick(category,next):setSwitching(true)}/>
+    </div>}
+    {!!others.length && <div className="workflow-sub">本页其他草稿{' '}
+      {others.map(other=><button type="button" key={other.person?.id||other.category} className="crm-link"
+        onClick={()=>pick(other.category,other.person)}>
+        {other.person?other.person.name+' · '+identityHint(other.person.id,other.person.phone):noteTypes[other.category]+(other.category==='customer'?'（待选客户）':'')}
+      </button>)}
     </div>}
     <label>标题{category!=='apple'?' · 可选':''}
       <input type="text" className={inputCls} required={category==='apple'} maxLength={300}
-        value={title} onChange={e=>onChange({...draft,title:e.target.value})}/>
+        readOnly={switching} value={title} onChange={e=>onChange({...draft,title:e.target.value})}/>
     </label>
     <label>正文
       <textarea className={inputCls} rows={8} required maxLength={16000} placeholder="记录需要留存的内容"
-        value={body} onChange={e=>onChange({...draft,body:e.target.value})}/>
+        readOnly={switching} value={body} onChange={e=>onChange({...draft,body:e.target.value})}/>
     </label>
     <p className="workflow-sub">{category==='apple'?'下一步核对原文件夹，确认后才会写入。':
       category==='customer'?'将出现在该客户的时间轴，不计作一次联络。':'仅保存在 CRM 工作备忘，不关联客户或创建待办。'}</p>
@@ -74,7 +91,20 @@ export function NotesWorkspace({rows,active,readOnly,crmReady,appleReady,crmStat
   const [query,setQuery]=useState('');
   const [oldest,setOldest]=useState(false);
   const [person,setPerson]=useState<PersonRef|null>(null);
-  const [draft,setDraft]=useState<Draft>();
+  const [book,setBook]=useState<NoteBook>(()=>({kept:new Map()}));
+  const draft=book.current;
+  // Only resume a customer note with the person it was originally written for.
+  const [pending,setPending]=useState<{id:string;label:string}[]>([]);
+  useEffect(()=>{
+    if(!active || readOnly){setPending([]);return}
+    const refresh=()=>setPending(storedDrafts().flatMap(row=>
+      row.person && row.memoOwnerId===row.person.id && row.items.length===1 && row.items[0].customer_id===row.memoOwnerId
+        ? [{id:row.localId,label:row.person.name+' · '+identityHint(row.person.id,row.person.phone)}] : []));
+    refresh();
+    window.addEventListener('crm:intake-draft-changed',refresh);
+    return ()=>window.removeEventListener('crm:intake-draft-changed',refresh);
+  },[active,readOnly]);
+  const choose=(category:NoteCategory,recipient:PersonRef|null)=>setBook(b=>selectDraft(b,category,recipient));
   const [open,setOpen]=useState(false);
   const [retry,setRetry]=useState(0);
   const [specific,setSpecific]=useState<{id:string;records?:WorkNote[];error?:string}>();
@@ -94,7 +124,7 @@ export function NotesWorkspace({rows,active,readOnly,crmReady,appleReady,crmStat
   const visible=filterNotes(focused,filter,query,customerId);
   if(oldest)visible.reverse();
   const ready=filter==='all'?crmReady && appleReady:filter==='apple'?appleReady:customerId?!!available?.records:crmReady;
-  const hasDraft=!!(draft && (draft.title.trim() || draft.body.trim()));
+  const hasDraft=hasText(draft) || book.kept.size>0;
   function toggleCards(value:boolean){
     setCards(value);
     try{sessionStorage.setItem('crm.v2.note-layout',value?'cards':'list')}catch{ /* Optional preference. */ }
@@ -133,14 +163,16 @@ export function NotesWorkspace({rows,active,readOnly,crmReady,appleReady,crmStat
           <LayoutGrid size={15} aria-hidden/>
         </button>
       </div>
-      {hasDraft && !readOnly && <button type="button" className={btnGhost} onClick={()=>setDraft(undefined)}>放弃草稿</button>}
+      {hasDraft && !readOnly && <button type="button" className={btnGhost} onClick={()=>setBook(finishDraft)}>{book.kept.size?'放弃当前草稿':'放弃草稿'}</button>}
       <button type="button" className={btnPrimary} disabled={readOnly} onClick={()=>{
-        if(!hasDraft)setDraft({category:filter==='all'?'work':filter,person,title:'',body:''});
+        if(!hasDraft)choose(filter==='all'?'work':filter,person);
         setOpen(true);
       }}>
         <Plus size={14} aria-hidden/>{hasDraft?'继续草稿':'新建备忘'}
       </button>
     </div>
+    {!readOnly && pending.map(item=><button type="button" key={item.id} className="crm-link memo-resume"
+      onClick={()=>onIntake({resume:item.id})}>继续核对客户备忘 · {item.label}</button>)}
     <div className="memo-search">
       <label><Search size={15} aria-hidden/>
         <input type="search" className={inputCls} aria-label="搜索备忘" placeholder="搜索标题、正文或文件夹"
@@ -170,8 +202,9 @@ export function NotesWorkspace({rows,active,readOnly,crmReady,appleReady,crmStat
     {!visible.length && ready && <div className="today-empty">
       {query || customerId?'未找到匹配的备忘。':'还没有这类备忘。'}
     </div>}
-    {draft && active && open && !readOnly && <NoteEditor draft={draft} onChange={setDraft} onClose={()=>setOpen(false)}
-      onPreview={start=>{setOpen(false);setDraft(undefined);onIntake(start)}}/>}
+    {draft && active && open && !readOnly && <NoteEditor draft={draft} onChange={current=>setBook(b=>({...b,current}))} choose={choose}
+      others={[...book.kept.values()]} onClose={()=>{if(!hasText(draft))setBook(finishDraft);setOpen(false)}}
+      onPreview={start=>{setOpen(false);setBook(finishDraft);onIntake(start)}}/>}
   </section>;
 }
 

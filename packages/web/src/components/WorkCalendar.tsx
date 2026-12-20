@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import type { CalendarEntry } from '@insurance-crm/shared';
+import { openCommitments, openUnlinkedReminderItems } from '../lib/availability.js';
+import { identityHint } from '../lib/customer-identity.js';
+import { beijingTime } from '../lib/campaign-workflow.js';
+import { conflictsWithPreference, type CalendarEntry, type Followup, type WorkReminder } from '@insurance-crm/shared';
 import { dayKey, dayLabel, clock } from '../lib/today-date.js';
 import {
   calendarDays, calendarPeriod, calendarTotals, midnight, positionCalendarEvents, type CalendarSlice,
@@ -143,7 +146,7 @@ function Month({days,anchor,today,select,onOpen,onDay}:{
         </button>
         {rows.slice(0,2).map(row=><button key={row.key} type="button" title={description(row)}
           className="wc-chip" onClick={e=>onOpen(row.event,e)} data-cancelled={cancelled(row)||undefined}>
-          {cancelled(row) ? '已取消' : row.event.all_day ? '全天' : row.continuesBefore ? '续' : row.label.slice(0,5)} {row.event.title || '未命名日程'}
+          {cancelled(row) ? '已取消' : row.event.all_day ? '全天' : row.continuesBefore ? '续' : row.continuesAfter ? row.label : row.label.slice(0,5)} {row.event.title || '未命名日程'}
         </button>)}
         {rows.length>2 && <button type="button" className="wc-more" onClick={()=>onDay(day)}>另有 {rows.length-2} 项</button>}
       </div>;
@@ -151,7 +154,10 @@ function Month({days,anchor,today,select,onOpen,onDay}:{
   </div>;
 }
 
-export function WorkCalendar({days,anchor,mode,direction,events,live,readOnly,dayAgenda,status,select,onMode,onOpen,onCampaign}:{
+export function WorkCalendar({days,anchor,mode,direction,events,live,readOnly,dayAgenda,status,select,onMode,onOpen,onCampaign,
+  commitments=[],tasksLive=false,reminders=[],remindersLive=true,customerId,onTask}:{
+  commitments?:Followup[];tasksLive?:boolean;reminders?:WorkReminder[];remindersLive?:boolean;customerId?:string;
+  onTask?:(id:string,event:MouseEvent<HTMLButtonElement>)=>void;
   days:string[]; anchor:string; mode:Mode; direction:number; events:CalendarEntry[];
   live:boolean; readOnly:boolean; dayAgenda:ReactNode; status:ReactNode; select:Select;
   onMode:(mode:Mode,day:string)=>void; onOpen:OpenEvent; onCampaign:()=>void;
@@ -161,6 +167,16 @@ export function WorkCalendar({days,anchor,mode,direction,events,live,readOnly,da
   const range = calendarDays(days,events);
   const selectedRows = range.find(d=>d.day===anchor)?.rows ?? [];
   const scheduled = new Set(range.filter(d=>d.rows.some(row=>!cancelled(row))).map(d=>d.day));
+  const all = openCommitments(commitments);
+  const own = customerId ? all.filter(t=>t.customer_id===customerId) : [];
+  const period = all.filter(t=>t.customer_id!==customerId && days.includes(beijingTime(t.due_at).slice(0,10)));
+  const external = openUnlinkedReminderItems(reminders);
+  const externalPeriod = external.filter(r=>days.includes(beijingTime(r.due_at).slice(0,10)));
+  const row = (t:Followup) => <button type="button" className="cal-commitment" key={t.id} disabled={readOnly || !onTask}
+    onClick={e=>onTask?.(t.id,e)}>
+    <time>{beijingTime(t.due_at)}</time><span>{t.title} · {t.customer_name} · {identityHint(t.customer_id,t.customer_phone_last4)}</span>
+    {conflictsWithPreference(t,t.phone_restriction) && <span>{t.phone_restriction}</span>}
+  </button>;
   const counts = calendarTotals(range,mode==='月' ? anchor.slice(0,7) : undefined);
   const dayMode = (day:string) => onMode('日',day);
   const label = mode==='月' ? dayLabel(anchor,{year:'numeric',month:'long'})
@@ -184,6 +200,27 @@ export function WorkCalendar({days,anchor,mode,direction,events,live,readOnly,da
       </div>
     </div>
     {mode!=='日' && !live && <div className="wc-status">{status}</div>}
+    <section className="wc-commitments" aria-label="CRM 与 iCloud 工作提醒">
+      {!tasksLive && <p role="status">CRM 待办未读全，空档未知。已有内容仅供核对。</p>}
+      {!remindersLive && <p role="status">iCloud 工作提醒未读全，外部待办冲突未知。</p>}
+      {!live && <p role="status">工作日历未读全，空档未知。</p>}
+      {customerId && <><strong>这位客户的定时承诺 · CRM · 全部未完成</strong>
+        {own.length ? <div>{own.map(row)}</div> : tasksLive && <span> 未找到定时待办</span>}</>}
+      {period.length ? <details open={period.length<=3}>
+        <summary>当前{mode}其他 CRM 定时待办 · {period.length} 项 · 仅标到期时刻</summary>
+        <div>{period.map(row)}</div>
+      </details> : !customerId && tasksLive && <span>当前{mode}没有 CRM 定时待办</span>}
+      {externalPeriod.length ? <details open={externalPeriod.length<=3}>
+        <summary>未关联 iCloud 工作提醒 · {externalPeriod.length} 项 · 定时或全天</summary>
+        <div>{externalPeriod.map(reminder=><span className="cal-commitment" key={reminder.id}>
+          <time>{reminder.all_day
+            ? beijingTime(reminder.due_at).slice(0,10)+' 全天'
+            : !reminder.due_at?.includes('T')
+              ? beijingTime(reminder.due_at)+' 全天' : beijingTime(reminder.due_at)}</time>
+          <span>iCloud · {reminder.title} · 尚未关联 CRM</span>
+        </span>)}</div>
+      </details> : remindersLive && !customerId && <span>当前{mode}没有未关联 iCloud 工作提醒</span>}
+    </section>
     <div className="wc-content">
       <div className="ac-full-cal-main">
         {mode==='日' ? <div className="today-body-pad">{dayAgenda}</div> :

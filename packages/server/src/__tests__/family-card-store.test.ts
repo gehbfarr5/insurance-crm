@@ -46,7 +46,8 @@ async function verifyMatches(store: CrmStore) {
   });
   const sameId = await insert(store, { source_type: 'manual', name: randomUUID(), id_no: draft.id_no });
   // A substring, including the same number with an extra digit, is not an identity match.
-  await insert(store, { source_type: 'manual', name: draft.name + '甲', primary_phone: draft.primary_phone + '0' });
+  await expect(insert(store, { source_type: 'manual', name: draft.name + '甲', primary_phone: draft.primary_phone + '0' })).rejects.toThrow('手机');
+  await insert(store, { source_type: 'manual', name: draft.name + '甲', primary_phone: phone() });
   const expected = [sameName, samePrimary, sameSecondary, sameId].map(c => c.id).sort();
   const found = await store.findFamilyCardDuplicates(draft);
   expect(found.map(c => c.id).sort()).toEqual(expected);

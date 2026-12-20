@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  TaskDeadlineSchema, type CallResultInput, type Campaign, type CampaignMember,
+  isNextCampaign, TaskDeadlineSchema, type CallResultInput, type Campaign, type CampaignMember,
   type Followup, type Interaction, type InviteReply
 } from '@insurance-crm/shared';
 import { ConflictError, NotFoundError, ValidationError } from './store-errors.js';
@@ -78,9 +78,12 @@ export function scheduleChanged(before: Campaign, after: Campaign) {
   return before.event_date !== after.event_date || (before.status === 'cancelled') !== (after.status === 'cancelled');
 }
 
-export function canTransferTo(sourceId: string, target: Pick<Campaign,'id'|'status'> | undefined) {
-  if (!target || sourceId === target.id || (target.status !== 'active' && target.status !== 'draft')) {
-    throw new ValidationError('请选择其他有效场次');
+export function canTransferTo(source: Campaign, target: Campaign | undefined, expectedDate?: string) {
+  if (!target || !isNextCampaign(source, target)) {
+    throw new ValidationError('下一场须晚于本场，且有明确的未来开场时间');
+  }
+  if (expectedDate && Date.parse(expectedDate) !== Date.parse(target.event_date!)) {
+    throw new ConflictError('下一场已改期，请重新核对');
   }
 }
 

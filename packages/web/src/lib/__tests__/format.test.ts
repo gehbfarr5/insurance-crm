@@ -3,13 +3,13 @@ import { fmtLocalDateInput, followupUrgency, localDateInputToIso, relTime } from
 
 describe('format helpers', () => {
   it('formats relTime by local calendar day and time', () => {
-    const now = new Date(2026, 10, 28, 10, 0, 0);
-    const sameDay = new Date(2026, 10, 28, 9, 42, 0).toISOString();
-    const yesterdayLessThan24h = new Date(2026, 10, 27, 18, 5, 0).toISOString();
-    const yesterdayLateNight = new Date(2026, 10, 27, 23, 59, 0).toISOString();
-    const justAfterMidnight = new Date(2026, 10, 28, 0, 1, 0);
-    const earlierThisYear = new Date(2026, 10, 25, 14, 20, 0).toISOString();
-    const crossYear = new Date(2025, 11, 20, 16, 10, 0).toISOString();
+    const now = new Date('2026-11-28T10:00:00+08:00');
+    const sameDay = '2026-11-28T09:42:00+08:00';
+    const yesterdayLessThan24h = '2026-11-27T18:05:00+08:00';
+    const yesterdayLateNight = '2026-11-27T23:59:00+08:00';
+    const justAfterMidnight = new Date('2026-11-28T00:01:00+08:00');
+    const earlierThisYear = '2026-11-25T14:20:00+08:00';
+    const crossYear = '2025-12-20T16:10:00+08:00';
 
     expect(relTime(sameDay, now)).toBe('今天 09:42');
     expect(relTime(yesterdayLessThan24h, now)).toBe('昨天 18:05');
@@ -31,11 +31,14 @@ describe('format helpers', () => {
   });
 
   it('classifies followupUrgency accurately against local day boundaries', () => {
-    const now = new Date(2026, 10, 28, 10, 0, 0);
-    const overdue = new Date(2026, 10, 27, 23, 59, 59).toISOString();
-    const todayEarly = new Date(2026, 10, 28, 0, 0, 0).toISOString();
-    const todayLate = new Date(2026, 10, 28, 23, 59, 0).toISOString();
-    const upcoming = new Date(2026, 10, 29, 0, 0, 0).toISOString();
+    const now = new Date('2026-11-28T10:00:00+08:00');
+    const overdue = '2026-11-27T23:59:59+08:00';
+    const todayEarly = '2026-11-28T00:00:00+08:00';
+    const todayLate = '2026-11-28T23:59:00+08:00';
+    const upcoming = '2026-11-29T00:00:00+08:00';
+
+    expect(relTime('2026-11-27T15:05:00Z', now)).toBe('昨天 23:05');
+    expect(followupUrgency('2026-11-27T15:05:00Z', now)).toBe('overdue');
 
     expect(followupUrgency(overdue, now)).toBe('overdue');
     expect(followupUrgency(todayEarly, now)).toBe('today');

@@ -1,3 +1,4 @@
+.memo-resume { display:block; text-align:left; overflow-wrap:anywhere; padding-block:6px; }
 .memo-space {
   display: grid;
   grid-template-columns: minmax(0,1fr);

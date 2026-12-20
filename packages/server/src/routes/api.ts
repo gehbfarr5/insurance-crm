@@ -16,7 +16,7 @@ import {
   CampaignMemberInputSchema,
   CreateCampaignInputSchema,
   CreateCustomerInputSchema,
-  CreateInteractionInputSchema,
+  CreateInteractionInputSchema, CallTimeCorrectionSchema,
   EnqueueKjgxJobInputSchema,
   ResolveConflictInputSchema,
   UpdateCampaignInputSchema,
@@ -175,6 +175,16 @@ export function registerApiRoutes(
       });
     });
 
+    v1.post('/customers/phone-review', async (req, reply) => {
+      try {
+        if (actorOf(req).actorType !== 'human') return reply.code(403).send({ error: 'FORBIDDEN' });
+        const { phone } = z.object({ phone: z.string().trim().min(1).max(64) }).parse(req.body);
+        return { owners: await store.phoneOwners(phone) };
+      } catch (err) {
+        return handleRouteError(err, reply);
+      }
+    });
+
     v1.post('/customers', async (req, reply) => {
       try {
         const input = CreateCustomerInputSchema.parse(req.body);
@@ -222,8 +232,12 @@ export function registerApiRoutes(
     v1.get('/customers/:id', async (req, reply) => {
       try {
         const { id } = req.params as { id: string };
-        const { include_interaction_id } = z.object({ include_interaction_id: z.string().uuid().optional() }).parse(req.query);
-        const detail = await store.getCustomer360(id, include_interaction_id);
+        const { include_interaction_id, interaction_offset, interaction_limit } = z.object({
+          include_interaction_id: z.string().uuid().optional(),
+          interaction_offset: z.coerce.number().int().min(0).max(100000).optional(),
+          interaction_limit: z.coerce.number().int().min(1).max(100).optional(),
+        }).parse(req.query);
+        const detail = await store.getCustomer360(id, include_interaction_id, interaction_offset, interaction_limit);
         const idMap = await store.getDecryptedIdMap([id]);
         return { ...detail, customer: { ...detail.customer, id_no: idMap.get(id) ?? null } };
       } catch (err) {
@@ -252,7 +266,7 @@ export function registerApiRoutes(
 
     v1.post('/interactions/call-intake/preview', async (req, reply) => {
       try {
-        return await store.previewCallIntake(CallIntakePreviewInputSchema.parse(req.body));
+        return await store.previewCallIntake(CallIntakePreviewInputSchema.parse(req.body), actorOf(req));
       } catch (err) {
         return handleRouteError(err, reply);
       }
@@ -291,6 +305,17 @@ export function registerApiRoutes(
       }
     });
 
+    v1.post('/interactions/:id/correct-time', async (req, reply) => {
+      try {
+        const actor = actorOf(req);
+        if (actor.actorType !== 'human') return reply.code(403).send({error:'FORBIDDEN'});
+        const {id} = z.object({id:z.string().uuid()}).parse(req.params);
+        return await store.correctCallTime(id, CallTimeCorrectionSchema.parse(req.body), actor);
+      } catch (err) {
+        return handleRouteError(err, reply);
+      }
+    });
+
     v1.delete('/interactions/:id', async (req, reply) => {
       try {
         const { id } = req.params as { id: string };
@@ -302,7 +327,7 @@ export function registerApiRoutes(
 
     v1.get('/followups', async (req) => {
       const q = req.query as Record<string, string | undefined>;
-      return store.listFollowups({ status: q.status, customer_id: q.customer_id });
+      return store.listFollowups({ status: q.status, customer_id: q.customer_id, withCustomer:q.with_customer==='1' });
     });
 
     v1.post('/followups', async (req, reply) => {
@@ -333,6 +358,18 @@ export function registerApiRoutes(
           title: patch.title ?? undefined,
         };
         const actor = actorOf(req);
+        // Older clients can send a versioned status-only PATCH for both stores.
+        // Verify the exact original *before* committing the CRM transition.
+        if (existing.icloud_reminder_id && !destination && (body.status==='open' || body.status==='done') &&
+            Object.keys(body).every(key=>key==='status' || key==='expected_version')) {
+          if (existing.version!==body.expected_version) throw new ConflictError('请重新核对原待办版本',existing);
+          if (!remindersSync.isConfigured || !remindersSync.writeEnabled || existing.external_sync_allowed===false ||
+              existing.status==='cancelled') throw new ConflictError('原 iCloud 提醒暂时只读，请先核对原件');
+          const {customer}=await store.getCustomer360(existing.customer_id);
+          const result=await remindersSync.pushFollowup({...existing,status:body.status},customer,actor,true);
+          if (!result.synced || !result.followup) throw new ConflictError(result.error || '原提醒未核实，请重新核对');
+          return result.followup;
+        }
         const updated = await store.upsertFollowup(input, destination === 'crm_only' ? { ...actor, crmOnly: true } : actor);
         return await autoPushFollowup(updated, actor, input.status !== undefined && input.expected_version !== undefined);
       } catch (err) {
@@ -696,6 +733,9 @@ export function registerApiRoutes(
           if (!existing) {
             throw new NotFoundError(`Followup ${ack.followup_id} not found`);
           }
+          if (existing.icloud_reminder_id && ack.icloud_reminder_id!==existing.icloud_reminder_id) {
+            throw new ConflictError('请从快捷指令读回同一个原提醒的编号后再登记状态');
+          }
           const updated = await store.upsertFollowup(
             {
               id: existing.id,
@@ -710,7 +750,7 @@ export function registerApiRoutes(
                 ack.icloud_reminder_id || existing.icloud_reminder_id ? 'in_sync' : existing.sync_state,
               expected_version: existing.version,
             },
-            actorOf(req),
+            actorOf(req), existing.icloud_reminder_id ?? undefined,
           );
           updatedIds.push(updated.id);
         }

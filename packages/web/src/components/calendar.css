@@ -120,11 +120,12 @@
   color: var(--muted-foreground);
 }
 .ac-dp-popover {
-  position: absolute;
+  position: fixed;
   left: 0;
   top: calc(100% + 6px);
   z-index: 60;
   width: 296px;
+  max-width: calc(100vw - 16px);
   padding: 14px 16px;
   border-radius: 12px;
   border: 0.5px solid var(--border);

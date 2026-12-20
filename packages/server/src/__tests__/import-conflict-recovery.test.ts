@@ -69,7 +69,7 @@ it('reuses pasted rows across retries and does not revive a rejected batch',asyn
 it('flags same names and ambiguous secondary phone matches before committing',async()=>{
   const store=memory();
   const a=await make(store,'13800000891'),b=await make(store,'13800000892');
-  await store.updateCustomer(a.id,{expected_version:a.version,
+  await store.updateCustomer(a.id,{expected_version:a.version,shared_phone:{phone:b.primary_phone!,owner_ids:[b.id]},
     phones:[{value:b.primary_phone!,is_primary:false,label:'mobile'}],crm_only:true},actor);
   const ambiguous=await store.stageImportDraft({source_kind:'excel_upload',
     normalized_draft:{name:b.name,primary_phone:b.primary_phone}},actor);

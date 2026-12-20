@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+export const SharedPhoneSchema = z.object({
+  phone: z.string().min(1).max(64),
+  owner_ids: z.array(z.string().uuid()).min(1).max(100),
+}).strict();
+export type SharedPhone = z.infer<typeof SharedPhoneSchema>;
+export interface PhoneOwner { id: string; name: string }
+
 const text = z.string().max(20000).refine(value => value.trim().length > 0, '内容不能为空');
 const shortText = z.string().trim().min(1).max(500);
 export const EventBindingSchema = z.object({
@@ -21,6 +28,13 @@ export interface Memo {
   created_at: string; recorded_by_actor: string;
 }
 
+export const CallTimeCorrectionSchema = z.object({
+  request_id: z.string().uuid(), customer_id: z.string().uuid(),
+  expected_occurred_at: z.string().datetime({offset:true}), occurred_at: z.string().datetime({offset:true}),
+  reason: shortText,
+}).strict();
+export type CallTimeCorrection = z.infer<typeof CallTimeCorrectionSchema>;
+
 export const AnnotationInputSchema = z.object({ request_id: z.string().uuid(), customer_id: z.string().uuid().optional(), text }).strict();
 export type AnnotationInput = z.infer<typeof AnnotationInputSchema>;
 export interface InteractionAnnotation {
@@ -38,6 +52,9 @@ const newTask = z.object({
   action_type: z.enum(['call','invite','visit','policy_review','birthday','other']).optional(),
 }).strict();
 export const CallResultInputSchema = z.object({
+  shared_phone: SharedPhoneSchema.optional(),
+  expected_phone: z.string().max(64).nullable().optional(),
+  call_reason: z.string().trim().min(1).max(300).optional(),
   request_id: z.string().uuid(),
   call: z.union([
     z.object({ interaction_id: z.string().uuid() }).strict(),
@@ -62,7 +79,8 @@ export const MemberReviewInputSchema = z.object({
   followup_id: z.string().uuid().nullish(),
   next: z.discriminatedUnion('kind', [
     existingTask, newTask,
-    z.object({ kind: z.literal('campaign'), campaign_id: z.string().uuid() }).strict(),
+    z.object({ kind: z.literal('campaign'), campaign_id: z.string().uuid(),
+      expected_event_date: z.string().datetime({ offset: true }).optional() }).strict(),
     z.object({ kind: z.literal('event'), event_binding: EventBindingSchema }).strict(),
   ]).optional(),
   stage: z.enum(['round2_qualified', 'nurture', 'closed']).optional(),

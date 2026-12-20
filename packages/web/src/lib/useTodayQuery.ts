@@ -1,3 +1,4 @@
+import { identityHint } from './customer-identity.js';
 import type { AssistantRouteRequest, AssistantRouteResult, IntakePreview, TodayQueryResult } from '@insurance-crm/shared';
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react';
 import { req } from '../api.js';
@@ -20,7 +21,7 @@ type Composer = { text: string; mentions: Mention[] };
 
 export function prefilledComposer(draft: Composer, text: string, person: CareRecipient, hasFiles = false): Composer | null {
   if (draft.text || draft.mentions.length || hasFiles || !text.trim() || !person.id || !person.recipientPhrase || !text.includes(person.recipientPhrase)) return null;
-  const meta = person.phone ? '尾号 ' + person.phone.slice(-4) : '编号 ' + person.id.slice(-6);
+  const meta = identityHint(person.id, person.phone);
   return { text, mentions: [{ ...person, meta }] };
 }
 

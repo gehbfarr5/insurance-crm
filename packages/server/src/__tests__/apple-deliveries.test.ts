@@ -21,7 +21,7 @@ async function setup(pg:boolean) {
   const store=db?new PostgresStore(db.db,vault,true):new InMemoryDemoStore(vault,journal);
   const id=randomUUID(),href='https://fixture.example/card/'+id;
   const name='合成客户'+id.slice(0,5),primary='139'+String(Math.floor(10_000_000+Math.random()*89_000_000));
-  const extra='13800000019';
+  const extra='138'+primary.slice(3);
   const created=await store.createCustomer(CreateCustomerInputSchema.parse({name,primary_phone:primary,
     address:'合成旧址',phones:[{value:primary,label:'mobile',is_primary:true},{value:extra,label:'work',is_primary:false}]}),human);
   if(!created.created) throw Error('fixture collision');

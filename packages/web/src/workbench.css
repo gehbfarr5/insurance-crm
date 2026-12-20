@@ -959,7 +959,7 @@
 .crm-modal input:not([type='checkbox']),
 .crm-modal select,
 .crm-modal textarea,
-.crm-review input,
+.crm-review input:not([type='checkbox']),
 .crm-review select,
 .crm-review textarea {
   min-width: 0;
@@ -1084,6 +1084,11 @@ dialog:is(.v2-command,.agent-chat)[open]:not([data-closing])::backdrop {
 .v2-search-scroll {padding:12px;overflow:auto;overscroll-behavior:contain;min-height:0}
 .v2-search-scroll:empty {padding:0}
 .v2-search-scroll button {width:100%;height:60px;border-radius:12px;display:flex;align-items:center;gap:12px;padding:0 14px;text-align:left}
+.v2-search-scroll button[data-kind=task] {height:auto;min-height:60px;padding-block:9px}
+.v2-search-scroll button[data-kind=task] small {
+  display:flex; flex-wrap:wrap; column-gap:10px;
+  white-space:normal; overflow-wrap:anywhere; line-height:1.55;
+}
 .v2-search-scroll button>svg {flex:none;color:var(--muted-foreground)}
 .v2-search-scroll button>span {flex:1;min-width:0}
 .v2-search-scroll :is(strong,small) {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1111,3 +1116,15 @@ dialog:is(.v2-command,.agent-chat)[open]:not([data-closing])::backdrop {
 }
 @media(max-width:470px){.crm-bar-tools .ac-ai-trigger>span{display:none}.v2-today-tools{gap:6px}.v2-today-tools>span{font-size:12px}}
 @media(prefers-reduced-motion:reduce){.ac-app-frame *,.ac-settings-shell *,dialog.v2-command,dialog.v2-command::backdrop{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.crm-phone-review {
+  display: grid; gap: 6px; min-width: 0; padding: 10px 12px;
+  background: var(--surface-subtle); border: 1px solid var(--border);
+  border-radius: 10px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.crm-phone-review label { display:grid; gap:5px; min-width:0; }
+.crm-phone-review label:has(> input[type=checkbox]) { display:flex; align-items:flex-start; gap:8px; padding-block:6px; cursor:pointer; color:var(--foreground); }
+.crm-phone-review input[type=checkbox] { flex:none; width:16px; height:16px; margin-top: 2px; accent-color:var(--primary); }
+.crm-phone-review button { justify-self: start; }
+.crm-picker p small { font-size: 12px; color: var(--muted-foreground); }
+.crm-picker p { overflow-wrap: anywhere; }

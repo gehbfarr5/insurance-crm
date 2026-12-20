@@ -178,6 +178,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [revision, setRevision] = useState(0);
   const [intake, setIntake] = useState<IntakeStart | null>(null);
   const [authFailure, setAuthFailure] = useState('');
+  const openTask=(id:string)=>open({page:'today',location:{view:'tasks',detail:{kind:'task',id:'crm:'+id}}});
   const changed = useCallback(() => setRevision((n) => n + 1), []);
   function customer(id: string, fromRow = false) {
     if (route.page === 'desk' && route.customerId === id) return;
@@ -189,7 +190,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     open({ page: 'campaigns', activityId: id ?? null });
   }
   function openCalendar() {
-    open(workCalendar);
+    open(route.page==='desk' && route.customerId
+      ? { page:'today',location:{view:'calendar',customerId:route.customerId} } : workCalendar);
   }
   function screeningList(screening: NonNullable<DeskLocation['screening']>) {
     if (route.page === 'desk' && !route.customerId && route.list.screening?.id === screening.id) return;
@@ -462,7 +464,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
     if(target.kind==='person')customer(target.id);
     if(target.kind==='campaign')activity(target.id);
     if(target.kind==='screening')screeningList({id:target.id,name:target.name});
-    if(target.kind==='task')open({page:'today',location:{view:'tasks',detail:{kind:'task',id:'crm:'+target.id}}});
+    if(target.kind==='task')openTask(target.id);
   }
   const isSubpage =
     (currentPage === 'desk' && route.page === 'desk' && Boolean(route.customerId)) ||
@@ -684,7 +686,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     disabled={cachedOnly&&['assistant','desk','inbox','campaigns'].includes(key)}
                     aria-current={activeNav===key?'page':undefined} onClick={()=>navigateTo(key,'sidebar')}>
                     <Icon size={16} aria-hidden="true"/><span className="ac-sidebar-label truncate">{title}</span>
-                    {key==='inbox'&&callDrafts.length>0&&<span className="v2-hint" title="本机待补录通话">{callDrafts.length} 待补</span>}
+                    {key==='inbox'&&callDrafts.length>0&&<span className="v2-hint" title="本机通话和预约草稿">{callDrafts.length} 待处理</span>}
                     <span className="ac-rail-tip" role="tooltip">{title}</span>
                   </button>)}
                 </nav>
@@ -816,6 +818,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             revision={revision}
             onOpenMemo={(person) => setIntake({ person })}
             onCalendar={openCalendar}
+            onOpenTask={openTask}
             onCampaign={activity}
             callDrafts={callDrafts} onResume={resumeCall} progress={callProgress} onProgressHandled={consumeProgress}
             onStepCustomer={id=>{if(route.page==='desk') replace({...route,customerId:id});}}
@@ -844,7 +847,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           </div>
         )}
       </main>
-      {!cachedOnly && taskOpen && <TaskPanel onClose={()=>setTaskOpen(false)}
+      {!cachedOnly && taskOpen && <TaskPanel onOpenTask={openTask} onChanged={changed} onClose={()=>setTaskOpen(false)}
         onSaved={msg=>{changed();toast(msg)}} onStandalone={(text,item)=>{setTaskOpen(false);setIntake({text,item,provider:"manual"})}}/>}
       {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={(draft,next,skipped)=>{
         if(!closeCall(draft,next,skipped) || !next || !draft.origin || !draft.person)return;

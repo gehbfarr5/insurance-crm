@@ -4,7 +4,9 @@ import { AgentProposalReview, isClosed, sourceLabel, statusLabels } from './Agen
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { AppleDeliveryList, ImportStagingItem, KjgxWritebackJob, SyncConflict } from '@insurance-crm/shared';
 import { req, type KjgxWorkerStatusResponse, type SyncStatusResponse } from '../api.js';
-import { type CallDraft, callLabels } from '../lib/call-queue.js';
+import { type CallDraft, callLabels, isAppointmentDraft } from '../lib/call-queue.js';
+import { identityHint } from '../lib/customer-identity.js';
+import { beijingTime } from '../lib/campaign-workflow.js';
 import { type GoogleStatus } from '../lib/connection-status.js';
 import { btn, btnGhost, btnPrimary } from '../lib/ui.js';
 import { AppleLogButton } from './AppleLogDialog.js';
@@ -24,7 +26,7 @@ interface Props {
   onCustomer: (id:string)=>void;
 }
 
-const labels = {all:'全部', calls:'待补录', proposals:'外部建议', imports:'导入待审', conflicts:'资料冲突', logs:'写入回执', jobs:'科技个险'};
+const labels = {all:'全部', calls:'通话与预约', proposals:'外部建议', imports:'导入待审', conflicts:'资料冲突', logs:'写入回执', jobs:'科技个险'};
 type Group = keyof typeof labels;
 export type InboxPosition = {group:Group; record?:string};
 const icons = {calls:Phone, proposals:Asterisk, imports:FileInput, conflicts:GitCompareArrows, logs:ScrollText, jobs:Smartphone};
@@ -349,14 +351,19 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onChan
     </div>
     {notice && <p className="inbox-alert" role="alert">{notice}</p>}
     <Section visible={show('calls')} group="calls" aside={<span className="inbox-meta">本设备 · 当前会话</span>}>
-      {!calls.length && <p className="inbox-empty">暂无待补录的通话</p>}
-      {calls.map(d=><div key={d.id} className="inbox-row">
-        <div><strong>{d.person?.name || '客户待确认'}</strong>
-          <small>{[time(d.occurred), d.person?.phone,d.outcome && callLabels[d.outcome]].filter(Boolean).join(' · ')}</small>
-          {d.summary && <p className="inbox-note">{d.summary}</p>}
-          {d.pending && <p className="inbox-warning">上次提交结果未确认，请核对原通话。</p>}</div>
-        <button type="button" className={btn} onClick={()=>onResume(d)}>{d.pending?'核对回执':'继续补录'}</button>
-      </div>)}
+      {!calls.length && <p className="inbox-empty">暂无待补录通话或预约草稿</p>}
+      {calls.map(d=>{
+        const booking=isAppointmentDraft(d);
+        return <div key={d.id} className="inbox-row">
+          <div><strong>{d.person?.name || '客户待确认'}</strong>
+            <small>{d.person && identityHint(d.person.id,d.person.phone)+' · '}
+              <span className="whitespace-nowrap">{booking?'拟预约':d.outcome?callLabels[d.outcome]:'待补录'}</span> · <span className="whitespace-nowrap">{beijingTime(d.occurred)} 北京</span></small>
+            {d.summary && <p className="inbox-note">{d.summary}</p>}
+            {d.pending && <p className="inbox-warning">上次提交结果未确认，请核对{booking?'原预约':'原通话'}。</p>}
+          </div>
+          <button type="button" className={btn} onClick={()=>onResume(d)}>{d.pending?'核对回执':booking?'继续核对预约':'继续补录'}</button>
+        </div>
+      })}
     </Section>
 
     <Section visible={show('proposals')} group="proposals" aside={<span className="inbox-meta">含保顾助手草稿</span>}>

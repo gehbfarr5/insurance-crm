@@ -1,3 +1,4 @@
+import { isFutureCall, type SharedPhone, type UpsertFollowupInput } from '@insurance-crm/shared';
 import type { PersonRef } from '../components/CustomerPicker.js';
 import type { DeskLocation } from './workspace-navigation.js';
 import { loadFilters } from './desk-filters.js';
@@ -7,7 +8,7 @@ export type Reply = 'invited' | 'accepted' | 'tentative' | 'declined' | 'withdra
 export type MemberChoice = {campaign_id:string;expected_updated_at:string|null;reply:Reply;label:string};
 export type NextChoice =
   | {kind:'existing';id:string;expected_version:number;label:string}
-  | {kind:'new';title:string;due_at:string|null;action_type:'call'};
+  | {kind:'new';title:string;due_at:string|null;action_type:'call'|'other'};
 export interface CallDraft {
   id:string;
   occurred:string;
@@ -15,6 +16,12 @@ export interface CallDraft {
   outcome:CallOutcome|'';
   summary:string;
   requestId?:string;
+  reason?:string;
+  expectedPhone?:string|null;
+  sharedPhone?:SharedPhone;
+  // A deferred appointment is still a plan when its time passes.
+  appointmentDraft?:boolean;
+  appointment?:UpsertFollowupInput;
   pending?:boolean;
   interactionId?:string;
   annotation?:string;
@@ -33,16 +40,22 @@ export const anchorStorageKey='crm.v2.deskAnchor';
 
 export function newCall(c:PersonRef|null, outcome:CallOutcome|''='', origin?:DeskLocation):CallDraft {
   const phone = c?.phone ?? (c as {primary_phone?:string}|null)?.primary_phone;
-  return {id:crypto.randomUUID(),occurred:new Date().toISOString(),person:c && {id:c.id,name:c.name,phone},outcome,summary:'',origin};
+  return {id:crypto.randomUUID(),occurred:new Date().toISOString(),person:c && {id:c.id,name:c.name,phone,...(c.hint?{hint:c.hint}:{})},outcome,summary:'',origin};
+}
+export function isAppointmentDraft(d:CallDraft) {
+  return !!d.appointment || (!d.interactionId && !d.pending && (d.appointmentDraft===true || isFutureCall(d.occurred)));
 }
 export function changeCall(d:CallDraft, value:Partial<CallDraft>):CallDraft {
   if(d.pending || d.verified) return d;
   const changedPerson='person' in value && (value.person?.id!==d.person?.id || value.person?.phone!==d.person?.phone);
-  if(changedPerson) return {...newCall(value.person??null), id:d.id, occurred:d.occurred};
+  if(changedPerson) return {...newCall(value.person??null), id:d.id, occurred:d.occurred,
+    ...(isAppointmentDraft(d)?{appointmentDraft:true}:{})};
   const changedTime='occurred' in value && d.occurred!==value.occurred;
   const changedMatch='interactionId' in value && value.interactionId!==d.interactionId;
   // Clear the prior match first. Choosing a candidate sets its exact time and ID together.
-  const reset=changedTime || changedMatch ? {interactionId:undefined,annotation:undefined,annotationId:undefined,annotated:false} : {};
+  const reset=changedTime || changedMatch ? {interactionId:undefined,annotation:undefined,annotationId:undefined,annotated:false,
+    ...(isAppointmentDraft(d) && value.occurred && !isFutureCall(value.occurred) ? {outcome:'' as const} : {}),
+    appointmentDraft:!value.interactionId && !!value.occurred && isFutureCall(value.occurred)} : {};
   return {...d,...reset,...value,requestId:undefined};
 }
 export function decodeQueue(raw:string|null):CallDraft[] {
@@ -77,12 +90,16 @@ export function clearDialSession(){
   localStorage.removeItem('crm.v2.views');
 }
 export function followupRequest(d:CallDraft) {
+  if (isAppointmentDraft(d)) throw new Error('预约草稿不能作为实际通话提交');
   if (!d.requestId || !d.person || (!d.interactionId && !d.outcome)) throw new Error('请选择客户及通话结果');
   const next=d.next;
   const call=d.interactionId ? {interaction_id:d.interactionId} : {
     source_call_id:d.id,occurred_at:d.occurred,summary:d.summary.trim()||callLabels[d.outcome as CallOutcome], outcome:d.outcome,
   };
   return {request_id:d.requestId,call,
+    ...(!d.interactionId && d.expectedPhone !== undefined ? { expected_phone:d.expectedPhone } : {}),
+    ...(d.sharedPhone ? { shared_phone:d.sharedPhone } : {}),
+    ...(d.reason?.trim() ? { call_reason:d.reason.trim() } : {}),
     members:(d.members??[]).map(({campaign_id,reply,expected_updated_at})=>({campaign_id,reply,expected_updated_at})),
     next:next?.kind==='existing'?{kind:next.kind,id:next.id,expected_version:next.expected_version}:next};
 }

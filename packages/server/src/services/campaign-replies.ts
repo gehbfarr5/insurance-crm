@@ -1,4 +1,4 @@
-import type { CampaignMember, Interaction, InviteReply } from '@insurance-crm/shared';
+import { PriorAcceptanceSchema, type AuditLogEntry, type CampaignMember, type Interaction, type InviteReply, type PriorAcceptance } from '@insurance-crm/shared';
 import { z } from 'zod';
 import { ValidationError } from './store-errors.js';
 
@@ -28,12 +28,22 @@ function previousSource(previous:CampaignMember | undefined, recorded:unknown, l
 export function projectCampaignReply(
   plan:CampaignMember, previous:CampaignMember | undefined, call:Interaction, reply:InviteReply,
   recorded:unknown, links:ReplyLink[], // newest first
+  rescheduledAt?: string,
 ) {
   const current = previousSource(previous, recorded, links[0]);
   const prior = links.find(link => link.interaction_id===call.id);
   const evidence = {
     interaction_id:call.id, occurred_at:call.occurred_at, reply, previous_reply:prior?.reply ?? null,
   };
+  // Backfilled calls remain evidence of that call, never confirmation of a
+  // schedule the customer had not yet been offered, even after a second move.
+  if (rescheduledAt && (Date.parse(call.occurred_at) < Date.parse(rescheduledAt)
+      || Date.parse(call.created_at) < Date.parse(rescheduledAt))) {
+    return {
+      member:previous ? {...previous, updated_at:plan.updated_at} : {...plan, invite_reply:null},
+      change:{...evidence, applied_to_member:false, reply_source:current ?? {at:rescheduledAt, interaction_id:null}},
+    };
+  }
   if (previous && current) {
     const elapsed = Date.parse(call.occurred_at) - Date.parse(current.at);
     // At the same instant a second new call is ordered by the explicit member
@@ -49,6 +59,30 @@ export function projectCampaignReply(
     member:plan,
     change:{...evidence, applied_to_member:true, reply_source:{at:call.occurred_at, interaction_id:call.id}},
   };
+}
+
+export function acceptanceHistory(logs: Pick<AuditLogEntry,'entity_id'|'metadata'>[]) {
+  const history = new Map<string, PriorAcceptance[]>();
+  const current = new Map<string,string>();
+  // Follow the effective reply source by member version. A later backfill or
+  // an unrelated invitation note must not become the quote for an older slot.
+  const evidence=logs.filter(a=>a.metadata.prior_acceptance || a.metadata.reply_source)
+    .sort((a,b)=>String(a.metadata.member_version).localeCompare(String(b.metadata.member_version)));
+  for (const {entity_id, metadata} of evidence) {
+    if (!entity_id) continue;
+    if (metadata.prior_acceptance) {
+      const items = history.get(entity_id) ?? [];
+      const previous=PriorAcceptanceSchema.parse(metadata.prior_acceptance);
+      const interaction_id=current.get(entity_id);
+      items.push(interaction_id?{...previous,interaction_id}:previous);
+      history.set(entity_id, items);
+    }
+    const next=source.parse(metadata.reply_source).interaction_id;
+    if(next)current.set(entity_id,next);
+    else current.delete(entity_id);
+  }
+  for (const items of history.values()) items.reverse();
+  return {history,current};
 }
 
 export function guardLinkedReply(linked:boolean) {

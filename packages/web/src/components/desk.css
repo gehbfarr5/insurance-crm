@@ -139,6 +139,8 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
 
 .crm-desk .crm-desk-filter-toolbar {min-height:44px;padding:7px 12px}
 .crm-desk .crm-desk-filter-tools{flex:0 1 420px}
+.crm-desk { min-inline-size: 0; }
+.crm-desk .desk-scroll { min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; }
 .crm-desk .crm-desk-filter-toolbar :is(input, select){width:auto;max-width:100%;height:28px;min-height:28px;font-size:13px}
 .crm-desk .crm-desk-filter-toolbar input[type=search]{width:100%}
 .crm-desk-search input:not(:placeholder-shown) { padding-inline-end: 32px; }
@@ -287,7 +289,11 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
   .v2-list-heading { gap: 4px; padding-inline: 6px; }
   .v2-list-heading > .tnum { padding-inline: 3px; }
 }
-.crm-desk .v2-desk-table { table-layout: fixed; }
+/* A draft may have a different time. Give the saved plan the whole row,
+   keeping the phone and quick actions together above it. */
+.v2-list-heading:has(.v2-list-plan) { grid-template-rows: minmax(40px,auto); row-gap: 0; }
+.v2-list-plan { grid-column: 1 / -1; line-height: 16px; font-variant-numeric: tabular-nums; }
+.crm-desk .v2-desk-table { table-layout: fixed; width: max-content; min-width: 100%; }
 .v2-desk-table tbody td {
   padding-block: 0;
   white-space: nowrap;
@@ -316,16 +322,21 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
 .v2-commit button[aria-pressed=true]{color:var(--foreground);background:var(--kbd-bg);border-color:var(--muted-foreground)}
 .v2-drafts{display:flex;align-items:center;gap:9px;overflow:auto;flex:none;padding:7px 14px;font-size:12px;white-space:nowrap;color:var(--muted-foreground);border-bottom:.5px solid var(--card-border)}
 .v2-drafts button{flex:none}
+.v2-call-drafts{display:flex;gap:8px;min-width:0;overflow-x:auto;padding:2px}
+.v2-call-drafts button{max-width:100%;block-size:auto;flex-wrap:wrap;gap:0 8px;justify-content:flex-start;text-align:left;white-space:normal;overflow-wrap:anywhere;padding-block:4px}
 .v2-columns {position:relative}
 .v2-columns > div{position:absolute;z-index:12;top:calc(100% + 4px);right:0;width:158px;display:grid;padding:6px;border:.5px solid var(--card-border);border-radius:10px;background:var(--background);box-shadow:0 8px 20px #0002}
 .v2-columns label{padding:6px 8px;display:flex;gap:9px;align-items:center;font-weight:400;font-size:13px}
 .v2-columns label:hover{background:var(--hover);border-radius:6px}
 dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow:auto}
 .v2-call .crm-fields{min-width:0}
-.v2-call .crm-fields :is(input,textarea,select){width:100%;max-width:100%;min-width:0}
+.v2-call .crm-fields :is(input:not([type=checkbox]),textarea,select){width:100%;max-width:100%;min-width:0}
 .v2-call-fast{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .v2-call .v2-call-fast button{min-height:40px}
-.v2-call .v2-call-buttons{position:sticky;bottom:0;background:var(--background);padding-block:10px;border-top:.5px solid var(--card-border)}
+/* Keep the action row out of the scrollport so Tab cannot focus a field behind it. */
+dialog.v2-call[open]{display:flex;flex-direction:column}
+.v2-call>.crm-modal-inner{min-height:120px;overflow:auto;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;scroll-padding-block:12px}
+.v2-call .v2-call-buttons{flex:none;background:var(--background);padding:10px 20px;border-top:.5px solid var(--card-border)}
 .v2-call-recap,.v2-call-days{font-size:13px;border-radius:10px;padding:12px;background:var(--surface-subtle);overflow-wrap:anywhere}
 .v2-call-days ol{max-height:29dvh;overflow:auto;overscroll-behavior:contain}
 .v2-call-days li{display:grid;grid-template-columns:118px 1fr;gap:8px;padding:7px 0;border-bottom:.5px solid var(--card-border)}
@@ -337,7 +348,7 @@ dialog.v2-call{max-width:min(500px,calc(100vw - 20px));max-height:90dvh;overflow
   .ac-split-topbar button:is([aria-label="上一位客户"],[aria-label="下一位客户"]){min-width:40px}
   .crm-desk .v2-card-scroll{overflow-y:visible;overscroll-behavior-y:auto}
   .v2-columns > div{right:auto;left:-40px}
-  .v2-call .crm-fields :is(input,textarea,select){font-size:16px}
+  .v2-call .crm-fields :is(input:not([type=checkbox]),textarea,select){font-size:16px}
 }
 
 .v2-batch-rows{overflow-y:auto;max-height:40dvh;overscroll-behavior:contain}

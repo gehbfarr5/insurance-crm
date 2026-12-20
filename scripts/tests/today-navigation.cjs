@@ -11,9 +11,11 @@ const day = new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
 const event = { id:'calendar-item', calendar_id:'calendar', uid:'one', etag:'first', title:'合成日程',
   start:day+'T09:30:00+08:00', end:day+'T10:00:00+08:00', editable:true, status:'confirmed',
   location:'', description:'合成备注', all_day:false };
-const task = { id:'task', title:'合成待办', due_at:day, status:'open', icloud_reminder_id:'reminder' };
+const task = { id:'task', title:'合成待办', due_at:day, status:'open', icloud_reminder_id:'reminder',
+  customer_id:'customer', customer_name:'测试顾客', customer_phone_last4:'1986', priority:'high', version:1,
+  created_at:event.start, external_sync_allowed:true };
 const reminder = { id:'reminder', list_id:'list', title:task.title, notes:'合成提醒', due_at:day, all_day:true,
-  editable:true, customer_id:null, completed:false, followup_id:task.id };
+  editable:true, customer_id:task.customer_id, completed:false, followup_id:task.id, followup_version:task.version };
 const note = { note_id:'note', folder:'合成', title:'合成备忘', body:'测试内容', modified_at:event.start, etag:'second' };
 const ready = items => ({ status:'ready', last_success_at:null, items });
 const calendar = ready([event]);
@@ -142,9 +144,10 @@ async function verify(browser, width, height) {
   await get('.ac-dp-foot button').click();
   await focused(picker);
   assert.equal(await picker.innerText(),next);
-  await button('改期').click();
+  await button('预览原提醒改期').click();
   await checkPreview(reminder.id,2);
   assert.equal(previews[1][0].due_at,next);
+  assert.equal(previews[1][0].status,undefined,'rescheduling must not reopen the task');
   await get('.today-query-result').waitFor();
 
   await nav('今日');

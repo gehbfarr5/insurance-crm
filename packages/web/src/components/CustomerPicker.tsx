@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
+import { identityHint } from '../lib/customer-identity.js';
 import { api } from '../api.js';
 import { inputCls } from '../lib/ui.js';
 export interface PersonRef {
   id: string;
   name: string;
   phone?: string;
+  hint?: string;
 }
 
 export function CustomerPicker({
@@ -35,7 +37,7 @@ export function CustomerPicker({
               id: c.id,
               name: c.name,
               phone: c.primary_phone ?? undefined,
-              hint: c.primary_phone ? '尾号 ' + c.primary_phone.slice(-4) : '编号 ' + c.id.slice(-6),
+              hint: identityHint(c.id, c.primary_phone, r.customers.map(x => x.id)),
             })),
           );
           setStatus(r.truncated ? '请补充姓名或电话以缩小范围。' : r.customers.length ? '' : '未找到客户');
@@ -53,7 +55,7 @@ export function CustomerPicker({
     <div className="crm-picker">
       {person ? (
         <p>
-          {person.name}{' '}
+          {person.name} <small>{person.hint || identityHint(person.id, person.phone)}</small>{' '}
           <button
             type="button"
             className="crm-link"
@@ -81,7 +83,7 @@ export function CustomerPicker({
               type="button"
               className="crm-picker-row"
               key={c.id}
-              onClick={() => onChange({ id: c.id, name: c.name, phone: c.phone })}
+              onClick={() => onChange(c)}
             >
               {c.name}
               <small>{c.hint}</small>

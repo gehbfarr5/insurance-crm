@@ -23,6 +23,25 @@ export function beijingTime(iso?: string | null) {
   return new Date(time + 8 * 3600_000).toISOString().slice(0, 16).replace('T', ' ');
 }
 
+/** Convert a datetime-local value that the CRM labels as Beijing time to an ISO instant. */
+export function beijingInputToIso(value: string): string | null {
+  const trimmed = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(trimmed)) return null;
+  const date = new Date(`${trimmed.length === 16 ? trimmed + ':00' : trimmed}+08:00`);
+  const normalized = Number.isFinite(date.valueOf()) ? beijingTime(date.toISOString()).replace(' ', 'T') : '';
+  return Number.isFinite(date.valueOf()) && normalized.slice(0, 16) === trimmed.slice(0, 16)
+    ? date.toISOString() : null;
+}
+
+export function replySlot(member:Member|undefined, interactionId:string, currentDate?:string|null) {
+  const prior=member?.prior_acceptances?.find(p=>p.interaction_id===interactionId);
+  if(prior) return '原时段 '+(beijingTime(prior.event_date)||'时间待定');
+  if(member?.reply_interaction_id===interactionId && member.invite_reply==='accepted') {
+    return '当前时段 '+(beijingTime(currentDate)||'时间待定');
+  }
+  return '本次答复';
+}
+
 export function dueAt(day:string, time:string):string|null {
   if (!day && !time) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('请选择有效日期');
@@ -71,8 +90,12 @@ export function nextTask(draft:FollowupDraft):NextStep {
   return {kind:'new', title:draft.title.trim(), action_type:draft.action_type, due_at:dueAt(draft.day,draft.time)};
 }
 
+export function needsReconfirmation(member:Member) {
+  return !member.invite_reply && !!member.prior_acceptances?.length;
+}
+
 function currentInvitation(member:Member) {
-  return Boolean(member.invite_reply || member.stage==='invited');
+  return Boolean(member.invite_reply || member.stage==='invited' || needsReconfirmation(member));
 }
 
 export function invited(member:Member) {
@@ -98,7 +121,7 @@ export const lanes = {
 
 export const filters = {
   all:'全部成员', selected:'入选', invited:'发出邀约', accepted:'明确答应', attended:'实际到场',
-  review:'待复盘', pending:'待通知', notified:'已通知', unknown:'答复待核',
+  review:'待复盘', pending:'待通知', notified:'已通知', reconfirm:'新时间待确认', unknown:'答复待核',
 } as const;
 export type RosterFilter=keyof typeof filters;
 export function matchMember(member:Member,filter:RosterFilter) {
@@ -111,7 +134,8 @@ export function matchMember(member:Member,filter:RosterFilter) {
     case 'review': return member.attendance?.outcome==='attended' && !member.reviews?.length;
     case 'pending': return mayNeedNotice(member) && !member.notified_at;
     case 'notified': return !!member.notified_at;
-    case 'unknown': return !!member.invite_result && !member.invite_reply;
+    case 'reconfirm': return needsReconfirmation(member);
+    case 'unknown': return needsReconfirmation(member) || (!!member.invite_result && !member.invite_reply);
   }
 }
 export function rosterSearch(members:Member[],term:string,filter:RosterFilter) {
@@ -128,6 +152,7 @@ export function dateFromForm(dayTime:string) {
   return dueAt(dayTime.slice(0,10),dayTime.slice(11,16));
 }
 export function outcomeLabel(member:Member) {
+  if (needsReconfirmation(member)) return filters.reconfirm;
   return member.invite_reply ? responseLabel[member.invite_reply] : member.stage==='invited' ? '已发邀请' : member.invite_result ? '答复待核' : '未登记答复';
 }
 

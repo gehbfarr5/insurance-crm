@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AgentBrief, AgentPlan, AssistantConnections, FollowupInterpretation } from '@insurance-crm/shared';
 import { assistantRequest, type SessionDraft, useAssistantRequest } from '../lib/assistant.js';
 import { prepareFollowup } from '../lib/agent-followup.js';
+import { plannedTime } from '../lib/task-workflow.js';
 import { beijingTime, responseLabel } from '../lib/campaign-workflow.js';
 import { btn, btnPrimary } from '../lib/ui.js';
 import { PlanFields } from './AgentPlanFields.js';
@@ -124,7 +125,7 @@ export function FollowupComposer({brief,draft,change,source}:{
           </select>
         </label>)}
         {agent.checkNext && suggestion.next && <>
-          <p>待办需核对 · {suggestion.next.title} {beijingTime(suggestion.next.due_at)}。请在下方核实原待办，避免重复。</p>
+          <p>待办需核对 · {suggestion.next.title} {plannedTime(suggestion.next.due_at)}。请在下方核实原待办，避免重复。</p>
           <button className={btn} type="button" onClick={()=>change({...draft,agent:{...agent,checkNext:false}})}>
             {plan.next?'已核对下方待办':'本次不变更待办'}</button>
         </>}

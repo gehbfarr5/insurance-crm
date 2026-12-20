@@ -1,5 +1,10 @@
 import { TaskPanel } from './TaskPanel.js';
-import { phoneRestriction } from '@insurance-crm/shared';
+import { TaskSchedule, TaskSource } from './TaskSchedule.js';
+import { changeCrmTask } from '../lib/task-actions.js';
+import { activeTasks, beijingTime, outcomeLabel, replySlot } from '../lib/campaign-workflow.js';
+import { plannedTime, taskPriorities } from '../lib/task-workflow.js';
+import { LockKeyhole } from 'lucide-react';
+import { conflictsWithPreference, phoneRestriction } from '@insurance-crm/shared';
 import { replies, type Reply } from '../lib/call-queue.js';
 import {
   type Customer,
@@ -29,8 +34,12 @@ import { dismissToast, pushToast } from '../lib/toast-bus.js';
 import { stateLabel } from '../lib/connection-status.js';
 import type { KjgxState } from '../lib/kjgx.js';
 import { badgeCls, btn, btnPrimary, inputCls, selectCls } from '../lib/ui.js';
-import { CallSummary, DialLink, QuickActions, type QuickOutcome } from './DeskTable.js';
+import { CallSummary, DialLink, DeskRegistration, type QuickOutcome } from './DeskTable.js';
 import type { PersonRef } from './CustomerPicker.js';
+import { CallTimeEditor } from './CallTimeEditor.js';
+import { ChannelConflict } from './TaskSchedule.js';
+import { ageLabel } from '@insurance-crm/shared';
+import { customerNumber } from '../lib/customer-identity.js';
 import { EditCustomerDialog } from './EditCustomerDialog.js';
 
 export type { ProfileDraft } from '../lib/profile-draft.js';
@@ -80,7 +89,7 @@ export function CustomerDrawer({
   kjgxState,
   onToast,
   onChanged,
-  refreshSignal = 0, onOpenMemo, onCalendar, onCampaign,
+  refreshSignal = 0, onOpenMemo, onCalendar, onOpenTask, onCampaign,
 }: {
   customer: DeskCustomer | null;
   open: boolean;
@@ -104,9 +113,11 @@ export function CustomerDrawer({
   kjgxState: KjgxState;
   onToast: (msg: string) => void;
   onChanged: () => void;
-  refreshSignal?: number; onOpenMemo:(c:PersonRef)=>void; onCalendar:()=>void; onCampaign:(id:string)=>void;
+  refreshSignal?: number; onOpenMemo:(c:PersonRef)=>void; onCalendar:()=>void; onOpenTask?:(id:string)=>void; onCampaign:(id:string)=>void;
 }) {
   const [asideWidth, setAsideWidth] = useState(391);
+  const [rescheduling,setRescheduling]=useState<string>();
+  const taskLock=useRef(false);
   const [taskTitle,setTaskTitle]=useState<string|null>(null);
   const [detailTab, selectTab] = useState<ProfileTab>(initialTab);
   const setDetailTab = (tab: ProfileTab) => { selectTab(tab); onTab(tab); };
@@ -220,8 +231,9 @@ export function CustomerDrawer({
   const [contactPreview,setContactPreview] = useState<IcloudPreviewItem | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
+  const [historyBusy, setHistoryBusy] = useState(false);
 
-  const [campaigns,setCampaigns]=useState<Array<{id:string;name:string}>>();
+  const [campaigns,setCampaigns]=useState<Awaited<ReturnType<typeof api.getCampaigns>>>();
   const [campaignError,setCampaignError]=useState('');
   useEffect(()=>{
     if(!open || !customerId) return;
@@ -242,6 +254,7 @@ export function CustomerDrawer({
     setMoreOpen(false);
     selectTab(initialTab);
     setPendingDeleteIds(new Set());
+    setHistoryBusy(false);
   }, [customerId]);
 
   useEffect(() => {
@@ -420,9 +433,51 @@ export function CustomerDrawer({
     return items.sort((a, b) => b.ts - a.ts);
   }, [detail, pendingDeleteIds,detailTab]);
 
+  async function loadOlderInteractions() {
+    if (!customerId || !detail || historyBusy || !detail.interactions_truncated) return;
+    setHistoryBusy(true);
+    try {
+      const older = await api.getCustomer360(customerId, undefined, undefined, detail.interactions.length, 20);
+      if (older.customer.id !== customerId) throw new Error('客户资料不匹配');
+      setDetail(previous => {
+        if (!previous || previous.customer.id !== customerId) return previous;
+        const seen = new Set(previous.interactions.map(row => row.id));
+        return {
+          ...previous,
+          interactions: [...previous.interactions, ...older.interactions.filter(row => !seen.has(row.id))],
+          interactions_total: older.interactions_total,
+          interactions_truncated: older.interactions_truncated,
+        };
+      });
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '更早沟通记录暂时无法读取');
+    } finally {
+      setHistoryBusy(false);
+    }
+  }
+
   const c = detail?.customer;
   const contactsEnabled = Boolean(sync?.contacts?.contacts_write_enabled);
-  const initialTask=detail?.followups.filter(f=>f.status==='open').sort((a,b)=>(a.due_at??'9999').localeCompare(b.due_at??'9999'))[0];
+  const initialTask=detail && customerId ? activeTasks(detail.followups,customerId)[0] : undefined;
+
+  function refreshTask() {
+    setTick(t=>t+1);
+    onChanged();
+  }
+  async function changeTask(task:Followup, change:Parameters<typeof changeCrmTask>[2]){
+    if(taskLock.current || busy || task.icloud_reminder_id || task.customer_id!==customer?.id)return;
+    taskLock.current=true;
+    setBusy(true);
+    try {
+      const owner=customer.name+' · 编号 '+customer.id.slice(-6);
+      const updated=await changeCrmTask(task,owner,change,refreshTask);
+      setDetail(previous=>previous && previous.customer.id===task.customer_id ? {...previous,
+        followups:previous.followups.map(f=>f.id===updated.id && f.version<updated.version ? updated : f)} : previous);
+      if(rescheduling===task.id) setFocusTask(task.id);
+      setRescheduling(undefined);
+    } catch(e) {onToast(e instanceof Error?e.message:'请核对待办状态');setTick(t=>t+1)}
+    finally {taskLock.current=false;setBusy(false)}
+  }
 
   if (!open || !customer) return null;
 
@@ -452,7 +507,7 @@ export function CustomerDrawer({
               查看空档
             </button>
             <button type="button" className={`${btnPrimary} h-[28px]`} onClick={() => onQuick(customer)}>
-              <Phone className="size-3.5" aria-hidden="true" /> 记通话
+              <Phone className="size-3.5" aria-hidden="true" /> {restriction?'补记通话':'记通话'}
             </button>
             <div className="relative" ref={menu}>
               <button
@@ -568,7 +623,7 @@ export function CustomerDrawer({
               <p className="tnum mt-1 text-[13px] text-[color:var(--muted-foreground)]">
                 {[
                   customer.gender !== '未知' ? customer.gender : '',
-                  customer.age != null ? `${customer.age}岁` : '',
+                  ageLabel(contact), customerNumber(contact.id),
                   customer.total_premium ? `${fmtMoney(customer.total_premium)}（${customer.policy_total} 张）` : '',
                 ]
                   .filter(Boolean)
@@ -582,19 +637,26 @@ export function CustomerDrawer({
                   <button className={btn} onClick={()=>setTaskTitle('')}>建待办</button></div>
                 {initialTask
                   ? <button type="button" className="crm-link text-left" onClick={() => showTask(initialTask.id)}>
-                      {initialTask.title} · {initialTask.due_at ? fmtShortDate(initialTask.due_at) : '未定日期'}
+                      {initialTask.title} · {taskPriorities[initialTask.priority]}
+                      <span className="block tnum font-medium">计划 {plannedTime(initialTask.due_at,true)}</span>
                     </button>
                   : <p>{detail ? '暂无未完成的承诺' : detailError ? '待核对' : '正在读取…'}</p>}
+                {initialTask && <ChannelConflict task={initialTask} restriction={restriction} busy={busy} onChange={()=>void changeTask(initialTask,{wechat:true})}/>}
                 {contact.next_followup_at && <small>原手填跟进日 · {fmtShortDate(contact.next_followup_at)}</small>}
                 {customer.last_call_summary && <p>上次通话 · {customer.last_call_summary}</p>}
                 {contact.tags.length>0 && <small>标签 · {contact.tags.join('、')}</small>}
                 <label className="flex items-center justify-between gap-2">电话偏好
-                  <select className={selectCls} aria-label="电话偏好" disabled={!detail||busy}
-                    value={contact.tags.includes('暂停电话')?'暂停电话':contact.tags.includes('仅微信')?'仅微信':''}
+                  {(() => {
+                    const allContactStopped = contact.status !== 'active' || contact.tags.some(tag => ['停止联系','暂停联系','禁止联系'].includes(tag.trim()));
+                    const preference = allContactStopped ? (contact.status === 'active' ? '暂停全部联系' : '客户已停用') :
+                      contact.tags.includes('暂停电话') || contact.tags.some(tag => ['不再电话','请勿来电','拒绝电话'].includes(tag.trim())) ? '暂停电话' :
+                      contact.tags.includes('仅微信') ? '仅微信' : '';
+                    return <select className={selectCls} aria-label="电话偏好" disabled={!detail||busy||allContactStopped}
+                    value={preference}
                     onChange={async e=>{
                       const value=e.target.value;
                       if(!window.confirm('确认将「'+contact.name+'」的电话偏好改为「'+(value||'清除本项偏好')+'」？其他停联限制仍然有效。'))return;
-                      const tags=contact.tags.filter(tag=>tag!=='暂停电话'&&tag!=='仅微信');
+                      const tags=contact.tags.filter(tag=>!['暂停电话','仅微信'].includes(tag));
                       if(value)tags.push(value);
                       setBusy(true);
                       try{
@@ -605,8 +667,11 @@ export function CustomerDrawer({
                       }catch(e){onToast(e instanceof Error?e.message:'未能保存电话偏好');setTick(v=>v+1)}
                       finally{setBusy(false)}
                     }}>
-                    <option value="">未指定</option><option>暂停电话</option><option>仅微信</option>
-                  </select>
+                    <option value="">未指定</option><option value="暂停电话">暂停电话</option><option value="仅微信">仅微信</option>
+                    {preference==='暂停全部联系' && <option value="暂停全部联系">暂停全部联系（需先核对停联标签）</option>}
+                    {preference==='客户已停用' && <option value="客户已停用">客户已停用</option>}
+                  </select>;
+                  })()}
                 </label>
               </section>
               <section aria-label="核心资料">
@@ -635,7 +700,8 @@ export function CustomerDrawer({
                     ) : '—'}
                   </PropertyRow>
                   <PropertyRow label="身份证">{c?.id_no ?? customer.id_no ?? '—'}</PropertyRow>
-                  <PropertyRow label="出生日期">{customer.birthday ?? '—'}</PropertyRow>
+                  <PropertyRow label="出生日期">{contact.birthday ?? '—'}</PropertyRow>
+                  {contact.birthday && contact.age_override != null && <PropertyRow label="原手填估龄">{contact.age_override} 岁 · 仅供核对</PropertyRow>}
                   <PropertyRow label="居住地址">{customer.address ?? '—'}</PropertyRow>
                   <PropertyRow label="单位 / 职业">{customer.company_or_occupation ?? '—'}</PropertyRow>
                   <PropertyRow label="科技个险">
@@ -686,7 +752,7 @@ export function CustomerDrawer({
                 <div className="mx-auto max-w-[760px] space-y-5">
                   {detailTab==='overview'&&<div className="v2-commit">
                     <div className="flex flex-wrap justify-between gap-2"><CallSummary c={customer}/>
-                      <QuickActions onQuick={o=>onQuick(customer,o)}/></div>
+                      <DeskRegistration customer={customer} onQuick={onQuick} restriction={restriction}/></div>
                     {onUpdateField&&<div className="flex flex-wrap items-center gap-2">
                       <small>沟通感受</small>
                       {RAPPORT_TAGS.map(t=><button key={t} type="button" className={btn} aria-pressed={contact.rapport_tag===t}
@@ -793,12 +859,15 @@ export function CustomerDrawer({
                                   {it.summary}
                                 </p>
                                 <div className="mt-1 flex flex-wrap items-center gap-3">
-                                  {detail?.call_links?.filter(l=>l.interaction_id===it.id).map(l=>
-                                    <button className="crm-link text-[12px]" key={l.member_id} onClick={()=>onCampaign(l.campaign_id)}>
-                                      {campaigns?.find(c=>c.id===l.campaign_id)?.name??'关联活动'} · 本次答复 · {replies[l.reply as Reply]??l.reply}</button>)}
+                                  {detail?.call_links?.filter(l=>l.interaction_id===it.id).map(l=>{
+                                    const campaign=campaigns?.find(c=>c.id===l.campaign_id);
+                                    const member=campaign?.members.find(m=>m.id===l.member_id);
+                                    return <button className="crm-link text-[12px]" key={l.member_id} onClick={()=>onCampaign(l.campaign_id)}>
+                                      {campaign?.name??'关联活动'} · {replySlot(member,it.id,campaign?.event_date)} · {replies[l.reply as Reply]??l.reply}</button>;
+                                  })}
                                   {detail?.followup_links?.filter(l=>l.interaction_id===it.id).map(l=>{
                                     const task=detail.followups.find(f=>f.id===l.followup_id);
-                                    return task?<button key={l.followup_id} className="crm-link text-[12px]" onClick={()=>showTask(task.id)}>{task.title} · {task.status==='done'?'已履约':task.status==='cancelled'?'已取消':'待跟进'}</button>:null;
+                                    return task?<button key={l.followup_id} className="crm-link text-[12px]" onClick={()=>showTask(task.id)}>{task.title} · {plannedTime(task.due_at)} · {task.status==='done'?'已履约':task.status==='cancelled'?'已取消':'待跟进'}</button>:null;
                                   })}
                                   {it.campaign_id && <button className="crm-link text-[12px]" onClick={()=>onCampaign(it.campaign_id!)}>原活动</button>}
                                   {detail?.campaign_review_links?.filter(l=>l.interaction_id===it.id && l.followup_id).map(l=>{
@@ -811,6 +880,9 @@ export function CustomerDrawer({
                                     {editing ? '收起补充' : annotation?.sending ? '保存补充中…' : annotation?.requestId ? '补充待核对' : annotation?.text ? '继续补充' : '补充原通话'}
                                   </button>}
                                 </div>
+                                {it.channel==='phone' && <CallTimeEditor key={it.id+it.occurred_at} row={it}
+                                  linked={!!detail?.call_links?.some(l=>l.interaction_id===it.id)}
+                                  onSaved={()=>{refreshTask();onToast('通话时间已更正，原时间及原因已保留')}}/>}
                                 {editing && <div className="crm-review mt-2">
                                   <label>补充原通话<textarea className={inputCls} value={annotation?.text ?? ''}
                                     disabled={busy || !!annotation?.requestId} onChange={e => draft.edit(callKey, e.target.value)} /></label>
@@ -836,25 +908,36 @@ export function CustomerDrawer({
                               className="ac-fade-in-up px-4 py-3.5 focus:bg-[var(--hover)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--foreground)]"
                               style={{ animationDelay: `${Math.min(idx * 35, 180)}ms` }}
                             >
-                              <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className={badgeCls(fu.status === 'done' ? 'success' : 'warning')}>
                                   待办 · {fu.status === 'done' ? '已完成' : fu.status === 'cancelled' ? '已取消' : '待跟进'}
                                 </span>
-                                <span className="tnum text-[12px] text-[color:var(--muted-foreground)]">
-                                  {fu.due_at ? `计划 ${fmtShortDate(fu.due_at)} · ` : ''}{fmtDateTime(fu.completed_at ?? fu.created_at)}
-                                </span>
+                                <b data-priority={fu.priority}>{taskPriorities[fu.priority]}</b>
+                                <span className="tnum text-[13px]">计划 {plannedTime(fu.due_at,true)}</span>
                               </div>
-                              <p className="mt-1.5 text-[13px] font-[440]">{fu.title}</p>
-                              {fu.status==='open'&&<button className="crm-link text-[13px]" disabled={busy} onClick={async()=>{
-                                setBusy(true);
-                                try{
-                                  await api.toggleFollowup(fu.id,'done',fu.version);
-                                  const fresh=await api.getCustomer360(customer.id);
-                                  if(!fresh.followups.some(f=>f.id===fu.id&&f.status==='done'))throw new Error('完成状态待核对');
-                                  setDetail(fresh);onChanged();onToast('CRM 已核实完成记录');
-                                }catch(e){onToast(e instanceof Error?e.message:'待核对完成状态');setTick(t=>t+1)}
-                                finally{setBusy(false)}
-                              }}>标记完成</button>}
+                              <p className="mt-1.5 break-words text-[13px] font-[440]">{fu.title}</p>
+                              <small className="tnum text-[12px] text-[color:var(--muted-foreground)]">
+                                创建 {beijingTime(fu.created_at)}{fu.completed_at && ' · 完成 '+beijingTime(fu.completed_at)}
+                              </small>
+                              <TaskSource task={fu}/>
+                              <ChannelConflict task={fu} restriction={restriction} busy={busy} onChange={()=>void changeTask(fu,{wechat:true})}/>
+                              {fu.status!=='cancelled' && (fu.icloud_reminder_id ? <div className="crm-actions">
+                                <span className="workflow-sub"><LockKeyhole size={13} aria-hidden/> 关联 iCloud，需先核对原提醒才能完成、恢复或改期。
+                                  {fu.sync_state==='conflict' && '原提醒与档案仍有字段差异。'}
+                                </span>
+                                {onOpenTask && <button type="button" className={btn} disabled={busy} onClick={()=>onOpenTask(fu.id)}>核对原提醒</button>}
+                              </div> : rescheduling===fu.id ?
+                                <TaskSchedule task={fu} key={fu.id+fu.version} due={fu.due_at} busy={busy} onSave={due_at=>void changeTask(fu,{due_at})}
+                                  onCancel={()=>{setRescheduling(undefined);setFocusTask(fu.id)}}/> :
+                                <div className="crm-actions">
+                                  <button type="button" className={btn} disabled={busy}
+                                    aria-label={[(fu.status==='open'?'标记完成':'恢复为未完成'),customer.name,fu.title,plannedTime(fu.due_at),taskPriorities[fu.priority]].join(' · ')}
+                                    onClick={()=>void changeTask(fu,{status:fu.status==='open'?'done':'open'})}>
+                                    {fu.status==='open'?'标记完成':'恢复为未完成'}
+                                  </button>
+                                  {fu.status==='open' && !conflictsWithPreference(fu,restriction) && <button type="button" className={btn} disabled={busy} onClick={()=>setRescheduling(fu.id)}>改期</button>}
+                                  <small className="workflow-sub">仅 CRM</small>
+                                </div>)}
                               {fu.notes && (
                                 <p className="mt-1 whitespace-pre-wrap break-words text-[13px] text-[color:var(--muted-foreground)]">
                                   {fu.notes}
@@ -864,6 +947,11 @@ export function CustomerDrawer({
                           );
                         })}
                       </ol>
+                    )}
+                    {detail?.interactions_truncated && detailTab !== 'tasks' && (
+                      <button type="button" className={btn} disabled={historyBusy} onClick={() => void loadOlderInteractions()}>
+                        {historyBusy ? '读取更早记录…' : `加载更早沟通记录（${detail.interactions.length}/${detail.interactions_total ?? '更多'}）`}
+                      </button>
                     )}
                   </section>
                 </div>
@@ -916,7 +1004,9 @@ export function CustomerDrawer({
                     <ul className="divide-y divide-[var(--card-border)] rounded-[8px] border border-[var(--card-border)] bg-[var(--card)]" style={{ borderWidth: '0.5px' }}>
                       {campaigns.map((camp) => (
                         <li key={camp.id} className="flex items-center justify-between px-4 py-3">
-                          <span className="text-[13px] font-[440]">{camp.name}</span>
+                          <span className="text-[13px] font-[440]">{camp.name}
+                            <small className="block">{beijingTime(camp.event_date)||'时间待定'} · {outcomeLabel(camp.members.find(m=>m.customer_id===customer.id)!)}</small>
+                          </span>
                           <button type="button" className={btn} onClick={() => onCampaign(camp.id)}>打开活动</button>
                         </li>
                       ))}
@@ -929,7 +1019,7 @@ export function CustomerDrawer({
         </div>
       </div>
 
-      {taskTitle!==null && <TaskPanel initialTitle={taskTitle} customer={{id:customer.id,name:customer.name}} onClose={()=>setTaskTitle(null)}
+      {taskTitle!==null && <TaskPanel onOpenTask={onOpenTask} onChanged={refreshTask} initialTitle={taskTitle} customer={{id:customer.id,name:customer.name}} onClose={()=>setTaskTitle(null)}
         onSaved={msg=>{onToast(msg);setTick(x=>x+1);onChanged()}}/>}
       {open && contactPreview && customer?.id === contactPreview.customer_id && <ConfirmContactWrite item={contactPreview}
         onClose={()=>setContactPreview(null)} onToast={onToast}/>}

@@ -158,7 +158,7 @@ async function verify(browser,width,height) {
     await late(search,'合成');
     await search.press('Enter');
     await dialog.getByText('合成甲',{exact:true}).click();
-    await dialog.getByText('最近一次外呼').waitFor();
+    await dialog.getByText('最近一次电话记录').waitFor();
     assert.ok((await dialog.innerText()).includes('2026-12-17 14:00'));
     await capture('brief');
     await dialog.getByRole('button',{name:'整理跟进'}).click();

@@ -1,5 +1,5 @@
 import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
-import { businessDay, type CallStats, type Customer, type Followup } from '@insurance-crm/shared';
+import { businessDay, normalizePhone, type CallStats, type Customer, type Followup } from '@insurance-crm/shared';
 import type { DbClient } from '../db/client.js';
 import type { IdVault } from '../crypto/id-vault.js';
 import { customers } from '../db/schema.js';
@@ -19,7 +19,7 @@ export async function postgresFacts(db: Pick<DbClient, 'execute'>, ids: string[]
     ${range.start == null ? sql.empty() : sql`AND occurred_at >= ${new Date(range.start).toISOString()}::timestamptz`}
     ${range.endExclusive == null ? sql.empty() : sql`AND occurred_at < ${new Date(range.endExclusive).toISOString()}::timestamptz`})` : sql`false`;
   const { rows: contacts } = await db.execute<{customer_id:string; called:boolean; contact_at:Date|string|null; in_range:boolean}>(sql`
-    SELECT customer_id, bool_or(channel = 'phone') AS called,
+    SELECT customer_id, bool_or(channel = 'phone' AND occurred_at <= ${now.toISOString()}::timestamptz + interval '2 minutes') AS called,
       max(occurred_at) FILTER (WHERE ${effective}) AS contact_at, ${inRange} AS in_range
     FROM interactions WHERE customer_id = ANY(${members}::uuid[])
     GROUP BY customer_id`);
@@ -62,13 +62,15 @@ export const memberInvited = sql<boolean>`(
   OR EXISTS (SELECT 1 FROM interactions i WHERE i.customer_id=campaign_members.customer_id
     AND i.campaign_id=campaign_members.campaign_id AND i.record_kind IS NULL AND i.outcome='invited')
   OR EXISTS (SELECT 1 FROM audit_logs a WHERE a.entity_type='campaign_member' AND a.entity_id=campaign_members.id
-    AND a.before_state->>'stage'='invited' AND a.after_state->>'stage' IN ('attended','round2_qualified','nurture','closed'))
+    AND (a.metadata ? 'prior_acceptance' OR
+      (a.before_state->>'stage'='invited' AND a.after_state->>'stage' IN ('attended','round2_qualified','nurture','closed'))))
 )`;
 
 // The shortlist and page projection must agree. Keep this relation separate from
 // phone aggregation so that two events linked to one call never multiply the count.
 const invitationCustomers = sql`
   SELECT customer_id FROM interactions WHERE record_kind IS NULL AND outcome='invited'
+    AND (channel <> 'phone' OR occurred_at <= now() + interval '2 minutes')
   UNION ALL
   SELECT customer_id FROM campaign_members WHERE ${memberInvited}`;
 
@@ -90,9 +92,9 @@ export function postgresDeskReader(
       if (text) {
         const haystack = sql`concat_ws(' ', nullif(${customers.name},''), nullif(${customers.primary_phone},''),
           nullif(${customers.address},''), nullif(${customers.manual_summary},''))`;
-        const digits = text.replace(/\D/g, '');
+        const digits = normalizePhone(text);
         where.push(or(textCandidate(haystack, text),
-          digits.length >= 4 ? sql`strpos(${customers.primary_phone}, ${digits}) > 0` : undefined));
+          digits.length >= 4 ? sql`strpos(regexp_replace(${customers.primary_phone}, '[^0-9]', '', 'g'), ${digits}) > 0` : undefined));
       }
       if (addr) where.push(textCandidate(sql`${customers.address}`, addr));
       if (q.gender === '男' || q.gender === '女') where.push(eq(customers.gender, q.gender));
@@ -102,12 +104,12 @@ export function postgresDeskReader(
       if (q.min_age != null || q.max_age != null) {
         const today = businessDay(now);
         const years = sql`extract(year from age(${today}::date, ${customers.birthday}::timestamp))`;
-        const age = sql`coalesce(${customers.age_override}, CASE
-          WHEN ${customers.birthday} BETWEEN date '1900-01-01' AND ${today}::date AND ${years} <= 120 THEN ${years} END)`;
+        const age = sql`coalesce(CASE
+          WHEN ${customers.birthday} BETWEEN date '1900-01-01' AND ${today}::date AND ${years} <= 120 THEN ${years} END, ${customers.age_override})`;
         if (q.min_age != null) where.push(sql`${age} >= ${q.min_age}`);
         if (q.max_age != null) where.push(sql`${age} <= ${q.max_age}`);
       }
-      const phone = sql`SELECT 1 FROM interactions i WHERE i.customer_id = ${customers.id} AND i.channel = 'phone'`;
+      const phone = sql`SELECT 1 FROM interactions i WHERE i.customer_id = ${customers.id} AND i.channel = 'phone' AND i.occurred_at <= ${now.toISOString()}::timestamptz + interval '2 minutes'`;
       switch (q.call_filter) {
         case 'never_called': where.push(sql`NOT EXISTS (${phone})`); break;
         case 'invited': where.push(sql`${customers.id} IN (${invitationCustomers})`); break;
@@ -148,7 +150,7 @@ export function postgresDeskReader(
         SELECT DISTINCT ON (customer_id) customer_id, occurred_at AS last_call_at,
           outcome AS last_call_outcome, summary AS last_call_summary, (count(*) OVER calls)::int AS call_count,
           bool_or(outcome = 'rejected') OVER calls AS ever_rejected, bool_or(outcome = 'invited') OVER calls AS ever_invited
-        FROM interactions WHERE channel = 'phone' AND customer_id = ANY(${sql.param(ids)}::uuid[])
+        FROM interactions WHERE channel = 'phone' AND occurred_at <= ${new Date().toISOString()}::timestamptz + interval '2 minutes' AND customer_id = ANY(${sql.param(ids)}::uuid[])
         WINDOW calls AS (PARTITION BY customer_id)
         ORDER BY customer_id, occurred_at DESC, id DESC`);
       for (const {customer_id, ...row} of rows) {

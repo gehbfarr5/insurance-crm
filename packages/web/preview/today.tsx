@@ -116,7 +116,7 @@ function ComponentPreview() {
             <button className="crm-control crm-control--ghost" onClick={() => setDone(false)} disabled={!done}>重置样例</button>
           </header>
           <ul className="today-rows"><li className="today-task-row">
-            <TaskCheck done={done} disabled={paused} label="完成样例待办" onComplete={() => setDone(true)} />
+            <TaskCheck done={done} disabled={paused} label="确认周末见面时间" onToggle={() => setDone(previous => !previous)} />
             <button className="today-result-row" onClick={event => open(sampleEvent, event)}>
               <span><strong>确认周末见面时间</strong><small>CRM 待办</small></span>
               <span className="today-tag" data-tone={done ? undefined : 'amber'}>{done ? '已完成' : '逾期'}</span>

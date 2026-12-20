@@ -46,7 +46,7 @@ export function RecentWorkPanel({report,status,active,offline,onCustomer,onCampa
       {expanded && w && <div className="today-work-expanded">
         <h3>近 7 天</h3>
         <div className="crm-work-stats">
-          {([['外呼电话',w.calls,'通'],['实际联系客户',w.contacted,'位'],['登记拜访',w.visits,'次'],['新建工作日程',w.appointments,'项'],['完成跟进',w.completed,'项'],['筛出客户',w.screened_customers,'位']] as const).map(([label,n,unit])=>
+          {([['电话记录',w.calls,'通'],['实际联系客户',w.contacted,'位'],['登记拜访',w.visits,'次'],['新建工作日程',w.appointments,'项'],['完成跟进',w.completed,'项'],['筛出客户',w.screened_customers,'位']] as const).map(([label,n,unit])=>
             <div key={label}><span>{label}</span><b>{n}<small>{unit}</small></b></div>)}
         </div>
         <h3>近 4 周</h3>

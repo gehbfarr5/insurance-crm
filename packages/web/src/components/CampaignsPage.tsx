@@ -4,6 +4,7 @@ import type {
   CampaignListItem,
   CreateCampaignInput,
 } from '@insurance-crm/shared';
+import { campaignFactBlock, campaignPhase } from '@insurance-crm/shared';
 import { Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiRequestError, ApiUnauthorizedError, api } from '../api.js';
@@ -22,6 +23,11 @@ const STATUS_LABEL: Record<string, string> = {
   archived: '已归档',
   cancelled:'已取消',
 };
+
+function statusLabel(c:Campaign) {
+  if(c.status !== 'active') return STATUS_LABEL[c.status];
+  return {unscheduled:'待定时间', upcoming:'未开场', arrival:'今日待开场', started:'已开场', past:'历史场次'}[campaignPhase(c)];
+}
 
 const ATTENDANCE_LABEL: Record<CampaignAttendance['outcome'], string> = {
   attended: '已到场',
@@ -149,7 +155,7 @@ function CampaignEditor({
           {String(fields.status)==='cancelled' && <><label className={formLabel}>取消原因<input required className={inputCls} value={fields.cancellation_reason} onChange={e=>updateField('cancellation_reason',e.target.value)}/></label>
             <label className={formLabel}>决定来源<input required className={inputCls} value={fields.cancellation_source} onChange={e=>updateField('cancellation_source',e.target.value)}/></label></>}
           <label className={`${formLabel} sm:col-span-2`}>
-            活动备注与复盘
+            活动备注
             <textarea className={textArea} value={fields.notes} onChange={(e) => updateField('notes', e.target.value)}
               maxLength={20000} />
           </label>
@@ -164,6 +170,9 @@ function CampaignEditor({
           <p>{changesBoundCalendar(editor,fields) && fields.sync_destination==='icloud_calendar'?
             '仅向原日历提交所选场次，写后需另行核对。':'仅更新 CRM，原日程不变，不新增提醒。'}</p>
           <p>潜在待通知 {affected.length} 人。客户须逐人联系，不会自动通知。</p>
+          {fields.event_date !== toFields(editor.campaign).event_date &&
+            <p>原先明确答应的 {editor.campaign.members.filter(m=>m.invite_reply==='accepted').length} 人需重新确认。
+              旧时段和答复保留在成员记录中。仅登记通知不会计为答应。</p>}
           {affected.length>0 && <details><summary>查看受影响的成员</summary>
             {affected.map(m=><p key={m.id}>{m.customer_name} · {m.customer_phone_last4 || m.customer_id.slice(-6)}</p>)}
           </details>}
@@ -188,6 +197,15 @@ export function CampaignsPage({
   active?:boolean;revision?:number;onChanged?:()=>void;
 }) {
   const [campaigns,setCampaigns]=useState<CampaignListItem[]>([]);
+  // An open roster can cross midnight or the advertised start time.
+  const [, tick] = useState(0);
+  useEffect(()=>{
+    if(!active)return;
+    const update=()=>tick(n=>n+1);
+    const timer=window.setInterval(update,30_000);
+    window.addEventListener('focus',update);
+    return ()=>{window.clearInterval(timer);window.removeEventListener('focus',update)};
+  },[active]);
   const [cancelling,setCancelling]=useState(false);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [loading,setLoading]=useState(true);
@@ -300,6 +318,7 @@ export function CampaignsPage({
     return mutate(async()=>{
       const body={
         customer_id:selection.id,expected_updated_at:existing?.updated_at??null,
+        expected_campaign_updated_at:campaign?.updated_at,
         ...(!existing || existing.stage!==fields.stage?{stage:fields.stage}:{}),
         ...(fields.invite_reply && fields.invite_reply!==existing?.invite_reply?{invite_reply:fields.invite_reply}:{}),
         ...(fields.notified_at!==undefined?{notified_at:fields.notified_at}:{}),
@@ -307,7 +326,7 @@ export function CampaignsPage({
       };
       const saved=await api.saveCampaignMember(campaignId,body);
       return {
-        check:rows=>!!rows.find(c=>c.id===campaignId)?.members.some(m=>m.id===saved.id && m.customer_id===selection.id &&
+        check:rows=>!!rows.find(c=>c.id===campaignId)?.members.some(m=>m.id===saved.id && m.updated_at===saved.updated_at && m.customer_id===selection.id &&
           m.stage===fields.stage && (!fields.invite_reply || m.invite_reply===fields.invite_reply) &&
           (fields.notified_at===undefined || (m.notified_at??null)===fields.notified_at) &&
           (m.invite_result??'')===fields.invite_result),
@@ -315,9 +334,10 @@ export function CampaignsPage({
       };
     });
   }
-  function recordAttendance(campaignId:string,member:Member,outcome:CampaignAttendance['outcome'],reason?:string) {
+  function recordAttendance(campaignId:string,member:Member,outcome:CampaignAttendance['outcome'],reason?:string,occurred?:string) {
     return mutate(async()=>{
       const result=await api.saveCampaignAttendance(campaignId,member.customer_id,{
+        expected_campaign_updated_at:campaign?.updated_at, occurred_at:occurred,
         outcome,previous_attendance_id:member.attendance?.id??null,...(reason?{correction_reason:reason}:{}),
       });
       return {check:rows=>!!rows.find(c=>c.id===campaignId)?.members.some(m=>m.id===member.id &&
@@ -353,7 +373,7 @@ export function CampaignsPage({
             <button type="button" aria-current={campaign?.id===item.id?'true':undefined}
               disabled={busy || !!editor} onClick={()=>select(item.id)}>
               <span>{item.name}</span>
-              <small>{STATUS_LABEL[item.status]} · {beijingTime(item.event_date)||'时间待定'}</small>
+              <small>{statusLabel(item)} · {beijingTime(item.event_date)||'时间待定'}</small>
             </button>
           </li>)}
         </ul>
@@ -368,7 +388,7 @@ export function CampaignsPage({
           <section aria-label="活动档案" className="campaign-overview">
             <header>
               <div>
-                <h2>{campaign.name} <span className={badgeCls()}>{STATUS_LABEL[campaign.status]}</span></h2>
+                <h2>{campaign.name} <span className={badgeCls()}>{statusLabel(campaign)}</span></h2>
                 <p className="workflow-sub">{beijingTime(campaign.event_date)||'时间待定'}{campaign.source_name?' · '+campaign.source_name:''}</p>
               </div>
               <button type="button" className={btn} disabled={busy || !!listError} onClick={()=>{setActionError('');setEditor({kind:'edit',campaign})}}>编辑活动</button>
@@ -377,12 +397,12 @@ export function CampaignsPage({
               本场已取消 · {campaign.cancellation_reason} · {campaign.cancellation_source}
             </p>}
             {!listError && <CampaignBinding key={campaign.id+campaign.updated_at} campaign={campaign} onChanged={reload}/>}
-            <details className="workflow-sub"><summary>活动备注与整场复盘</summary><p className="whitespace-pre-wrap">{campaign.notes || '暂无记录。'}</p></details>
+            <details className="workflow-sub"><summary>{campaignFactBlock(campaign,'review')?'活动备注':'活动备注与整场复盘'}</summary><p className="whitespace-pre-wrap">{campaign.notes || '暂无记录。'}</p></details>
           </section>
           <CampaignRoster key={campaign.id} campaign={campaign} campaigns={ordered} busy={busy} issue={actionError || listError}
             readOnly={!!listError} onUnauthorized={onUnauthorized} onCustomer={onCustomer} onSelect={select} reload={reload}
             onSaveMember={(selection,fields)=>saveMember(campaign.id,selection,fields)}
-            onAttendance={(member,outcome,reason)=>recordAttendance(campaign.id,member,outcome,reason)}/>
+            onAttendance={(member,outcome,reason,occurred)=>recordAttendance(campaign.id,member,outcome,reason,occurred)}/>
         </> : !loading && !listError && <div className="roster-empty">{target?'未找到指定活动，请从列表选择其他场次。':'新建平台会，或从客户名单加入本场。'}</div>}
       </div>
     </div>

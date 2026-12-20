@@ -76,10 +76,20 @@
   .task-cards > .today-task-row .today-result-row:hover { background: transparent; }
 }
 @media (max-width: 767px) {
+  .task-board {
+    display: grid;
+    grid-template-columns: minmax(0,1fr);
+    overflow: visible;
+    scroll-snap-type: none;
+  }
+  .task-board .task-lane:only-child .task-cards { grid-template-columns: minmax(0,1fr); }
   .task-actions { gap: 10px; }
-  .task-actions .crm-segmented { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
-  .task-actions .crm-choice { flex: none; }
+  /* Recovery must remain visible after the temporary undo has expired. */
+  .task-actions .crm-segmented { flex: 1 0 100%; flex-wrap: wrap; }
+  .task-actions .crm-choice { flex: 1 0 auto; padding-inline: 6px; }
   .task-views { margin-inline: 0 auto; }
   .task-views .crm-control { min-inline-size: 40px; min-block-size: 40px; }
-  .task-workspace .today-task-row .crm-task-check { min-inline-size: 40px; min-block-size: 40px; }
+}
+@media (max-width: 560px) {
+  .task-actions .crm-choice { flex-basis: 22%; min-inline-size: max-content; }
 }

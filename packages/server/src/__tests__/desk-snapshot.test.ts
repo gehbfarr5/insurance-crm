@@ -154,15 +154,15 @@ describe.skipIf(!database)('PostgreSQL screening snapshots', () => {
       [firstCall,lastCall,boundary,older]);
       const eligible = (query: Parameters<DeskReader['candidates']>[0]) =>
         store.withDeskSnapshot(async reader => (await reader.candidates({query:name, ...query}, now)).map(row => row.id).sort());
-      expect(await eligible({min_age:70,max_age:70})).toEqual([boundary]);
-      expect(await eligible({min_age:26,max_age:26})).toEqual([older]);
+      expect(await eligible({min_age:70,max_age:70})).toEqual([]);
+      expect(await eligible({min_age:26,max_age:26})).toEqual([boundary,older].sort());
       expect(await eligible({call_filter:'exclude_7d'})).toEqual([older,untouched].sort());
       expect(await eligible({call_filter:'never_called'})).toEqual([untouched]);
       expect(await eligible({call_filter:'invited'})).toEqual([boundary]);
       expect(await eligible({call_filter:'exclude_rejected'})).toEqual([older,untouched].sort());
 
       const page = await queryDesk(store,{query:'école%_',address_query:name});
-      expect(page.items).toMatchObject([{id:boundary,age:70,call_count:2,last_call_outcome:'invited',
+      expect(page.items).toMatchObject([{id:boundary,age:26,call_count:2,last_call_outcome:'invited',
         last_call_summary:'同秒末条',ever_invited:true,ever_rejected:true}]);
     } finally {
       await pool.query('DELETE FROM customers WHERE name=$1',[name]);

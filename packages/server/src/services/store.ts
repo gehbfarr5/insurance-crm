@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   type AuditLogEntry,
   type AttendanceHistoryItem,
-  type AnnotationInput,
+  campaignFactBlock,
+  type AnnotationInput, type CallTimeCorrection, CallTimeCorrectionSchema,
   type InteractionAnnotation,
   type CreateMemoInput,
   type Memo,
@@ -38,8 +39,8 @@ import {
   type UpdateCampaignInput,
   type UpdateCustomerInput,
   type UpsertFollowupInput,
-  CreateCustomerInputSchema, isValidIsoDate, stripNameCategoryPrefix,
-  aggregateCallStats,
+  CreateCustomerInputSchema, birthdayIssue, phoneKind, PHONE_FORMAT_HINT, type SharedPhone, stripNameCategoryPrefix,
+  aggregateCallStats, phoneRestriction, isFutureCall, conflictsWithPreference,
   CallOccurredAtSchema,
   normalizePhone,
 } from '@insurance-crm/shared';
@@ -69,14 +70,14 @@ import { campaignSelection, type DeskReader, type DeskQuery } from './desk.js';
 import { byProfile, includeInvitations, memberships, memoryFacts, nextAction, selectionKey, windows, type CustomerFacts } from './desk-facts.js';
 import { memberInvited, postgresDeskReader, postgresFacts } from './desk-postgres.js';
 import { buildDemoSeed } from './seed-demo.js';
-import { guardLinkedReply, projectCampaignReply, type ReplyChange } from './campaign-replies.js';
+import { acceptanceHistory, guardLinkedReply, projectCampaignReply, type ReplyChange } from './campaign-replies.js';
 import {newDelivery,type AppleDeliveryJournal} from './apple-deliveries.js';
 import {contactChange, contactDecision} from './contact-delivery.js';
 
 import { ConflictError, NotFoundError, ValidationError } from './store-errors.js';
 export { ConflictError, NotFoundError, ValidationError } from './store-errors.js';
 import {
-  checkWorkflowReplay, workflowHash, prepareMember, ensureExisting, assertPhone,
+  checkWorkflowReplay, workflowHash, prepareMember, ensureExisting, assertPhone, InvalidCallChoice, StaleCallChoice,
   type CallConfirmation, type CallLink, type TaskLink, type WorkflowReceipt,
   canTransferTo, dateOnly, verifyDeadline, newMember, scheduleChanged,
 } from './call-workflows.js';
@@ -110,6 +111,8 @@ export interface Customer360 {
   customer: Customer;
   policies: Policy[];
   interactions: Interaction[];
+  interactions_total?: number;
+  interactions_truncated?: boolean;
   interaction_annotations: InteractionAnnotation[];
   call_links?: CallLink[];
   followup_links?: TaskLink[];
@@ -136,10 +139,20 @@ export interface PersistedKjgxSession {
   updated_at: string;
 }
 
+type FollowupFilter = { status?: string; customer_id?: string; withCustomer?: boolean };
 type FollowupWriteInput = Omit<UpsertFollowupInput, 'title'> & {
   title?: string;
   last_synced_payload?: Followup['last_synced_payload'];
 };
+
+// The native identifier is supplied separately by provider readback code.
+// Ordinary CRM requests (including MCP, assistant and crm_only) cannot set it.
+function protectsReminder(input: FollowupWriteInput, actor: ActorContext) {
+  // A CRM-only edit would also permanently disable the existing original.
+  return actor.crmOnly || input.action_type !== undefined || input.status !== undefined || input.due_at !== undefined || input.icloud_reminder_id !== undefined
+    || input.icloud_list_id !== undefined;
+}
+const reminderReview = '已关联 iCloud，请在待办中核对原提醒后再完成、恢复或改期';
 
 type ContactObservation = {
   link: ExternalLink;
@@ -212,7 +225,7 @@ function kjgxAudit(job: KjgxWritebackJob, actor: ActorContext, previous?: KjgxWr
 
 export interface CrmStore {
   searchCustomers(params: SearchCustomersParams): Promise<{ customers: Customer[]; total: number; truncated: boolean }>;
-  getCustomer360(customerId: string, includeInteractionId?: string): Promise<Customer360>;
+  getCustomer360(customerId: string, includeInteractionId?: string, interactionOffset?: number, interactionLimit?: number): Promise<Customer360>;
   findFamilyCardDuplicates(input: CreateCustomerInput): Promise<Customer[]>;
   createCustomer(
     input: CreateCustomerInput,
@@ -220,7 +233,8 @@ export interface CrmStore {
   ): Promise<{ created: true; customer: Customer } | { created: false; duplicates: Customer[] }>;
   updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext, contact?: ContactObservation): Promise<Customer>;
   deleteCustomer(customerId: string, actor: ActorContext): Promise<{ deleted: true; id: string }>;
-  previewCallIntake(input: CallIntakePreviewInput): Promise<CallIntakePreview>;
+  phoneOwners(phone: string): Promise<CallIntakeCustomer[]>;
+  previewCallIntake(input: CallIntakePreviewInput, actor?: ActorContext): Promise<CallIntakePreview>;
   confirmCallResult(customerId: string, input: CallResultInput, actor: ActorContext): Promise<CallConfirmation>;
   logInteraction(
     customerId: string,
@@ -229,12 +243,13 @@ export interface CrmStore {
   ): Promise<InteractionResult>;
   deleteInteraction(interactionId: string, actor: ActorContext): Promise<{ deleted: true; customer_id: string }>;
 
-  listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]>;
+  listFollowups(params?: FollowupFilter): Promise<Followup[]>;
   getFollowup(id: string): Promise<Followup>;
-  upsertFollowup(input: FollowupWriteInput, actor: ActorContext): Promise<Followup & { replayed?: true }>;
+  upsertFollowup(input: FollowupWriteInput, actor: ActorContext, verifiedReminderId?: string): Promise<Followup & { replayed?: true }>;
 
   listMemos(params?: { id?: string; customer_id?: string; limit?: number }): Promise<Memo[]>;
   createMemo(input: CreateMemoInput, actor: ActorContext): Promise<Memo>;
+  correctCallTime(id:string, input:CallTimeCorrection, actor:ActorContext):Promise<InteractionAnnotation>;
   appendInteractionAnnotation(interactionId: string, input: AnnotationInput, actor: ActorContext): Promise<InteractionAnnotation>;
   reviewCampaignMember(campaignId: string, customerId: string, input: MemberReviewInput, actor: ActorContext):
     Promise<MemberReview & { member: CampaignMember }>;
@@ -483,6 +498,7 @@ export type CallIntakePreview =
 function callIntakePhone(phone: string) {
   const normalized = normalizePhone(phone);
   if (!normalized) throw new ValidationError('提供的通话号码没有有效数字');
+  if (phoneKind(phone) === 'invalid') throw new ValidationError(PHONE_FORMAT_HINT);
   return normalized;
 }
 
@@ -529,11 +545,11 @@ async function callStatsByMember(tx: DbTransaction, members: CampaignMember[]) {
     WITH facts AS (
       SELECT link.member_id, i.id, i.occurred_at
       FROM crm_call_members link JOIN interactions i ON i.id = link.interaction_id
-      WHERE i.channel='phone' AND link.member_id = ANY(${sql.param(ids)}::uuid[])
+      WHERE i.channel='phone' AND i.occurred_at <= now()+interval '2 minutes' AND link.member_id = ANY(${sql.param(ids)}::uuid[])
       UNION
       SELECT m.id, i.id, i.occurred_at
       FROM campaign_members m JOIN interactions i ON i.campaign_id=m.campaign_id AND i.customer_id=m.customer_id
-      WHERE i.channel='phone' AND m.id = ANY(${sql.param(ids)}::uuid[])
+      WHERE i.channel='phone' AND i.occurred_at <= now()+interval '2 minutes' AND m.id = ANY(${sql.param(ids)}::uuid[])
     )
     SELECT member_id, COUNT(*)::int AS attempts, MAX(occurred_at) AS latest FROM facts GROUP BY member_id`);
   const byId = new Map(rows.map(row => [row.member_id, row]));
@@ -545,6 +561,73 @@ async function callStatsByMember(tx: DbTransaction, members: CampaignMember[]) {
       last_call_at: member.last_call_at && latest.getTime() < Date.parse(member.last_call_at)
         ? member.last_call_at : latest.toISOString() };
   });
+}
+
+type Contact = Pick<Customer, 'id' | 'primary_phone' | 'tags'> & { status: string };
+type CallReview = Pick<CreateInteractionInput, 'expected_phone' | 'shared_phone' | 'call_reason'>;
+const contactColumns = { id: customers.id, primary_phone: customers.primary_phone, tags: customers.tags, status: customers.status };
+
+function actualCall(at?: string | null) {
+  if (at && isFutureCall(at)) throw new InvalidCallChoice('实际通话时间不能晚于当前时间，请核对时间或转为预约');
+}
+
+function callReview(customer: Contact, owners: CallIntakeCustomer[], input: CallReview, actor: ActorContext) {
+  const number = normalizePhone(customer.primary_phone);
+  if (input.expected_phone !== undefined && normalizePhone(input.expected_phone) !== number) {
+    throw new StaleCallChoice('客户号码已变化，请重新核对通话对象');
+  }
+  if ((owners.length > 1 || input.shared_phone) &&
+      (!checkShared(input.shared_phone, number, owners, actor) || !owners.some(c => c.id === customer.id))) {
+    throw new StaleCallChoice('多人共用号码或归属已变化，请先核对通话对象');
+  }
+  const restriction = phoneRestriction(customer);
+  if (restriction && !input.call_reason?.trim()) {
+    throw new InvalidCallChoice(restriction + '，补记真实电话请说明来源');
+  }
+}
+
+// Import and profile edits acquire the number lock before the customer row.
+// Keep the same order for calls, then detect edits between the two reads.
+async function lockCallPhone(tx: Pick<DbClient, 'execute' | 'select'>, customerId: string) {
+  const [before] = await tx.select({phone:customers.primary_phone}).from(customers).where(eq(customers.id, customerId));
+  const number = normalizePhone(before?.phone);
+  if (number) await requestLock(tx, 'import-phone:' + number);
+  return number;
+}
+
+async function storedCallReview(tx: Pick<DbClient, 'select'>, customer: Contact, input: CallReview, actor: ActorContext, number:string) {
+  if (number !== normalizePhone(customer.primary_phone)) throw new StaleCallChoice('客户号码已变化，请重新核对通话对象');
+  const owners = number ? await tx.select({id:customers.id, name:customers.name}).from(customers)
+    .where(and(eq(customers.status, 'active'), isNull(customers.deleted_at), importPhoneMatch(number))) : [];
+  callReview(customer, owners, input, actor);
+}
+
+// Preserve existing receipt hashes for requests created before contact review.
+function reviewedPayload(payload:unknown, input:CallReview) {
+  if (input.expected_phone === undefined && !input.shared_phone && !input.call_reason) return payload;
+  return [payload, input.expected_phone === undefined ? {} : { phone: normalizePhone(input.expected_phone) },
+    input.shared_phone && [input.shared_phone.phone,[...input.shared_phone.owner_ids].sort()],input.call_reason];
+}
+
+function callMetadata(input: CallReview) {
+  return { ...reviewMetadata(input.shared_phone), ...(input.call_reason ? { call_reason: input.call_reason } : {}) };
+}
+
+// A past contact is a fact. A new outbound call is a separate decision.
+function planChannel<T extends { title?: string; action_type?: Followup['action_type'] }>(
+    customer: Contact, task: T, actor: ActorContext): T {
+  if (actor.actorType === 'sync_daemon' || actor.actorType === 'kjgx_worker') return task;
+  const reason = phoneRestriction(customer);
+  if (!reason) return task;
+  if (conflictsWithPreference(task, reason)) throw new InvalidCallChoice(reason + '，请改用合适的跟进方式');
+  // Unclassified reminders on a restricted profile are not outbound calls.
+  return task.action_type ? task : { ...task, action_type: 'other' };
+}
+
+function channelAudit(before: Followup, after: Followup, actor: ActorContext) {
+  const fields = (f: Followup) => ({ title:f.title, action_type:f.action_type, due_at:f.due_at });
+  return { actor_type:actor.actorType, actor_id:actor.actorId, entity_type:'followup', entity_id:after.id,
+    action:'更改待办跟进方式', before_state:fields(before), after_state:fields(after), metadata:{ customer_id:after.customer_id } };
 }
 
 function interactionDate(value: string | null | undefined) {
@@ -567,6 +650,7 @@ function regularInteractionData(customerId: string, input: CreateInteractionInpu
     need_signals: input.need_signals ?? [],
     enqueue_kjgx_visit: input.enqueue_kjgx_visit ?? false,
   };
+  if (fields.channel === 'phone') actualCall(fields.occurred_at);
   const title = input.followup_title?.trim();
   const followup = title ? {
     customer_id: customerId,
@@ -577,7 +661,7 @@ function regularInteractionData(customerId: string, input: CreateInteractionInpu
   } : null;
   const key = input.request_id ? {
     request_id: input.request_id.toLowerCase(),
-    request_hash: crypto.createHash('sha256').update(JSON.stringify([fields, followup])).digest('hex'),
+    request_hash: crypto.createHash('sha256').update(JSON.stringify(reviewedPayload([fields, followup],input))).digest('hex'),
   } : null;
   return { fields, followup, key };
 }
@@ -605,7 +689,7 @@ function visitJob(
 }
 
 function interactionAudit(
-  interaction: Interaction, customerName: string, actor: ActorContext,
+  interaction: Interaction, customerName: string, actor: ActorContext, input: CallReview,
 ): Omit<AuditLogEntry, 'id' | 'created_at'> {
   return {
     actor_type: actor.actorType,
@@ -615,7 +699,7 @@ function interactionAudit(
     action: `新增 ${customerName} 沟通记录 (${interaction.channel})`,
     before_state: null,
     after_state: { summary: interaction.summary, outcome: interaction.outcome },
-    metadata: { customer_id: interaction.customer_id },
+    metadata: { customer_id: interaction.customer_id, ...callMetadata(input) },
   };
 }
 
@@ -652,8 +736,9 @@ function sourceCallData(customerId: string, input: CreateInteractionInput, crmOn
     need_signals: input.need_signals ?? [],
     enqueue_kjgx_visit: false,
   };
+  actualCall(fields.occurred_at);
   if (!fields.summary) throw new ValidationError('通话摘要不能为空');
-  return { fields, hash: crypto.createHash('sha256').update(JSON.stringify(fields)).digest('hex') };
+  return { fields, hash: crypto.createHash('sha256').update(JSON.stringify(reviewedPayload(fields,input))).digest('hex') };
 }
 
 function replaySourceCall(receipt: CallIntakeReceipt, hash: string, interaction: Interaction | undefined) {
@@ -662,7 +747,7 @@ function replaySourceCall(receipt: CallIntakeReceipt, hash: string, interaction:
   return { interaction };
 }
 
-function sourceCallAudit(interaction: Interaction, actor: ActorContext): Omit<AuditLogEntry, 'id' | 'created_at'> {
+function sourceCallAudit(interaction: Interaction, actor: ActorContext, input: CallReview): Omit<AuditLogEntry, 'id' | 'created_at'> {
   return {
     actor_type: actor.actorType,
     actor_id: actor.actorId,
@@ -671,7 +756,7 @@ function sourceCallAudit(interaction: Interaction, actor: ActorContext): Omit<Au
     action: '通话摘要入库',
     before_state: null,
     after_state: { outcome: interaction.outcome, occurred_at: interaction.occurred_at },
-    metadata: { customer_id: interaction.customer_id, source: 'call_intake' },
+    metadata: { customer_id: interaction.customer_id, source: 'call_intake', ...callMetadata(input) },
   };
 }
 
@@ -682,6 +767,7 @@ function nowIso(): string {
 type CampaignFields = Pick<Campaign, 'name' | 'source_name' | 'event_date' | 'status' | 'notes' | 'event_binding' | 'cancellation_reason' | 'cancellation_source'>;
 type CampaignMemberPatch = Partial<Pick<CampaignMember, 'stage' | 'invite_result' | 'round2_notes' | 'invite_reply' | 'notified_at'>> & {
   expected_updated_at?: string | null;
+  expected_campaign_updated_at?: string;
 };
 
 function campaignFields(input: CreateCampaignInput | UpdateCampaignInput, current?: Campaign): CampaignFields {
@@ -756,7 +842,8 @@ function campaignAudit(current: Campaign, actor: ActorContext, previous?: Campai
     actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'campaign', entity_id: current.id,
     action: previous ? '更新平台会' : '创建平台会',
     before_state: previous ? { ...previous } : null,
-    after_state: { ...current }, metadata: {},
+    after_state: { ...current },
+    metadata: previous && previous.event_date !== current.event_date ? {rescheduled_at:current.updated_at} : {},
   };
 }
 
@@ -770,10 +857,24 @@ function campaignMemberChanges(member: CampaignMember, patch: CampaignMemberPatc
   };
 }
 
-function shouldWriteCampaignMember(status: string, previous: CampaignMember | undefined, patch: CampaignMemberPatch) {
+function checkCampaignVersion(campaign: Campaign, expected?: string) {
+  if (expected && Date.parse(expected) !== Date.parse(campaign.updated_at)) {
+    throw new ConflictError('场次已变化，请重新核对活动时间');
+  }
+}
+
+function requireReview(campaign: Campaign) {
+  const block = campaignFactBlock(campaign, 'review');
+  if (block) throw new ValidationError(block);
+}
+
+function shouldWriteCampaignMember(campaign: Campaign, previous: CampaignMember | undefined, patch: CampaignMemberPatch) {
+  const { status } = campaign;
+  checkCampaignVersion(campaign, patch.expected_campaign_updated_at);
   if (!previous && (status === 'cancelled' || status === 'archived')) {
     throw new ConflictError(status === 'cancelled' ? '平台会已取消，不能再加入新成员' : '平台会已归档，不能再加入新成员');
   }
+  if (patch.round2_notes && patch.round2_notes !== previous?.round2_notes) requireReview(campaign);
   if (patch.stage === 'attended' && previous?.stage !== 'attended') throw new ValidationError('请通过专用出席入口登记到场');
   if (previous) {
     const changes = campaignMemberChanges(previous, patch);
@@ -801,6 +902,15 @@ function campaignMemberAudit(member: CampaignMember, actor: ActorContext, previo
   };
 }
 
+function acceptanceAudit(previous: CampaignMember, updated: CampaignMember, before: Campaign, after: Campaign,
+  actor: ActorContext) {
+  const audit = campaignMemberAudit(updated, actor, previous);
+  return {...audit, action:'改期保留原答复', metadata:{
+    ...audit.metadata, reply_source:{at:after.updated_at, interaction_id:null},
+    prior_acceptance:{event_date:before.event_date, quote:previous.invite_result, changed_at:after.updated_at},
+  }};
+}
+
 function readAttendance(interaction: Interaction): CampaignAttendance | undefined {
   const { id, channel, outcome, occurred_at } = interaction;
   if (channel !== 'platform_event' || (outcome !== 'attended' && outcome !== 'not_attended')) return undefined;
@@ -819,7 +929,7 @@ function latestAttendanceMap(orderedInteractions: Interaction[]) {
 }
 
 function prepareAttendance(
-  member: CampaignMember, input: CampaignAttendanceInput, actor: ActorContext, previous?: Interaction,
+  campaign: Campaign, member: CampaignMember, input: CampaignAttendanceInput, actor: ActorContext, previous?: Interaction,
   previousAudit?: { before_state: Record<string, unknown> | null; metadata: Record<string, unknown> },
 ) {
   if (previous?.outcome === input.outcome) {
@@ -828,6 +938,16 @@ function prepareAttendance(
       throw new ConflictError('出席记录已变化，请重新读取', readAttendance(previous));
     }
     return { kind: 'replay', attendance: readAttendance(previous)! } as const;
+  }
+  checkCampaignVersion(campaign, input.expected_campaign_updated_at);
+  const now = Date.now();
+  const blocked = campaignFactBlock(campaign, input.outcome, now);
+  if (blocked) throw new ValidationError(blocked);
+  if (input.occurred_at) {
+    const occurred = Date.parse(input.occurred_at);
+    if (!Number.isFinite(occurred) || occurred > now || campaignFactBlock(campaign, input.outcome, occurred)) {
+      throw new ValidationError('请核对出席发生时间，不能早于登记窗口或晚于现在');
+    }
   }
   if ((previous?.id ?? null) !== input.previous_attendance_id) {
     throw new ConflictError('到场记录已经变化，请重新读取后再登记', previous ? readAttendance(previous) : null);
@@ -841,7 +961,8 @@ function prepareAttendance(
     : input.outcome === 'not_attended' && member.stage === 'attended' ? restoredStage : member.stage;
   const interaction: Interaction = {
     id: crypto.randomUUID(), external_sync_allowed: false, customer_id: member.customer_id, campaign_id: member.campaign_id,
-    channel: 'platform_event', occurred_at: input.occurred_at ? new Date(input.occurred_at).toISOString() : timestamp,
+    channel: 'platform_event', occurred_at: input.occurred_at ? new Date(input.occurred_at).toISOString()
+      : new Date(now).toISOString(),
     outcome: input.outcome, summary: input.outcome === 'attended' ? '平台会到场' : '平台会未到场',
     attitude_note: null, need_signals: [], enqueue_kjgx_visit: false,
     recorded_by_actor: actor.actorId, created_at: timestamp,
@@ -911,6 +1032,25 @@ function replayMemo(previous: Memo, input: CreateMemoInput): Memo {
   return previous;
 }
 
+function timeCorrection(input: CallTimeCorrection, previous: Interaction, actor: ActorContext) {
+  if (actor.actorType !== 'human') throw new ValidationError('只有顾问可以更正实际通话时间');
+  const before = new Date(input.expected_occurred_at).toISOString();
+  const after = new Date(input.occurred_at).toISOString();
+  actualCall(after);
+  if (before===after || !input.reason.trim()) throw new ValidationError('请填写新的实际时间和更正原因');
+  const beijing = (iso:string) => new Date(Date.parse(iso)+8*3600000).toISOString().slice(0,19).replace('T',' ');
+  const text = '通话时间更正（北京） '+beijing(before)+' → '+beijing(after)+'。原因：'+input.reason;
+  const annotation = { id:input.request_id, interaction_id:previous.id, text, recorded_by_actor:actor.actorId };
+  const audit = { entity_type:'interaction', entity_id:previous.id, actor_type:actor.actorType, actor_id:actor.actorId,
+    action:'更正实际通话时间', before_state:{occurred_at:before}, after_state:{occurred_at:after},
+    metadata:{ customer_id:previous.customer_id, annotation_id:input.request_id, reason:input.reason } };
+  const assertCurrent = (linked:boolean) => {
+    if (Date.parse(previous.occurred_at) !== Date.parse(before)) throw new ConflictError('原通话时间已变化，请重新核对');
+    if (linked) throw new ConflictError('原通话已有场次答复，请追加补充，避免改变答复先后顺序');
+  };
+  return { after, annotation, audit, assertCurrent };
+}
+
 function replayAnnotation(previous: InteractionAnnotation, interactionId: string, input: AnnotationInput) {
   if (previous.interaction_id !== interactionId || previous.text !== input.text) throw new ConflictError('同一编号已用于其他通话补充');
   return previous;
@@ -949,31 +1089,89 @@ function stagingView(row: typeof importStaging.$inferSelect): ImportStagingItem 
     reviewed_at: row.reviewed_at?.toISOString() ?? null, created_at: row.created_at.toISOString() };
 }
 
+// Keep the original input intact until the syntax is checked. In particular,
+// never strip text off an invalid phone and silently attach the remaining digits.
+function contactInput<T extends CreateCustomerInput | UpdateCustomerInput>(input: T): T {
+  const problem = birthdayIssue(input.birthday);
+  if (problem) throw new ValidationError(problem);
+  if (phoneKind(input.primary_phone) === 'invalid' ||
+      input.phones?.some(({ value }) => !['landline', 'mobile'].includes(phoneKind(value)))) {
+    throw new ValidationError(PHONE_FORMAT_HINT);
+  }
+  return {
+    ...input,
+    ...(input.primary_phone !== undefined ? { primary_phone: normalizePhone(input.primary_phone) || null } : {}),
+    ...(input.birthday === '' ? { birthday: null } : {}),
+  };
+}
+
+function numbersOf(input: Pick<CreateCustomerInput, 'primary_phone' | 'phones'>) {
+  return [...new Set([input.primary_phone, ...(input.phones ?? []).map(p => p.value)].map(normalizePhone).filter(Boolean))];
+}
+
+function checkShared(review: SharedPhone | undefined, phone: string, owners: CallIntakeCustomer[], actor: ActorContext) {
+  return actor.actorType === 'human' && review?.phone === phone && owners.length > 0 &&
+    review.owner_ids.length === owners.length && owners.every(c => review.owner_ids.includes(c.id));
+}
+
+function contactConflicts(input: CreateCustomerInput | UpdateCustomerInput, candidates: Customer[],
+    actor: ActorContext, current?: Pick<Customer,'id'|'primary_phone'|'phones'>) {
+  const old = new Set(current ? numbersOf(current) : []);
+  const blocked = new Map<string, Customer>();
+  let verified = false;
+  for (const phone of numbersOf(input)) {
+    if (old.has(phone) && !(input.primary_phone === phone && normalizePhone(current?.primary_phone) !== phone)) continue;
+    const owners = candidates.filter(c => c.id !== current?.id && hasImportPhone(c, phone));
+    if (checkShared(input.shared_phone, phone, owners, actor)) verified = true;
+    else for (const c of owners) blocked.set(c.id, c);
+  }
+  if (input.shared_phone && !verified) throw new ConflictError('共用号码的归属已变化，请重新核对对象');
+  return [...blocked.values()];
+}
+
+function reviewMetadata(review?: SharedPhone) {
+  return review ? { family_phone_verified: true, phone_last4: review.phone.slice(-4), owner_ids: review.owner_ids } : {};
+}
+
+async function phoneCandidates(db: Pick<DbClient, 'select'>, phones: string[], idHmac?: string | null) {
+  const conds = phones.map(importPhoneMatch);
+  if (idHmac) conds.push(eq(customers.id_no_hmac, idHmac));
+  if (!conds.length) return [];
+  return db.select().from(customers).where(and(eq(customers.status, 'active'), isNull(customers.deleted_at), or(...conds)));
+}
+
+function reviewedMatches(input: CallIntakePreviewInput, matches: CallIntakeCustomer[], actor?: ActorContext) {
+  if (!actor || !input.shared_phone) return matches;
+  if (!checkShared(input.shared_phone, normalizePhone(input.phone), matches, actor)) return [];
+  return matches.filter(c => c.id === input.selected_customer_id);
+}
+
 function customerFromDraft(item: ImportStagingItem): CreateCustomerInput {
   const d = item.normalized_draft;
   const input = CreateCustomerInputSchema.parse({
     name: typeof d.name === 'string' ? d.name.trim() : '',
-    primary_phone: normalizePhone(String(d.primary_phone ?? d.phone ?? '')) || null,
+    primary_phone: String(d.primary_phone ?? d.phone ?? '') || null,
     gender: d.gender ?? '未知',
     birthday: d.birthday ?? null,
     birthday_source: d.birthday_source ?? (item.source_kind === 'family_card_ocr' ? 'handwritten_card' : 'manual'),
     address: d.address ?? null, source_type: item.source_kind,
   });
-  if (input.birthday != null && !isValidIsoDate(input.birthday)) throw new ValidationError('导入生日无效，请核对草稿');
-  return input;
+  return contactInput(input);
 }
 
 function importPhoneMatch(phone: string) {
   return sql`EXISTS (
         SELECT 1 FROM (
-          SELECT regexp_replace(COALESCE(${customers.primary_phone}, ''), '[^0-9]', '', 'g') AS digits
+          SELECT regexp_replace(normalize(COALESCE(${customers.primary_phone}, ''), NFKC), '[^0-9]', '', 'g') AS digits
           UNION ALL
-          SELECT regexp_replace(phone_item.value->>'value', '[^0-9]', '', 'g')
+          SELECT regexp_replace(normalize(phone_item.value->>'value', NFKC), '[^0-9]', '', 'g')
           FROM jsonb_array_elements(${customers.phones}) AS phone_item(value)
         ) AS candidate
         WHERE (CASE
+          WHEN digits ~ '^(00)?86((10|2[0-9])[0-9]{8}|[3-9][0-9]{9,10})$'
+            THEN '0' || regexp_replace(digits, '^(00)?86', '')
           WHEN left(digits, 4) = '0086' THEN substring(digits FROM 5)
-          WHEN left(digits, 2) = '86' AND length(digits) = 13 THEN substring(digits FROM 3)
+          WHEN left(digits, 2) = '86' AND length(digits) >= 12 THEN substring(digits FROM 3)
           ELSE digits
         END) = ${phone}
       )`;
@@ -985,8 +1183,7 @@ function hasImportPhone(c: Customer, phone: string) {
 }
 
 function customerIdentity(input: CreateCustomerInput, idHmac: string | null) {
-  const phones = [input.primary_phone, ...(input.phones ?? []).map(p => p.value)].map(normalizePhone).filter(Boolean);
-  return { name: stripNameCategoryPrefix(input.name), phones: [...new Set(phones)], idHmac };
+  return { name: stripNameCategoryPrefix(input.name), phones: numbersOf(input), idHmac };
 }
 
 type CustomerIdentity = ReturnType<typeof customerIdentity>;
@@ -1026,14 +1223,14 @@ function sealCustomerId(input: CreateCustomerInput, vault: IdVault) {
   return sealed;
 }
 
-function newCustomerAudit(customer: Customer, actor: ActorContext): Omit<AuditLogEntry, 'id' | 'created_at'> {
+function newCustomerAudit(customer: Customer, actor: ActorContext, review?: SharedPhone): Omit<AuditLogEntry, 'id' | 'created_at'> {
   const card = customer.source_type === 'family_card_ocr';
   return {
     actor_type: actor.actorType, actor_id: actor.actorId, entity_type: 'customer', entity_id: customer.id,
     action: card ? '从家庭卡新建客户' : `新建客户 ${customer.name}`,
     before_state: null,
     after_state: card ? { source_type: customer.source_type } : { name: customer.name, primary_phone: customer.primary_phone },
-    metadata: {},
+    metadata: reviewMetadata(review),
   };
 }
 
@@ -1097,7 +1294,7 @@ function updatedContactPhones(existing:Pick<Customer,'phones'|'primary_phone'>,i
   const selected=existing.phones.find(p=>samePhone(p.value,nextPhone));
   const old=existing.phones.find(p=>samePhone(p.value,existing.primary_phone) || p.is_primary);
   const extras=existing.phones.filter(p=>!p.is_primary && !samePhone(p.value,existing.primary_phone) && !samePhone(p.value,nextPhone));
-  return nextPhone?[{value:nextPhone,label:selected?.label??old?.label??'mobile',is_primary:true},...extras]:extras;
+  return nextPhone?[{value:nextPhone,label:selected?.label??(old?.label && !['mobile','landline'].includes(old.label) ? old.label : phoneKind(nextPhone)),is_primary:true},...extras]:extras;
 }
 
 function computeDiff(beforeObj: Record<string, unknown>, afterObj: Record<string, unknown>, labels: Record<string, string>): KjgxFieldDiffItem[] {
@@ -1171,6 +1368,7 @@ export class InMemoryDemoStore implements CrmStore {
       if (m.invite_reply || m.stage==='invited' || legacy.has(m.campaign_id+'/'+m.customer_id)) ids.add(m.id);
     }
     for (const a of this.auditLogs) {
+      if (a.entity_type==='campaign_member' && a.entity_id && a.metadata.prior_acceptance) ids.add(a.entity_id);
       if (a.entity_type==='campaign_member' && a.entity_id && a.before_state?.stage==='invited' &&
           ['attended','round2_qualified','nurture','closed'].includes(String(a.after_state?.stage))) ids.add(a.entity_id);
     }
@@ -1181,9 +1379,9 @@ export class InMemoryDemoStore implements CrmStore {
     const active = new Map(this.customers.filter(c => c.status === 'active' && !c.deleted_at).map(c => [c.id, { ...c }]));
     const sealedIds = new Map(this.idVaultMap);
     const snapshot = this.interactions.map(i => ({...i}));
-    const calls = snapshot.filter(i => i.channel === 'phone');
+    const calls = snapshot.filter(i => i.channel === 'phone' && !isFutureCall(i.occurred_at));
     const invitedMembers = this.invitedMemberIds();
-    const invited = new Set(snapshot.filter(i => !i.record_kind && i.outcome === 'invited').map(i => i.customer_id));
+    const invited = new Set(snapshot.filter(i => !i.record_kind && i.outcome === 'invited' && (i.channel !== 'phone' || !isFutureCall(i.occurred_at))).map(i => i.customer_id));
     for (const m of this.campaignMembers) {
       if (invitedMembers.has(m.id)) invited.add(m.customer_id);
     }
@@ -1217,6 +1415,7 @@ export class InMemoryDemoStore implements CrmStore {
     if (params.query?.trim()) {
       const q = params.query.trim().toLowerCase();
       list = list.filter((c) =>
+        (['mobile','landline'].includes(phoneKind(q)) && hasImportPhone(c, normalizePhone(q))) ||
         [c.name, c.primary_phone, c.address, c.source_type, c.manual_summary, ...(c.tags ?? [])]
           .filter(Boolean)
           .join(' ')
@@ -1254,9 +1453,17 @@ export class InMemoryDemoStore implements CrmStore {
     };
   }
 
-  async getCustomer360(customerId: string, includeInteractionId?: string): Promise<Customer360> {
+  async getCustomer360(customerId: string, includeInteractionId?: string, interactionOffset = 0, interactionLimit = 20): Promise<Customer360> {
     const customer = this.customers.find((c) => c.id === customerId && !c.deleted_at);
     if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
+    const history = this.interactions
+      .filter((i) => i.customer_id === customerId)
+      .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
+    const safeOffset = Math.max(0, Math.trunc(interactionOffset));
+    const safeLimit = Math.min(Math.max(1, Math.trunc(interactionLimit)), 100);
+    const page = history.slice(safeOffset, safeOffset + safeLimit);
+    const selected = includeInteractionId && !page.some(i => i.id === includeInteractionId)
+      ? history.find(i => i.id === includeInteractionId) : undefined;
     return {
       customer:{...customer,next_action_at:nextAction(this.followups.filter(f => f.customer_id === customerId))},
       call_links: this.linkedCalls.filter(l => this.campaignMembers.some(m => m.id === l.member_id && m.customer_id === customerId)),
@@ -1268,10 +1475,9 @@ export class InMemoryDemoStore implements CrmStore {
         }))),
       interaction_annotations: [...this.annotations.values()].filter(a => this.interactions.some(i => i.id === a.interaction_id && i.customer_id === customerId)),
       policies: this.policies.filter((p) => p.customer_id === customerId),
-      interactions: this.interactions
-        .filter((i) => i.customer_id === customerId)
-        .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))
-        .filter((i, index) => index < 20 || i.id === includeInteractionId),
+      interactions: [...page, ...(selected && !page.some(i => i.id === selected.id) ? [selected] : [])],
+      interactions_total: history.length,
+      interactions_truncated: safeOffset + page.length < history.length,
       followups: this.followups.filter((f) => f.customer_id === customerId),
       external_links: this.externalLinks.filter((l) => l.customer_id === customerId),
       pending_jobs: this.kjgxJobs.filter(
@@ -1295,13 +1501,15 @@ export class InMemoryDemoStore implements CrmStore {
   }
 
   private async insertCustomer(input: CreateCustomerInput, actor: ActorContext, match: 'family_card' | 'standard') {
-    const phoneNorm = input.primary_phone ? normalizePhone(input.primary_phone) : null;
+    input = contactInput(input);
+    const phoneNorm = input.primary_phone ?? null;
     const sealed = sealCustomerId(input, this.vault);
     // Check and reserve the customer synchronously before the first await.
     const duplicates = match === 'family_card'
       ? this.familyCardDuplicates(customerIdentity(input, sealed?.hmac ?? null))
       : this.customers.filter(c => c.status === 'active' && !c.deleted_at &&
-          ((phoneNorm && c.primary_phone === phoneNorm) || (sealed?.hmac && this.idVaultMap.get(c.id)?.hmac === sealed.hmac)));
+          sealed?.hmac && this.idVaultMap.get(c.id)?.hmac === sealed.hmac);
+    if (!duplicates.length && match === 'standard') duplicates.push(...contactConflicts(input, this.customers, actor));
     if (duplicates.length > 0) {
       return { created: false as const, duplicates };
     }
@@ -1320,7 +1528,7 @@ export class InMemoryDemoStore implements CrmStore {
       phones: input.phones?.length
         ? input.phones
         : phoneNorm
-          ? [{ value: phoneNorm, label: 'mobile', is_primary: true }]
+          ? [{ value: phoneNorm, label: phoneKind(phoneNorm), is_primary: true }]
           : [],
       address: input.address ?? null,
       company_or_occupation: input.company_or_occupation ?? null,
@@ -1367,7 +1575,7 @@ export class InMemoryDemoStore implements CrmStore {
       this.idVaultMap.set(id, { encrypted: sealed.encrypted, hmac: sealed.hmac });
     }
     this.customers.unshift(customer);
-    await this.appendAudit(newCustomerAudit(customer, actor));
+    await this.appendAudit(newCustomerAudit(customer, actor, input.shared_phone));
     return { created: true as const, customer };
   }
 
@@ -1381,6 +1589,10 @@ export class InMemoryDemoStore implements CrmStore {
         existing,
       );
     }
+
+    input = contactInput(input);
+    if (contactConflicts(input, this.customers, actor, existing).length)
+      throw new ConflictError('该号码已经在其他档案使用，请核实家庭共用号码后再保存');
 
     const before: Record<string, unknown> = {
       name: existing.name,
@@ -1473,7 +1685,7 @@ export class InMemoryDemoStore implements CrmStore {
       action: `更新客户 ${updated.name} (v${updated.version})`,
       before_state: before,
       after_state: after,
-      metadata: {},
+      metadata: reviewMetadata(input.shared_phone),
     });
 
     return updated;
@@ -1500,10 +1712,13 @@ export class InMemoryDemoStore implements CrmStore {
     return { deleted: true, id: customerId };
   }
 
-  async previewCallIntake(input: CallIntakePreviewInput): Promise<CallIntakePreview> {
-    const phone = callIntakePhone(input.phone);
-    const matches = this.customers.filter((customer) => customer.status === 'active' && !customer.deleted_at &&
-      [customer.primary_phone, ...customer.phones.map((item) => item.value)].some((value) => normalizePhone(value) === phone));
+  async phoneOwners(phone: string) {
+    const number = callIntakePhone(phone);
+    return this.customers.filter(c => hasImportPhone(c, number)).map(({ id, name }) => ({ id, name }));
+  }
+
+  async previewCallIntake(input: CallIntakePreviewInput, actor?: ActorContext): Promise<CallIntakePreview> {
+    const matches = reviewedMatches(input, await this.phoneOwners(input.phone), actor);
     const phoneReview = previewPhoneMatch(matches);
     if (phoneReview) return phoneReview;
     const { id, name } = matches[0]!;
@@ -1528,7 +1743,7 @@ export class InMemoryDemoStore implements CrmStore {
 
   private callStatsFor(member: CampaignMember) {
     const linked = new Set(this.linkedCalls.filter(l => l.member_id === member.id).map(l => l.interaction_id));
-    const calls = this.interactions.filter(i => i.channel === 'phone' && i.customer_id === member.customer_id &&
+    const calls = this.interactions.filter(i => i.channel === 'phone' && !isFutureCall(i.occurred_at) && i.customer_id === member.customer_id &&
       (i.campaign_id === member.campaign_id || linked.has(i.id)));
     return {
       call_attempts: Math.max(member.call_attempts, calls.length),
@@ -1553,16 +1768,17 @@ export class InMemoryDemoStore implements CrmStore {
       }
       return { interaction, members: members.map(m => ({ ...m, ...this.callStatsFor(m) })), followup, replayed: true };
     }
-    if (!this.customers.some(c => c.id === customerId && !c.deleted_at && c.status === 'active')) {
-      throw new NotFoundError('未找到有效客户');
-    }
+    const person = this.customers.find(c => c.id === customerId && !c.deleted_at && c.status === 'active');
+    if (!person) throw new NotFoundError('未找到有效客户');
     let interaction: Interaction;
     let receipt: CallIntakeReceipt | undefined;
     if ('interaction_id' in call) {
       interaction = assertPhone(this.interactions.find(i => i.id === call.interaction_id), customerId);
     } else {
       if (this.callReceipts.has(call.source_call_id)) throw new ConflictError('这通电话已经登记，请选择原通话');
-      const source = sourceCallData(customerId, { ...call, channel: 'phone' }, true);
+      callReview(person, this.customers.filter(c => hasImportPhone(c, normalizePhone(person.primary_phone))), input, actor);
+      const source = sourceCallData(customerId, { ...call, channel: 'phone', shared_phone:input.shared_phone,
+        call_reason:input.call_reason,expected_phone:input.expected_phone }, true);
       interaction = { ...source.fields, id: crypto.randomUUID(), recorded_by_actor: actor.actorId, created_at: nowIso() };
       receipt = { source_call_id: call.source_call_id, interaction_id: interaction.id, request_hash: source.hash };
     }
@@ -1578,18 +1794,21 @@ export class InMemoryDemoStore implements CrmStore {
         return {...l, occurred_at:row.occurred_at, created_at:row.created_at};
       }).sort((a,b) => Date.parse(b.occurred_at)-Date.parse(a.occurred_at) ||
         Date.parse(b.created_at)-Date.parse(a.created_at) || b.interaction_id.localeCompare(a.interaction_id));
-      return {previous, item, ...projectCampaignReply(plan, previous, interaction, item.reply, source, links)};
+      const changed = this.auditLogs.find(a => a.entity_type === 'campaign' && a.entity_id === item.campaign_id &&
+        a.metadata.rescheduled_at)?.metadata.rescheduled_at;
+      return {previous, item, ...projectCampaignReply(plan, previous, interaction, item.reply, source, links,
+        typeof changed === 'string' ? changed : undefined)};
     });
     const followup = !next ? undefined : next.kind === 'existing'
-      ? ensureExisting(this.followups.find(t => t.id === next.id), customerId, next.expected_version)
-      : this.newFollowup({ ...next, customer_id: customerId, interaction_id: interaction.id },
+      ? planChannel(person, ensureExisting(this.followups.find(t => t.id === next.id), customerId, next.expected_version), actor)
+      : this.newFollowup({ ...planChannel(person, next, actor), customer_id: customerId, interaction_id: interaction.id },
           { ...actor, crmOnly: true }, nowIso());
 
     // All checks precede the first mutation; no yielding until the receipt exists.
     if (receipt) {
       this.interactions.unshift(interaction);
       this.callReceipts.set(receipt.source_call_id, receipt);
-      this.auditLogs.unshift({ ...sourceCallAudit(interaction, actor), id: crypto.randomUUID(), created_at: nowIso() });
+      this.auditLogs.unshift({ ...sourceCallAudit(interaction, actor, input), id: crypto.randomUUID(), created_at: nowIso() });
     }
     for (const { previous, member, item, change } of plans) {
       if (previous) this.campaignMembers[this.campaignMembers.indexOf(previous)] = member;
@@ -1614,9 +1833,9 @@ export class InMemoryDemoStore implements CrmStore {
     if (prior) {
       return replaySourceCall(prior, hash, this.interactions.find((row) => row.id === prior.interaction_id));
     }
-    if (!this.customers.some((customer) => customer.id === customerId && customer.status === 'active' && !customer.deleted_at)) {
-      throw new NotFoundError(`Customer ${customerId} not found`);
-    }
+    const person = this.customers.find(c => c.id === customerId && c.status === 'active' && !c.deleted_at);
+    if (!person) throw new NotFoundError('未找到有效客户');
+    callReview(person, this.customers.filter(c => hasImportPhone(c, normalizePhone(person.primary_phone))), input, actor);
     if (fields.campaign_id && !this.campaigns.some((campaign) => campaign.id === fields.campaign_id)) {
       throw new NotFoundError('未找到指定活动');
     }
@@ -1625,7 +1844,7 @@ export class InMemoryDemoStore implements CrmStore {
     };
     this.interactions.unshift(interaction);
     this.callReceipts.set(sourceId, { source_call_id: sourceId, request_hash: hash, interaction_id: interaction.id });
-    await this.appendAudit(sourceCallAudit(interaction, actor));
+    await this.appendAudit(sourceCallAudit(interaction, actor, input));
     return { interaction };
   }
 
@@ -1647,12 +1866,14 @@ export class InMemoryDemoStore implements CrmStore {
       }
     }
 
+    if (fields.channel === 'phone')
+      callReview(customer, this.customers.filter(c => hasImportPhone(c, normalizePhone(customer.primary_phone))), input, actor);
     const ts = nowIso();
     const interaction: Interaction = { ...fields, occurred_at: fields.occurred_at ?? ts,
       id: crypto.randomUUID(), recorded_by_actor: actor.actorId, created_at: ts };
-    const followup = plannedFollowup ? this.newFollowup({ ...plannedFollowup, interaction_id: interaction.id }, actor, ts) : undefined;
+    const followup = plannedFollowup ? this.newFollowup({ ...planChannel(customer, plannedFollowup, actor), interaction_id: interaction.id }, actor, ts) : undefined;
     const job = interaction.enqueue_kjgx_visit ? this.newKjgxJob(visitJob(interaction, customer), actor, customer.name, ts) : undefined;
-    const audit = { ...interactionAudit(interaction, customer.name, actor), id: crypto.randomUUID(), created_at: ts };
+    const audit = { ...interactionAudit(interaction, customer.name, actor, input), id: crypto.randomUUID(), created_at: ts };
     this.interactions.unshift(interaction);
     if (followup) this.followups.unshift(followup);
     if (job) this.kjgxJobs.unshift(job);
@@ -1691,11 +1912,15 @@ export class InMemoryDemoStore implements CrmStore {
     return { deleted: true, customer_id: removed!.customer_id };
   }
 
-  async listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]> {
-    return this.followups.filter((f) => {
-      if (params?.status && f.status !== params.status) return false;
-      if (params?.customer_id && f.customer_id !== params.customer_id) return false;
-      return true;
+  async listFollowups(params?: FollowupFilter): Promise<Followup[]> {
+    const rows = this.followups.filter(f => (!params?.status || f.status === params.status) &&
+      (!params?.customer_id || f.customer_id === params.customer_id));
+    if (!params?.withCustomer) return rows;
+    const people = new Map(this.customers.filter(c => !c.deleted_at).map(c => [c.id,c]));
+    return rows.map(f => {
+      const c = people.get(f.customer_id);
+      return {...f, customer_name:c?.name ?? null, customer_phone_last4:c?.primary_phone?.slice(-4) ?? null,
+        phone_restriction:c?phoneRestriction(c):'客户已停用'};
     });
   }
 
@@ -1705,7 +1930,7 @@ export class InMemoryDemoStore implements CrmStore {
     return followup;
   }
 
-  async upsertFollowup(input: FollowupWriteInput, actor: ActorContext): Promise<Followup & { replayed?: true }> {
+  async upsertFollowup(input: FollowupWriteInput, actor: ActorContext, verifiedReminderId?: string): Promise<Followup & { replayed?: true }> {
     const customer = this.customers.find((c) => c.id === input.customer_id && c.status === 'active' && !c.deleted_at);
     if (!customer) throw new NotFoundError(`Customer ${input.customer_id} not found`);
     const ts = nowIso();
@@ -1735,6 +1960,9 @@ export class InMemoryDemoStore implements CrmStore {
       if (input.expected_version != null && existing.version !== input.expected_version) {
         throw new ConflictError(`Followup version mismatch`, existing);
       }
+      if (protectsReminder(input, actor) && existing.icloud_reminder_id && existing.icloud_reminder_id !== verifiedReminderId) {
+        throw new ConflictError(reminderReview);
+      }
       const nextStatus = input.status ?? existing.status;
       const updated: Followup = {
         ...existing,
@@ -1756,12 +1984,16 @@ export class InMemoryDemoStore implements CrmStore {
         version: existing.version + 1,
         updated_at: ts,
       };
+      if (nextStatus === 'open' && (input.action_type !== undefined || input.title !== undefined || input.due_at !== undefined))
+        planChannel(customer, updated, actor);
+      if (existing.action_type !== updated.action_type) this.auditLogs.unshift({
+        ...channelAudit(existing, updated, actor), id:crypto.randomUUID(), created_at:ts });
       this.followups[idx] = updated;
       return finish(updated);
     }
 
     if (input.title === undefined) throw new ValidationError('新待办需要标题');
-    const created = this.newFollowup({ ...input, title: input.title }, actor, ts);
+    const created = this.newFollowup({ ...planChannel(customer, input, actor), title: input.title }, actor, ts);
     this.followups.unshift(created);
     return finish(created);
   }
@@ -1800,6 +2032,7 @@ export class InMemoryDemoStore implements CrmStore {
   async listCampaigns() {
     const attendance = latestAttendanceMap(this.interactions);
     const history = attendanceHistory(this.interactions, this.auditLogs);
+    const acceptances = acceptanceHistory(this.auditLogs);
     const invitedMembers = this.invitedMemberIds();
     return this.campaigns.map((camp) => ({
       ...camp,
@@ -1807,6 +2040,7 @@ export class InMemoryDemoStore implements CrmStore {
         .filter((m) => m.campaign_id === camp.id)
         .map((m) => ({
           ...m, ...this.callStatsFor(m), ever_invited:invitedMembers.has(m.id),
+          prior_acceptances:acceptances.history.get(m.id), reply_interaction_id:acceptances.current.get(m.id),
           customer_phone_last4: this.customers.find(c => c.id === m.customer_id)?.primary_phone?.slice(-4) ?? null,
           customer_name: this.customers.find((c) => c.id === m.customer_id)?.name ?? '-',
           attendance: attendance.get(`${camp.id}/${m.customer_id}`),
@@ -1845,6 +2079,29 @@ export class InMemoryDemoStore implements CrmStore {
     return memo;
   }
 
+  async correctCallTime(id: string, raw: CallTimeCorrection, actor: ActorContext) {
+    const input = CallTimeCorrectionSchema.parse(raw);
+    const original = assertPhone(this.interactions.find(i=>i.id===id), input.customer_id);
+    if (!this.customers.some(c => c.id===input.customer_id && !c.deleted_at)) throw new NotFoundError('未找到原客户');
+    const { after, annotation, audit, assertCurrent } = timeCorrection(input, original, actor);
+    const prior = this.annotations.get(input.request_id);
+    if (prior) return replayAnnotation(prior, id, { request_id:input.request_id, text:annotation.text });
+    assertCurrent(this.linkedCalls.some(l => l.interaction_id===id));
+    const item = { ...annotation, created_at:nowIso() };
+    this.interactions[this.interactions.indexOf(original)] = { ...original, occurred_at:after };
+    // Legacy members may carry the timestamp of the original phone record.
+    // Preserve unrelated historical counts and let callStatsFor include newer calls.
+    if (original.campaign_id) {
+      const index = this.campaignMembers.findIndex(m=>m.campaign_id===original.campaign_id && m.customer_id===original.customer_id);
+      const member = this.campaignMembers[index];
+      if (member?.last_call_at && Date.parse(member.last_call_at)===Date.parse(original.occurred_at))
+        this.campaignMembers[index] = {...member,last_call_at:after,updated_at:nextWriteTime(member.updated_at)};
+    }
+    this.annotations.set(item.id,item);
+    this.auditLogs.unshift({ ...audit, id:crypto.randomUUID(), created_at:item.created_at });
+    return item;
+  }
+
   async appendInteractionAnnotation(interactionId: string, input: AnnotationInput, actor: ActorContext) {
     const interaction = this.interactions.find(i => i.id === interactionId);
     if (!interaction || !this.customers.some(c => c.id === interaction.customer_id && !c.deleted_at)) throw new NotFoundError('未找到原通话');
@@ -1869,19 +2126,26 @@ export class InMemoryDemoStore implements CrmStore {
       return { ...prior.review, member };
     }
     if (new Date(input.expected_updated_at).toISOString() !== member.updated_at) throw new ConflictError('成员已变化，请重新核对', member);
+    const campaign = this.campaigns.find(c => c.id === campaignId);
+    if (!campaign) throw new NotFoundError('未找到活动');
+    requireReview(campaign);
     if (this.interactions.some(i => i.id === input.request_id)) throw new ConflictError('记录编号已使用');
     const { next } = input;
     const chosen = next?.kind === 'existing' ? next.id : input.followup_id;
-    if (chosen) ensureExisting(this.followups.find(f => f.id === chosen), customerId,
-      next?.kind === 'existing' ? next.expected_version : undefined);
+    const person = this.customers.find(c => c.id === customerId)!;
+    if (chosen) {
+      const existing = ensureExisting(this.followups.find(f => f.id === chosen), customerId,
+        next?.kind === 'existing' ? next.expected_version : undefined);
+      if (next?.kind === 'existing') planChannel(person, existing, actor);
+    }
     let incoming: CampaignMember | undefined;
     if (next?.kind === 'campaign') {
-      canTransferTo(campaignId, this.campaigns.find(c => c.id === next.campaign_id));
+      canTransferTo(campaign, this.campaigns.find(c => c.id === next.campaign_id), next.expected_event_date);
       if (!this.campaignMembers.some(m => m.customer_id === customerId && m.campaign_id === next.campaign_id)) {
         incoming = newMember(next.campaign_id, customerId);
       }
     }
-    const followup = next?.kind === 'new' ? this.newFollowup({ ...next, customer_id: customerId,
+    const followup = next?.kind === 'new' ? this.newFollowup({ ...planChannel(person, next, actor), customer_id: customerId,
       interaction_id: input.request_id }, { ...actor, crmOnly: true }, nowIso()) : undefined;
     const entry = timelineEntry(input.request_id, customerId, reviewSummary(input), actor, campaignId, input.judgment ?? null);
     const updated = { ...member, stage: input.stage ?? member.stage, updated_at: nextWriteTime(member.updated_at) };
@@ -1937,9 +2201,15 @@ export class InMemoryDemoStore implements CrmStore {
     const job=campaignChange(previous,campaign,input,actor,Boolean(this.campaignOutbox));
     if(job) this.campaignOutbox!.enqueueMemory(job);
     if (scheduleChanged(previous, campaign)) {
-      this.campaignMembers = this.campaignMembers.map(m => m.campaign_id === campaignId
-        ? { ...m, notified_at: null, updated_at: nextWriteTime(m.updated_at) }
-        : m);
+      this.campaignMembers = this.campaignMembers.map(m => {
+        if (m.campaign_id !== campaignId) return m;
+        const next = { ...m, notified_at: null, updated_at: nextWriteTime(m.updated_at) };
+        if (previous.event_date === campaign.event_date || m.invite_reply !== 'accepted') return next;
+        const reset = { ...next, invite_reply:null, invite_result:null };
+        this.auditLogs.unshift({ ...acceptanceAudit(m, reset, previous, campaign, actor),
+          id: crypto.randomUUID(), created_at:nowIso() });
+        return reset;
+      });
     }
     this.campaigns[index] = campaign;
     await this.appendAudit(campaignAudit(campaign, actor, previous));
@@ -1983,7 +2253,7 @@ export class InMemoryDemoStore implements CrmStore {
       (m) => m.campaign_id === campaignId && m.customer_id === customerId,
     );
     const existing = this.campaignMembers[idx];
-    if (!shouldWriteCampaignMember(campaign.status, existing, patch)) return existing!;
+    if (!shouldWriteCampaignMember(campaign, existing, patch)) return existing!;
     if (!existing) {
       const created: CampaignMember = {
         id: crypto.randomUUID(),
@@ -2024,7 +2294,9 @@ export class InMemoryDemoStore implements CrmStore {
       row.customer_id === customerId && readAttendance(row));
     const previousAudit = previous && this.auditLogs.find(a => a.entity_id === member.id &&
       a.action === '登记平台会到场结果' && a.metadata.interaction_id === previous.id);
-    const planned = prepareAttendance(member, input, actor, previous, previousAudit);
+    const campaign = this.campaigns.find(c => c.id === campaignId);
+    if (!campaign) throw new NotFoundError('未找到指定平台会');
+    const planned = prepareAttendance(campaign, member, input, actor, previous, previousAudit);
     if (planned.kind === 'replay') return planned.attendance;
     this.interactions.unshift(planned.interaction);
     this.campaignMembers[index] = { ...member, stage: planned.stage, updated_at: nextWriteTime(member.updated_at) };
@@ -2272,7 +2544,7 @@ export class InMemoryDemoStore implements CrmStore {
     this.stagingBusy.add(stagingId);
     try {
       const draft = item.normalized_draft;
-      const phone = normalizePhone(String(draft.primary_phone ?? draft.phone ?? ''));
+      const phone = customerFromDraft(item).primary_phone ?? '';
       const matched = confirmedMatch(item, this.customers.filter(c => hasImportPhone(c, phone)));
       let customer = matched;
       if (!customer) {
@@ -2674,8 +2946,11 @@ export class PostgresStore implements CrmStore {
         or(
           ilike(customers.name, q),
           ilike(customers.primary_phone, q),
+          ['mobile','landline'].includes(phoneKind(params.query)) ? importPhoneMatch(normalizePhone(params.query)) : undefined,
           ilike(customers.address, q),
+          ilike(customers.source_type, q),
           ilike(customers.manual_summary, q),
+          sql`${customers.tags}::text ILIKE ${q}`,
         )!,
       );
     }
@@ -2689,10 +2964,16 @@ export class PostgresStore implements CrmStore {
       conds.push(sql`cardinality(${customers.data_quality_flags}) > 0`);
     }
     if (params.only_with_phone) {
-      conds.push(and(isNotNull(customers.primary_phone), ne(customers.primary_phone, ''))!);
+      conds.push(sql`(
+        NULLIF(btrim(COALESCE(${customers.primary_phone}, '')), '') IS NOT NULL
+        OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${customers.phones}) AS phone_item(value)
+          WHERE NULLIF(btrim(phone_item.value->>'value'), '') IS NOT NULL
+        )
+      `);
     }
     if (params.has_manual_summary) {
-      conds.push(and(isNotNull(customers.manual_summary), ne(customers.manual_summary, ''))!);
+      conds.push(sql`NULLIF(btrim(COALESCE(${customers.manual_summary}, '')), '') IS NOT NULL`);
     }
     const whereClause = and(...conds);
     const [countRows, rows] = await Promise.all([
@@ -2714,21 +2995,24 @@ export class PostgresStore implements CrmStore {
     };
   }
 
-  async getCustomer360(customerId: string, includeInteractionId?: string): Promise<Customer360> {
+  async getCustomer360(customerId: string, includeInteractionId?: string, interactionOffset = 0, interactionLimit = 20): Promise<Customer360> {
     const [row] = await this.db
       .select()
       .from(customers)
       .where(and(eq(customers.id, customerId), isNull(customers.deleted_at)));
     if (!row) throw new NotFoundError(`Customer ${customerId} not found`);
 
-    const [pols, ints, fus, links, jobs, cfs, annotations, reviewLinks, callLinks, taskLinks] = await Promise.all([
+    const safeOffset = Math.max(0, Math.trunc(interactionOffset));
+    const safeLimit = Math.min(Math.max(1, Math.trunc(interactionLimit)), 100);
+    const [pols, ints, fus, links, jobs, cfs, annotations, reviewLinks, callLinks, taskLinks, interactionCount] = await Promise.all([
       this.db.select().from(policies).where(eq(policies.customer_id, customerId)),
       this.db
         .select()
         .from(interactions)
         .where(eq(interactions.customer_id, customerId))
         .orderBy(desc(interactions.occurred_at))
-        .limit(20),
+        .limit(safeLimit)
+        .offset(safeOffset),
       this.db.select().from(followups).where(eq(followups.customer_id, customerId)),
       this.db.select().from(externalLinks).where(eq(externalLinks.customer_id, customerId)),
       this.db
@@ -2753,6 +3037,7 @@ export class PostgresStore implements CrmStore {
       this.db.select({ interaction_id: followupLinks.interaction_id, followup_id: followupLinks.followup_id })
         .from(followupLinks).innerJoin(followups, eq(followups.id, followupLinks.followup_id))
         .where(eq(followups.customer_id, customerId)),
+      this.db.select({ count: sql<number>`count(*)::int` }).from(interactions).where(eq(interactions.customer_id, customerId)),
     ]);
 
     if (includeInteractionId && !ints.some(i => i.id === includeInteractionId)) {
@@ -2760,6 +3045,7 @@ export class PostgresStore implements CrmStore {
         eq(interactions.customer_id, customerId), eq(interactions.id, includeInteractionId)));
       if (older) ints.push(older);
     }
+    const totalInteractions = interactionCount[0]?.count ?? ints.length;
     return {
       customer: {...mapCustomerRow(row),next_action_at:nextAction(fus.map(mapFollowupRow))},
       interaction_annotations: annotations.map(({ a }) => ({ ...a, created_at: a.created_at.toISOString() })),
@@ -2768,6 +3054,8 @@ export class PostgresStore implements CrmStore {
       followup_links: taskLinks,
       policies: pols.map(mapPolicyRow),
       interactions: ints.map(mapInteractionRow),
+      interactions_total: totalInteractions,
+      interactions_truncated: safeOffset + safeLimit < totalInteractions,
       followups: fus.map(mapFollowupRow),
       external_links: links.map((l) => ({
         id: l.id,
@@ -2808,7 +3096,8 @@ export class PostgresStore implements CrmStore {
   }
 
   async createCustomer(input: CreateCustomerInput, actor: ActorContext) {
-    const phoneNorm = input.primary_phone ? normalizePhone(input.primary_phone) || null : null;
+    input = contactInput(input);
+    const phoneNorm = input.primary_phone ?? null;
     const sealed = sealCustomerId(input, this.vault);
     const identity = customerIdentity(input, sealed?.hmac ?? null);
     return this.db.transaction(async tx => {
@@ -2817,14 +3106,10 @@ export class PostgresStore implements CrmStore {
         const duplicates = await postgresFamilyCardMatches(tx, identity);
         if (duplicates.length) return { created: false as const, duplicates };
       } else {
-        const dupConds = [];
-        if (phoneNorm) dupConds.push(eq(customers.primary_phone, phoneNorm));
-        if (sealed?.hmac) dupConds.push(eq(customers.id_no_hmac, sealed.hmac));
-        if (dupConds.length) {
-          const dups = await tx.select().from(customers)
-            .where(and(eq(customers.status, 'active'), isNull(customers.deleted_at), or(...dupConds)));
-          if (dups.length) return { created: false as const, duplicates: dups.map(mapCustomerRow) };
-        }
+        const rows = await phoneCandidates(tx, identity.phones, identity.idHmac);
+        const duplicates = rows.filter(row => identity.idHmac && row.id_no_hmac === identity.idHmac).map(mapCustomerRow);
+        if (!duplicates.length) duplicates.push(...contactConflicts(input, rows.map(mapCustomerRow), actor));
+        if (duplicates.length) return { created: false as const, duplicates };
       }
 
       const [inserted] = await tx
@@ -2839,7 +3124,7 @@ export class PostgresStore implements CrmStore {
           phones: input.phones?.length
             ? input.phones
             : phoneNorm
-              ? [{ value: phoneNorm, label: 'mobile', is_primary: true }]
+              ? [{ value: phoneNorm, label: phoneKind(phoneNorm), is_primary: true }]
               : [],
           address: input.address ?? null,
           company_or_occupation: input.company_or_occupation ?? null,
@@ -2858,19 +3143,26 @@ export class PostgresStore implements CrmStore {
         .returning();
 
       const mapped = mapCustomerRow(inserted!);
-      await tx.insert(auditLogs).values(newCustomerAudit(mapped, actor));
+      await tx.insert(auditLogs).values(newCustomerAudit(mapped, actor, input.shared_phone));
       return { created: true as const, customer: mapped };
     });
   }
 
   async updateCustomer(customerId: string, input: UpdateCustomerInput, actor: ActorContext, contact?: ContactObservation): Promise<Customer> {
+    input = contactInput(input);
     return this.db.transaction(async (tx) => {
+      const numbers = numbersOf(input);
+      await lockNewCustomer(tx, { phones: numbers, idHmac: null, name: '' });
       const [existing] = await tx
         .select()
         .from(customers)
         .where(and(eq(customers.id, customerId), isNull(customers.deleted_at))).for('update');
       if (!existing) throw new NotFoundError(`Customer ${customerId} not found`);
 
+      if (existing.version !== input.expected_version) throw new ConflictError('档案已更新，请重新核对', mapCustomerRow(existing));
+      const others = await phoneCandidates(tx, numbers);
+      if (contactConflicts(input, others.map(mapCustomerRow), actor, existing).length)
+        throw new ConflictError('该号码已经在其他档案使用，请核实家庭共用号码后再保存');
       const nextPhone = input.primary_phone !== undefined ? normalizePhone(input.primary_phone) || null : existing.primary_phone;
       const [updatedRow] = await tx
         .update(customers)
@@ -2968,7 +3260,7 @@ export class PostgresStore implements CrmStore {
         action: `更新客户 ${updated.name} (v${updated.version})`,
         before_state: before,
         after_state: after,
-        metadata: {},
+        metadata: reviewMetadata(input.shared_phone),
       });
       return updated;
     });
@@ -2992,24 +3284,14 @@ export class PostgresStore implements CrmStore {
     });
   }
 
-  async previewCallIntake(input: CallIntakePreviewInput): Promise<CallIntakePreview> {
-    const phone = callIntakePhone(input.phone);
-    const matches = await this.db.select({ id: customers.id, name: customers.name }).from(customers).where(and(
-      eq(customers.status, 'active'), isNull(customers.deleted_at),
-      sql`EXISTS (
-        SELECT 1 FROM (
-          SELECT regexp_replace(COALESCE(${customers.primary_phone}, ''), '[^0-9]', '', 'g') AS digits
-          UNION ALL
-          SELECT regexp_replace(phone_item.value->>'value', '[^0-9]', '', 'g')
-          FROM jsonb_array_elements(${customers.phones}) AS phone_item(value)
-        ) AS candidate
-        WHERE (CASE
-          WHEN left(digits, 4) = '0086' THEN substring(digits FROM 5)
-          WHEN left(digits, 2) = '86' AND length(digits) = 13 THEN substring(digits FROM 3)
-          ELSE digits
-        END) = ${phone}
-      )`,
-    )).limit(2);
+  async phoneOwners(phone: string) {
+    const number = callIntakePhone(phone);
+    return this.db.select({ id: customers.id, name: customers.name }).from(customers).where(and(
+      eq(customers.status, 'active'), isNull(customers.deleted_at), importPhoneMatch(number)));
+  }
+
+  async previewCallIntake(input: CallIntakePreviewInput, actor?: ActorContext): Promise<CallIntakePreview> {
+    const matches = reviewedMatches(input, await this.phoneOwners(input.phone), actor);
     const phoneReview = previewPhoneMatch(matches);
     if (phoneReview) return phoneReview;
     const customer = matches[0]!;
@@ -3046,11 +3328,16 @@ export class PostgresStore implements CrmStore {
           followup: followup && mapFollowupRow(followup), replayed: true };
       }
 
+      const callPhone = 'interaction_id' in call ? '' : await lockCallPhone(tx, customerId);
       // Acquire campaign locks in a stable order, including when an attendee is new.
       const ids = input.members.map(m => m.campaign_id);
       const events = ids.length ? await tx.select().from(campaigns).where(inArray(campaigns.id, ids))
         .orderBy(campaigns.id).for('update') : [];
-      const [person] = await tx.select({ id: customers.id }).from(customers)
+      const moves = ids.length ? await tx.select({id:auditLogs.entity_id,
+        changed:sql<string>`max(${auditLogs.metadata}->>'rescheduled_at')`})
+        .from(auditLogs).where(and(eq(auditLogs.entity_type, 'campaign'), inArray(auditLogs.entity_id, ids),
+          sql`${auditLogs.metadata} ? 'rescheduled_at'`)).groupBy(auditLogs.entity_id) : [];
+      const [person] = await tx.select(contactColumns).from(customers)
         .where(and(eq(customers.id, customerId), eq(customers.status, 'active'), isNull(customers.deleted_at))).for('share');
       if (!person) throw new NotFoundError('未找到有效客户');
       let interaction: Interaction;
@@ -3058,7 +3345,9 @@ export class PostgresStore implements CrmStore {
         const [row] = await tx.select().from(interactions).where(eq(interactions.id, call.interaction_id)).for('update');
         interaction = assertPhone(row && mapInteractionRow(row), customerId);
       } else {
-        const source = sourceCallData(customerId, { ...call, channel: 'phone' }, true);
+        await storedCallReview(tx, person, input, actor, callPhone);
+        const source = sourceCallData(customerId, { ...call, channel: 'phone', shared_phone:input.shared_phone,
+        call_reason:input.call_reason,expected_phone:input.expected_phone }, true);
         const [saved] = await tx.insert(callIntakeReceipts).values({
           source_call_id: call.source_call_id, request_hash: source.hash, interaction_id: crypto.randomUUID(),
         }).onConflictDoNothing().returning();
@@ -3066,7 +3355,7 @@ export class PostgresStore implements CrmStore {
         const [row] = await tx.insert(interactions).values({ ...source.fields, id: saved.interaction_id,
           occurred_at: new Date(source.fields.occurred_at), recorded_by_actor: actor.actorId }).returning();
         interaction = mapInteractionRow(row!);
-        await tx.insert(auditLogs).values(sourceCallAudit(interaction, actor));
+        await tx.insert(auditLogs).values(sourceCallAudit(interaction, actor, input));
       }
 
       const updated: CampaignMember[] = [];
@@ -3088,7 +3377,8 @@ export class PostgresStore implements CrmStore {
           .where(and(eq(callMembers.member_id,previous.id),audit ? eq(callMembers.interaction_id,interaction.id) : undefined))
           .orderBy(desc(interactions.occurred_at),desc(interactions.created_at),desc(interactions.id)) : [];
         const {member: projected, change} = projectCampaignReply(plan,previous,interaction,item.reply,
-          audit?.metadata.reply_source, links.map(l => ({...l,occurred_at:l.occurred_at.toISOString()})));
+          audit?.metadata.reply_source, links.map(l => ({...l,occurred_at:l.occurred_at.toISOString()})),
+          moves.find(m => m.id === item.campaign_id)?.changed);
         const values = { stage:projected.stage, invite_reply:projected.invite_reply, updated_at:new Date(plan.updated_at) };
         const [row] = previous
           ? await tx.update(campaignMembers).set(values).where(eq(campaignMembers.id, previous.id)).returning()
@@ -3102,9 +3392,9 @@ export class PostgresStore implements CrmStore {
       let followup: Followup | undefined;
       if (next?.kind === 'existing') {
         const [row] = await tx.select().from(followups).where(eq(followups.id, next.id)).for('share');
-        followup = ensureExisting(row && mapFollowupRow(row), customerId, next.expected_version);
+        followup = planChannel(person, ensureExisting(row && mapFollowupRow(row), customerId, next.expected_version), actor);
       } else if (next?.kind === 'new') {
-        followup = await this.createFollowup({ ...next, customer_id: customerId, interaction_id: interaction.id },
+        followup = await this.createFollowup({ ...planChannel(person, next, actor), customer_id: customerId, interaction_id: interaction.id },
           { ...actor, crmOnly: true }, tx);
       }
       if (followup) await tx.insert(followupLinks).values({ interaction_id: interaction.id, followup_id: followup.id })
@@ -3118,6 +3408,7 @@ export class PostgresStore implements CrmStore {
   private async logSourceCall(customerId: string, input: CreateInteractionInput, sourceId: string, actor: ActorContext) {
     const { fields, hash } = sourceCallData(customerId, input, actor.crmOnly === true || input.crm_only === true);
     return this.db.transaction(async (tx) => {
+      const callPhone = await lockCallPhone(tx, customerId);
       const [receipt] = await tx.insert(callIntakeReceipts).values({
         source_call_id: sourceId, request_hash: hash, interaction_id: crypto.randomUUID(),
       }).onConflictDoNothing({ target: callIntakeReceipts.source_call_id }).returning();
@@ -3128,9 +3419,10 @@ export class PostgresStore implements CrmStore {
         return replaySourceCall(prior, hash, row ? mapInteractionRow(row) : undefined);
       }
 
-      const [customer] = await tx.select({ id: customers.id }).from(customers)
-        .where(and(eq(customers.id, customerId), eq(customers.status, 'active'), isNull(customers.deleted_at)));
+      const [customer] = await tx.select(contactColumns).from(customers)
+        .where(and(eq(customers.id, customerId), eq(customers.status, 'active'), isNull(customers.deleted_at))).for('share');
       if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
+      await storedCallReview(tx, customer, input, actor, callPhone);
       if (fields.campaign_id) {
         const [campaign] = await tx.select({ id: campaigns.id }).from(campaigns).where(eq(campaigns.id, fields.campaign_id));
         if (!campaign) throw new NotFoundError('未找到指定活动');
@@ -3139,7 +3431,7 @@ export class PostgresStore implements CrmStore {
         ...fields, id: receipt.interaction_id, occurred_at: new Date(fields.occurred_at), recorded_by_actor: actor.actorId,
       }).returning();
       const interaction = mapInteractionRow(row!);
-      await tx.insert(auditLogs).values(sourceCallAudit(interaction, actor));
+      await tx.insert(auditLogs).values(sourceCallAudit(interaction, actor, input));
       return { interaction };
     });
   }
@@ -3153,7 +3445,8 @@ export class PostgresStore implements CrmStore {
     const { fields, followup: plannedFollowup, key } = regularInteractionData(customerId, input, actor);
     return this.db.transaction(async tx => {
       if (key) await requestLock(tx, key.request_id);
-      const [customer] = await tx.select({ name: customers.name, primary_phone: customers.primary_phone,
+      const callPhone = fields.channel === 'phone' ? await lockCallPhone(tx, customerId) : '';
+      const [customer] = await tx.select({ name: customers.name, ...contactColumns,
         kjgx_customer_no: customers.kjgx_customer_no, kjgx_db_customer_id: customers.kjgx_db_customer_id }).from(customers)
         .where(and(eq(customers.id, customerId), eq(customers.status, 'active'), isNull(customers.deleted_at))).for('share');
       if (!customer) throw new NotFoundError(`Customer ${customerId} not found`);
@@ -3167,12 +3460,13 @@ export class PostgresStore implements CrmStore {
           return replayInteraction(receipt, row && mapInteractionRow(row), followup && mapFollowupRow(followup), job && mapJobRow(job));
         }
       }
+      if (fields.channel === 'phone') await storedCallReview(tx, customer, input, actor, callPhone);
       const [row] = await tx.insert(interactions).values({ ...fields, recorded_by_actor: actor.actorId,
         occurred_at: fields.occurred_at ? new Date(fields.occurred_at) : new Date() }).returning();
       const interaction = mapInteractionRow(row!);
-      const followup = plannedFollowup ? await this.createFollowup({ ...plannedFollowup, interaction_id: interaction.id }, actor, tx) : undefined;
+      const followup = plannedFollowup ? await this.createFollowup({ ...planChannel(customer, plannedFollowup, actor), interaction_id: interaction.id }, actor, tx) : undefined;
       const job = interaction.enqueue_kjgx_visit ? await this.enqueueKjgxJob(visitJob(interaction, customer), actor, tx) : undefined;
-      await tx.insert(auditLogs).values(interactionAudit(interaction, customer.name, actor));
+      await tx.insert(auditLogs).values(interactionAudit(interaction, customer.name, actor, input));
       if (key) {
         await tx.insert(interactionReceipts).values({ ...key,
           interaction_id: interaction.id, followup_id: followup?.id, kjgx_job_id: job?.id });
@@ -3203,10 +3497,18 @@ export class PostgresStore implements CrmStore {
     });
   }
 
-  async listFollowups(params?: { status?: string; customer_id?: string }): Promise<Followup[]> {
+  async listFollowups(params?: FollowupFilter): Promise<Followup[]> {
     const conds = [];
     if (params?.status) conds.push(eq(followups.status, params.status));
     if (params?.customer_id) conds.push(eq(followups.customer_id, params.customer_id));
+    if (params?.withCustomer) {
+      const rows = await this.db.select({task:followups, contact:contactColumns, customer_name:customers.name,
+        customer_phone_last4:sql<string|null>`right(${customers.primary_phone},4)`}).from(followups)
+        .leftJoin(customers,and(eq(customers.id,followups.customer_id),isNull(customers.deleted_at)))
+        .where(and(...conds));
+      return rows.map(({task,contact,...identity}) => ({...mapFollowupRow(task),...identity,
+        phone_restriction:contact?phoneRestriction(contact):'客户已停用'}));
+    }
     const rows = conds.length
       ? await this.db.select().from(followups).where(and(...conds))
       : await this.db.select().from(followups);
@@ -3219,7 +3521,7 @@ export class PostgresStore implements CrmStore {
     return mapFollowupRow(row);
   }
 
-  async upsertFollowup(input: FollowupWriteInput, actor: ActorContext): Promise<Followup & { replayed?: true }> {
+  async upsertFollowup(input: FollowupWriteInput, actor: ActorContext, verifiedReminderId?: string): Promise<Followup & { replayed?: true }> {
     if (input.crm_only) actor = { ...actor, crmOnly: true };
     if (input.request_id) input = { ...input, request_id: input.request_id.toLowerCase() };
     verifyDeadline(input.due_at);
@@ -3235,7 +3537,7 @@ export class PostgresStore implements CrmStore {
           return { ...mapFollowupRow(row), replayed: true as const };
         }
       }
-      const [person] = await tx.select({ id: customers.id }).from(customers)
+      const [person] = await tx.select(contactColumns).from(customers)
         .where(and(eq(customers.id, input.customer_id), eq(customers.status, 'active'), isNull(customers.deleted_at))).for('share');
       if (!person) throw new NotFoundError('未找到有效客户');
       if (input.interaction_id) {
@@ -3245,8 +3547,17 @@ export class PostgresStore implements CrmStore {
       }
       let task: Followup;
       if (input.id) {
+        const [before] = input.action_type !== undefined
+          ? await tx.select().from(followups).where(and(eq(followups.id, input.id),eq(followups.customer_id,input.customer_id))).for('update') : [];
         const conds = [eq(followups.id, input.id), eq(followups.customer_id, input.customer_id)];
         if (input.expected_version != null) conds.push(eq(followups.version, input.expected_version));
+        if (protectsReminder(input, actor)) {
+          // Check the link inside UPDATE so a concurrent iCloud binding cannot
+          // invalidate an earlier unlinked read, even for an unversioned client.
+          conds.push(verifiedReminderId
+            ? or(isNull(followups.icloud_reminder_id),eq(followups.icloud_reminder_id,verifiedReminderId))!
+            : isNull(followups.icloud_reminder_id));
+        }
         const completedAt = input.status === 'done'
           ? sql`COALESCE(${followups.completed_at}, now())`
           : input.status === undefined ? undefined : null;
@@ -3272,12 +3583,19 @@ export class PostgresStore implements CrmStore {
           const [current] = await tx.select().from(followups).where(eq(followups.id, input.id));
           if (!current) throw new NotFoundError('未找到原待办');
           if (current.customer_id !== input.customer_id) throw new ValidationError('待办不属于当前客户');
+          if (protectsReminder(input, actor) && current.icloud_reminder_id && current.icloud_reminder_id !== verifiedReminderId) {
+            throw new ConflictError(reminderReview);
+          }
           throw new ConflictError('Followup version mismatch', mapFollowupRow(current));
         }
         task = mapFollowupRow(updated);
+        if (task.status === 'open' && (input.action_type !== undefined || input.title !== undefined || input.due_at !== undefined))
+          planChannel(person, task, actor);
+        if (before && before.action_type !== task.action_type)
+          await tx.insert(auditLogs).values(channelAudit(mapFollowupRow(before), task, actor));
       } else {
         if (input.title === undefined) throw new ValidationError('新待办需要标题');
-        task = await this.createFollowup({ ...input, title: input.title }, actor, tx);
+        task = await this.createFollowup({ ...planChannel(person, input, actor), title: input.title }, actor, tx);
       }
       if (input.interaction_id) await tx.insert(followupLinks).values({
         interaction_id: input.interaction_id, followup_id: task.id,
@@ -3351,6 +3669,33 @@ export class PostgresStore implements CrmStore {
     });
   }
 
+  async correctCallTime(id: string, raw: CallTimeCorrection, actor: ActorContext) {
+    const input = CallTimeCorrectionSchema.parse(raw);
+    return this.db.transaction(async tx => {
+      await requestLock(tx,input.request_id);
+      const [target] = await tx.select({ row:interactions }).from(interactions)
+        .innerJoin(customers,eq(interactions.customer_id,customers.id))
+        .where(and(eq(interactions.id,id),isNull(customers.deleted_at))).for('update');
+      const original = assertPhone(target && mapInteractionRow(target.row), input.customer_id);
+      const { after, annotation, audit, assertCurrent } = timeCorrection(input,original,actor);
+      const [prior] = await tx.select().from(interactionAnnotations).where(eq(interactionAnnotations.id,input.request_id));
+      if(prior) return replayAnnotation({ ...prior, created_at:prior.created_at.toISOString() }, id,
+        { request_id:input.request_id, text:annotation.text });
+      const [link] = await tx.select({id:callMembers.member_id}).from(callMembers).where(eq(callMembers.interaction_id,id)).limit(1);
+      assertCurrent(!!link);
+      const [item] = await tx.insert(interactionAnnotations).values(annotation).returning();
+      await tx.update(interactions).set({ occurred_at:new Date(after) }).where(eq(interactions.id,id));
+      if (original.campaign_id) {
+        await tx.update(campaignMembers).set({last_call_at:new Date(after),
+          updated_at:sql`greatest(now(), ${campaignMembers.updated_at} + interval '1 millisecond')`}).where(and(
+          eq(campaignMembers.campaign_id,original.campaign_id),eq(campaignMembers.customer_id,original.customer_id),
+          eq(campaignMembers.last_call_at,new Date(original.occurred_at))));
+      }
+      await tx.insert(auditLogs).values(audit);
+      return { ...item!, created_at:item!.created_at.toISOString() };
+    });
+  }
+
   async appendInteractionAnnotation(interactionId: string, input: AnnotationInput, actor: ActorContext) {
     return this.db.transaction(async tx => {
       await requestLock(tx, input.request_id);
@@ -3375,8 +3720,9 @@ export class PostgresStore implements CrmStore {
       const eventIds = next?.kind === 'campaign' ? [campaignId, next.campaign_id] : [campaignId];
       const events = await tx.select().from(campaigns).where(inArray(campaigns.id, eventIds))
         .orderBy(campaigns.id).for('update');
-      if (!events.some(e => e.id === campaignId)) throw new NotFoundError('未找到活动');
-      const [memberRow] = await tx.select({ member: campaignMembers }).from(campaignMembers)
+      const source = events.find(e => e.id === campaignId);
+      if (!source) throw new NotFoundError('未找到活动');
+      const [memberRow] = await tx.select({ member: campaignMembers, person:contactColumns }).from(campaignMembers)
         .innerJoin(customers, eq(customers.id, campaignMembers.customer_id)).where(and(eq(campaignMembers.campaign_id, campaignId),
           eq(campaignMembers.customer_id, customerId), isNull(customers.deleted_at))).for('update');
       if (!memberRow) throw new NotFoundError('请先将有效客户加入该活动');
@@ -3389,13 +3735,16 @@ export class PostgresStore implements CrmStore {
         quote: input.quote ?? null, judgment: input.judgment ?? null, ...(next ? { next } : {}) };
       if (prior) return { ...review, followup_id: prior.followup_id, created_at: prior.created_at.toISOString(), member };
       if (new Date(input.expected_updated_at).toISOString() !== member.updated_at) throw new ConflictError('成员已变化，请重新核对', member);
+      const campaign = mapCampaignRow(source);
+      requireReview(campaign);
       if (chosen) {
         const [row] = await tx.select().from(followups).where(eq(followups.id, chosen)).for('share');
-        ensureExisting(row && mapFollowupRow(row), customerId, next?.kind === 'existing' ? next.expected_version : undefined);
+        const existing = ensureExisting(row && mapFollowupRow(row), customerId, next?.kind === 'existing' ? next.expected_version : undefined);
+        if (next?.kind === 'existing') planChannel(memberRow.person, existing, actor);
       }
       if (next?.kind === 'campaign') {
         const target = events.find(e => e.id === next.campaign_id);
-        canTransferTo(campaignId, target && mapCampaignRow(target));
+        canTransferTo(campaign, target && mapCampaignRow(target), next.expected_event_date);
         const [incoming] = await tx.insert(campaignMembers).values({
           campaign_id: next.campaign_id, customer_id: customerId, stage: 'screened_in',
         }).onConflictDoNothing({ target: [campaignMembers.campaign_id, campaignMembers.customer_id] }).returning();
@@ -3406,7 +3755,7 @@ export class PostgresStore implements CrmStore {
         recorded_by_actor: actor.actorId }).onConflictDoNothing({ target: interactions.id }).returning({ id: interactions.id });
       if (!entry) throw new ConflictError('记录编号已使用');
       if (next?.kind === 'new') {
-        const task = await this.createFollowup({ ...next, customer_id: customerId, interaction_id: entry.id },
+        const task = await this.createFollowup({ ...planChannel(memberRow.person, next, actor), customer_id: customerId, interaction_id: entry.id },
           { ...actor, crmOnly: true }, tx);
         review.followup_id = task.id;
       }
@@ -3450,8 +3799,10 @@ export class PostgresStore implements CrmStore {
         inArray(interactions.outcome, ['attended', 'not_attended']),
       )).orderBy(desc(interactions.created_at), desc(interactions.id));
       const attendance = latestAttendanceMap(attendanceRows.map(mapInteractionRow));
-      const logs = await tx.select({ metadata: auditLogs.metadata, before_state: auditLogs.before_state }).from(auditLogs)
-        .where(and(eq(auditLogs.entity_type, 'campaign_member'), eq(auditLogs.action, '登记平台会到场结果')));
+      const logs = await tx.select({ entity_id:auditLogs.entity_id, metadata: auditLogs.metadata, before_state: auditLogs.before_state }).from(auditLogs)
+        .where(and(eq(auditLogs.entity_type, 'campaign_member'),
+          or(eq(auditLogs.action,'登记平台会到场结果'),sql`${auditLogs.metadata} ? 'reply_source'`)));
+      const acceptances = acceptanceHistory(logs);
       const history = attendanceHistory(attendanceRows.map(mapInteractionRow), logs);
       const reviews = await tx.select({ link: memberReviews, summary: interactions.summary, judgment: interactions.attitude_note })
         .from(memberReviews).innerJoin(interactions, eq(interactions.id, memberReviews.interaction_id))
@@ -3461,6 +3812,7 @@ export class PostgresStore implements CrmStore {
         members: memberRows.filter(({ row }) => row.campaign_id === campaign.id).map(({ row, ever_invited, customer_name, customer_phone_last4 }) => ({
           ...projected.get(row.id)!, ever_invited, customer_name, customer_phone_last4, attendance: attendance.get(`${row.campaign_id}/${row.customer_id}`),
           attendance_history: history.get(`${row.campaign_id}/${row.customer_id}`) ?? [],
+          prior_acceptances:acceptances.history.get(row.id), reply_interaction_id:acceptances.current.get(row.id),
           reviews: reviews.filter(r => r.link.member_id === row.id).map(({ link, summary, judgment }) => ({
             interaction_id: link.interaction_id, followup_id: link.followup_id,
             ...(link.next_action ? { next: link.next_action } : {}),
@@ -3509,9 +3861,27 @@ export class PostgresStore implements CrmStore {
       }).where(eq(campaigns.id, campaignId)).returning();
       const campaign = mapCampaignRow(updated!);
       if (scheduleChanged(previous, campaign)) {
-        await tx.update(campaignMembers).set({ notified_at: null,
+        // The campaign lock also serializes roster edits and call replies.
+        const scope = eq(campaignMembers.campaign_id, campaignId);
+        const accepted = previous.event_date !== campaign.event_date
+          ? await tx.select().from(campaignMembers).where(and(scope,eq(campaignMembers.invite_reply, 'accepted'))).for('update')
+          : [];
+        const versions = await tx.update(campaignMembers).set({ notified_at: null,
+          ...(accepted.length ? {
+            invite_reply:sql`case when invite_reply = 'accepted' then null else invite_reply end`,
+            invite_result:sql`case when invite_reply = 'accepted' then null else invite_result end`,
+          } : {}),
           updated_at: sql`greatest(now(), ${campaignMembers.updated_at} + interval '1 millisecond')`
-        }).where(eq(campaignMembers.campaign_id, campaignId));
+        }).where(scope).returning({id:campaignMembers.id, updated_at:campaignMembers.updated_at});
+        const times = new Map(versions.map(v => [v.id,v.updated_at.toISOString()]));
+        // Limit parameter counts on large rosters, keeping all batches in this transaction.
+        for (let i=0; i<accepted.length; i+=500) {
+          await tx.insert(auditLogs).values(accepted.slice(i,i+500).map(row => {
+            const member = mapCampaignMemberRow(row);
+            return acceptanceAudit(member, {...member, invite_reply:null, invite_result:null,
+              notified_at:null, updated_at:times.get(member.id)!}, previous, campaign, actor);
+          }));
+        }
       }
       const job=campaignChange(previous,campaign,input,actor,this.enqueueCampaignChanges);
       if(job) await tx.insert(appleDeliveries).values(job);
@@ -3553,7 +3923,7 @@ export class PostgresStore implements CrmStore {
     campaignId: string, customerId: string, patch: CampaignMemberPatch, actor: ActorContext,
   ): Promise<CampaignMember> {
     return this.db.transaction(async (tx) => {
-      const [campaign] = await tx.select({ status: campaigns.status }).from(campaigns)
+      const [campaign] = await tx.select().from(campaigns)
         .where(eq(campaigns.id, campaignId)).for('update');
       if (!campaign) throw new NotFoundError('未找到指定平台会');
       const [customer] = await tx.select({ id: customers.id }).from(customers)
@@ -3562,7 +3932,7 @@ export class PostgresStore implements CrmStore {
       const [existing] = await tx.select().from(campaignMembers)
         .where(and(eq(campaignMembers.campaign_id, campaignId), eq(campaignMembers.customer_id, customerId)));
       const previous = existing ? mapCampaignMemberRow(existing) : undefined;
-      if (!shouldWriteCampaignMember(campaign.status, previous, patch)) return previous!;
+      if (!shouldWriteCampaignMember(mapCampaignRow(campaign), previous, patch)) return previous!;
       const [row] = previous
         ? await tx.update(campaignMembers).set({
             ...campaignMemberChanges(previous, patch), updated_at: new Date(nextWriteTime(previous.updated_at)),
@@ -3582,7 +3952,7 @@ export class PostgresStore implements CrmStore {
     campaignId: string, customerId: string, input: CampaignAttendanceInput, actor: ActorContext,
   ): Promise<CampaignAttendance> {
     return this.db.transaction(async (tx) => {
-      const [campaign] = await tx.select({ id: campaigns.id }).from(campaigns)
+      const [campaign] = await tx.select().from(campaigns)
         .where(eq(campaigns.id, campaignId)).for('update');
       if (!campaign) throw new NotFoundError('未找到指定平台会');
       const [memberRow] = await tx.select({ row: campaignMembers }).from(campaignMembers)
@@ -3599,7 +3969,7 @@ export class PostgresStore implements CrmStore {
       const [previousAudit] = previous ? await tx.select({ before_state: auditLogs.before_state, metadata: auditLogs.metadata })
         .from(auditLogs).where(and(eq(auditLogs.entity_id, member.id), eq(auditLogs.action, '登记平台会到场结果'),
           sql`${auditLogs.metadata}->>'interaction_id' = ${previous.id}`)).limit(1) : [];
-      const planned = prepareAttendance(member, input, actor, previous ? mapInteractionRow(previous) : undefined, previousAudit);
+      const planned = prepareAttendance(mapCampaignRow(campaign), member, input, actor, previous ? mapInteractionRow(previous) : undefined, previousAudit);
       if (planned.kind === 'replay') return planned.attendance;
       const { interaction } = planned;
       await tx.insert(interactions).values({
@@ -3982,7 +4352,7 @@ export class PostgresStore implements CrmStore {
       }
       const item = stagingView(row);
       const draft = item.normalized_draft;
-      const phone = normalizePhone(String(draft.primary_phone ?? draft.phone ?? ''));
+      const phone = customerFromDraft(item).primary_phone ?? '';
       if (phone) await requestLock(tx, 'import-phone:' + phone);
       const matches = phone ? await tx.select().from(customers).where(and(
         importPhoneMatch(phone), eq(customers.status, 'active'),
@@ -3994,7 +4364,7 @@ export class PostgresStore implements CrmStore {
         const [inserted] = await tx.insert(customers).values({
           name: input.name, gender: input.gender, birthday: input.birthday, birthday_source: input.birthday_source,
           primary_phone: input.primary_phone, address: input.address, source_type: input.source_type,
-          phones: phone ? [{value:phone,label:'mobile',is_primary:true}] : [],
+          phones: phone ? [{value:phone,label:phoneKind(phone),is_primary:true}] : [],
           field_provenance: { created_by: actor.actorId, import_staging_id: item.id },
         }).returning();
         customer = mapCustomerRow(inserted!);
