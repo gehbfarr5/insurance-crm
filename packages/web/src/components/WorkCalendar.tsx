@@ -199,11 +199,11 @@ export function WorkCalendar({days,anchor,mode,direction,events,live,readOnly,da
         <button type="button" className="crm-control crm-control--ghost" disabled={readOnly} onClick={onCampaign}>活动记录</button>
       </div>
     </div>
-    {mode!=='日' && !live && <div className="wc-status">{status}</div>}
+    {mode!=='日' && !live && <div className="wc-status wc-source-warning" role="status">{status}</div>}
     <section className="wc-commitments" aria-label="CRM 与 iCloud 工作提醒">
-      {!tasksLive && <p role="status">CRM 待办未读全，空档未知。已有内容仅供核对。</p>}
-      {!remindersLive && <p role="status">iCloud 工作提醒未读全，外部待办冲突未知。</p>}
-      {!live && <p role="status">工作日历未读全，空档未知。</p>}
+      {!tasksLive && <p role="status" className="wc-source-warning">CRM 待办未读全，空档未知。已有内容仅供核对。</p>}
+      {!remindersLive && <p role="status" className="wc-source-warning">iCloud 工作提醒未读全，外部待办冲突未知。</p>}
+      {!live && <p role="status" className="wc-source-warning">工作日历未读全，空档未知。</p>}
       {customerId && <><strong>这位客户的定时承诺 · CRM · 全部未完成</strong>
         {own.length ? <div>{own.map(row)}</div> : tasksLive && <span> 未找到定时待办</span>}</>}
       {period.length ? <details open={period.length<=3}>

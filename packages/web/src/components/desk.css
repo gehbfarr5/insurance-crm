@@ -292,7 +292,17 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
 /* A draft may have a different time. Give the saved plan the whole row,
    keeping the phone and quick actions together above it. */
 .v2-list-heading:has(.v2-list-plan) { grid-template-rows: minmax(40px,auto); row-gap: 0; }
-.v2-list-plan { grid-column: 1 / -1; line-height: 16px; font-variant-numeric: tabular-nums; }
+.v2-list-plan {
+  grid-column: 1 / -1;
+  line-height: 16px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 8px;
+  border: .5px solid var(--primary-soft-border);
+  border-radius: 7px;
+  background: var(--primary-soft-bg);
+  color: var(--foreground);
+}
 .crm-desk .v2-desk-table { table-layout: fixed; width: max-content; min-width: 100%; }
 .v2-desk-table tbody td {
   padding-block: 0;

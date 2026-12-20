@@ -725,9 +725,20 @@ export function registerApiRoutes(
 
         const existingList = await store.listFollowups();
         const byId = new Map(existingList.map((f) => [f.id, f]));
+        const seen = new Map<string, (typeof body.items)[number]>();
+        for (const ack of body.items) {
+          const prior = seen.get(ack.followup_id);
+          if (!prior) {
+            seen.set(ack.followup_id, ack);
+            continue;
+          }
+          const same = prior.icloud_reminder_id === ack.icloud_reminder_id &&
+            prior.icloud_list_id === ack.icloud_list_id && prior.status === ack.status;
+          if (!same) throw new ValidationError('同一待办在同一批次有不同回执，请拆分后重试');
+        }
         const updatedIds: string[] = [];
 
-        for (const ack of body.items) {
+        for (const ack of seen.values()) {
           const existing = byId.get(ack.followup_id);
           if (existing?.external_sync_allowed === false) throw new ValidationError('此待办仅保存在 CRM');
           if (!existing) {
@@ -736,18 +747,26 @@ export function registerApiRoutes(
           if (existing.icloud_reminder_id && ack.icloud_reminder_id!==existing.icloud_reminder_id) {
             throw new ConflictError('请从快捷指令读回同一个原提醒的编号后再登记状态');
           }
+          const nextReminderId = ack.icloud_reminder_id !== undefined ? ack.icloud_reminder_id : existing.icloud_reminder_id;
+          const nextListId = ack.icloud_list_id !== undefined ? ack.icloud_list_id : existing.icloud_list_id;
+          const nextStatus = ack.status ?? existing.status;
+          const nextSyncState = nextReminderId ? 'in_sync' : existing.sync_state;
+          // Shortcuts may retry after a lost HTTP response. Treat a receipt
+          // that already matches the current CRM state as a successful no-op,
+          // so a retry does not create a spurious version conflict.
+          if (existing.icloud_reminder_id === nextReminderId && existing.icloud_list_id === nextListId &&
+              existing.status === nextStatus && existing.sync_state === nextSyncState) {
+            updatedIds.push(existing.id);
+            continue;
+          }
           const updated = await store.upsertFollowup(
             {
               id: existing.id,
               customer_id: existing.customer_id,
-              title: existing.title,
-              status: ack.status ?? existing.status,
-              icloud_reminder_id:
-                ack.icloud_reminder_id !== undefined ? ack.icloud_reminder_id : existing.icloud_reminder_id,
-              icloud_list_id:
-                ack.icloud_list_id !== undefined ? ack.icloud_list_id : existing.icloud_list_id,
-              sync_state:
-                ack.icloud_reminder_id || existing.icloud_reminder_id ? 'in_sync' : existing.sync_state,
+              status: nextStatus,
+              icloud_reminder_id: nextReminderId,
+              icloud_list_id: nextListId,
+              sync_state: nextSyncState,
               expected_version: existing.version,
             },
             actorOf(req), existing.icloud_reminder_id ?? undefined,

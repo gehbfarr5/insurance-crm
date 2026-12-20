@@ -82,6 +82,13 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
     return ()=>window.removeEventListener('resize',reveal);
   },[ref]);
   useEffect(()=>{
+    if (d.next?.kind !== 'new') return;
+    const frame = window.requestAnimationFrame(() => {
+      ref.current?.querySelector<HTMLElement>('.task-time-fields')?.scrollIntoView({block:'nearest'});
+    });
+    return () => window.cancelAnimationFrame(frame);
+  },[d.next?.kind]);
+  useEffect(()=>{
     setChoices(undefined);setChoiceError('');
     if(!checkChoices || !personId)return;
     let current=true;

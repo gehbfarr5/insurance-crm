@@ -26,6 +26,15 @@
 .wc .ac-full-cal-bar {padding:7px 10px;min-height:44px;position:relative;z-index:9}
 .wc-period {margin-inline-start:6px;color:var(--wc-muted)}
 .wc-status {padding:8px 14px;border-bottom:var(--wc-edge)}
+.wc-source-warning {
+  border:1px solid var(--warning-border);
+  border-inline-start:3px solid var(--warning);
+  border-radius:8px;
+  background:var(--warning-bg);
+  color:var(--foreground);
+  line-height:1.45;
+}
+.wc-status.wc-source-warning { margin:8px 14px 0; padding:8px 10px; border-bottom:0; }
 .wc-content {display:grid;grid-template-columns:236px minmax(0,1fr);align-items:stretch}
 .wc .ac-full-cal-main {grid-column:2;grid-row:1}
 .wc .ac-full-cal-rail {grid-row:1;grid-column:1;min-width:0;background:var(--background);border-inline-end:var(--wc-edge)}
@@ -138,7 +147,8 @@
 .wc-commitments { padding:10px 16px; border-bottom:var(--wc-edge); font-size:12px; line-height:1.6; color:var(--muted-foreground); }
 .wc-commitments strong, .wc-commitments time { color:var(--foreground); font-weight:550; }
 .wc-commitments summary { cursor:pointer; }
-.wc-commitments p { color:var(--foreground); }
+.wc-commitments p { color:var(--foreground); margin:0 0 6px; padding:7px 10px; }
+.wc-commitments p:last-child { margin-bottom:0; }
 .wc-commitments div { margin:5px 0; display:flex; flex-wrap:wrap; gap:5px; max-height:145px; overflow:auto; }
 .cal-commitment { padding:6px 10px; text-align:left; display:flex; gap:5px 10px; flex-wrap:wrap; background:var(--surface-subtle); border:1px solid var(--border); border-radius:8px; cursor:pointer; overflow-wrap:anywhere; }
 .cal-commitment:hover { background:var(--hover); }

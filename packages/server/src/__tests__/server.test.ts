@@ -281,6 +281,39 @@ describe('Insurance CRM Server REST + MCP + KJGX + iCloud Sync', () => {
     expect(ackRes.statusCode).toBe(200);
     expect(ackRes.json().updated_count).toBe(1);
     expect(ackRes.json().updated_ids).toEqual([targetFollowupId]);
+    const afterAck = await handle.store.getFollowup(targetFollowupId);
+    const retryRes = await handle.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/reminders/shortcut-ack',
+      headers: { authorization: 'Bearer test-web-key' },
+      payload: {
+        items: [
+          {
+            followup_id: targetFollowupId,
+            icloud_reminder_id: target.icloud_reminder_id,
+            icloud_list_id: '工作待办 Work',
+            status: 'done',
+          },
+        ],
+      },
+    });
+    expect(retryRes.statusCode).toBe(200);
+    expect(retryRes.json()).toMatchObject({ updated_count: 1, updated_ids: [targetFollowupId] });
+    expect(await handle.store.getFollowup(targetFollowupId)).toEqual(afterAck);
+
+    const conflictingBatch = await handle.app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/reminders/shortcut-ack',
+      headers: { authorization: 'Bearer test-web-key' },
+      payload: {
+        items: [
+          { followup_id: targetFollowupId, icloud_reminder_id: target.icloud_reminder_id, status: 'done' },
+          { followup_id: targetFollowupId, icloud_reminder_id: target.icloud_reminder_id, status: 'open' },
+        ],
+      },
+    });
+    expect(conflictingBatch.statusCode).toBe(400);
+    expect(await handle.store.getFollowup(targetFollowupId)).toEqual(afterAck);
 
     const verifyFollowupsRes = await handle.app.inject({
       method: 'GET',

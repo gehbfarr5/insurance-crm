@@ -58,6 +58,7 @@ describe('工作日历',()=>{
     expect(html.match(/class="wc-weekday"/g)).toHaveLength(7);
     expect(html.match(/class="wc-cell"/g)).toHaveLength(35);
     expect(html).toContain('空档待核实');
+    expect(html).toContain('wc-source-warning');
     expect(html).not.toContain('当天没有已约日程');
     expect(html).not.toContain('本月共');
   });
