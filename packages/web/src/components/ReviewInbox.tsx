@@ -60,7 +60,14 @@ function useSource<T>(path:string, revision:number|string):Feed<T> {
     req<T>('api/v1/'+path,{signal:controller.signal}).then(data=>{
       if (!controller.signal.aborted) setSnapshot({revision,data});
     }).catch(e=>{
-      if (!controller.signal.aborted) setSnapshot({revision,error:errorText(e)});
+      if (controller.signal.aborted) return;
+      const err = e as { status?: number; data?: unknown };
+      if (path === 'sync/reminders/status' && err?.status === 502 && err.data && typeof err.data === 'object' &&
+          typeof (err.data as { configured?: unknown }).configured === 'boolean') {
+        setSnapshot({ revision, data: err.data as T });
+        return;
+      }
+      setSnapshot({revision,error:errorText(e)});
     }).finally(()=>window.clearTimeout(timer));
     return ()=>{ controller.abort(); window.clearTimeout(timer); };
   },[path,revision]);
@@ -304,6 +311,9 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onChan
   const moreLogs=!!(pending.data?.next_cursor || blocked.data?.next_cursor);
   const alerts=channelIssues(google.data);
   const sync=reminders.data?.auto_sync;
+  if (reminders.data?.configured && (reminders.data.ok === false || reminders.data.bridge?.authenticated === false)) {
+    alerts.push('iCloud 提醒桥接异常 · ' + (reminders.data.error || reminders.data.bridge?.error || '连接未就绪'));
+  }
   if (sync?.last_result?.errors.length) alerts.push(...[...new Set(sync.last_result.errors)]
     .map(issue=>'提醒同步 · '+(sync.last_run_at? time(sync.last_run_at)+' · ':'')+issue));
   const problems:string[]=[];

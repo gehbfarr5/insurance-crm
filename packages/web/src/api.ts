@@ -30,7 +30,12 @@ export class ApiUnauthorizedError extends Error {
 }
 
 export class ApiRequestError extends Error {
-  constructor(message: string, public readonly status: number, public readonly writeState?: 'not_committed') {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly writeState?: 'not_committed',
+    public readonly data?: unknown,
+  ) {
     super(message);
     this.name = 'ApiRequestError';
   }
@@ -125,6 +130,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
       (body as { message?: string; error?: string }).message ?? `HTTP ${res.status}`,
       res.status,
       body?.write_state === 'not_committed' ? 'not_committed' : undefined,
+      body,
     );
   }
   if (token && token === getBearerToken() && init?.method && !['GET', 'HEAD'].includes(init.method.toUpperCase())) {
@@ -242,6 +248,7 @@ export interface KjgxLoginResponse {
 export interface SyncStatusResponse {
   configured: boolean;
   ok?: boolean;
+  error?: string;
   macserver_dependency: boolean;
   shortcut_sync_available: boolean;
   write_enabled?: boolean;
@@ -254,7 +261,19 @@ export interface SyncStatusResponse {
     write_enabled: boolean;
     cookie_min_remaining_days: number | null;
     hsa_trust_remaining_days: number | null;
+    error?: string;
   };
+  active_lists?: Array<{
+    list_id: string;
+    title: string;
+    color?: string | null;
+    count: number;
+    metadata_count?: number;
+    total_count?: number | null;
+    completed_count?: number | null;
+    count_source?: string;
+    count_error?: string;
+  }>;
   contacts?: {
     contacts_write_enabled: boolean;
     reminders_write_enabled: boolean;
@@ -273,6 +292,10 @@ export interface SyncStatusResponse {
       errors: string[];
     } | null;
   };
+}
+
+export function isStructuredSyncStatus(value: unknown): value is SyncStatusResponse {
+  return Boolean(value && typeof value === 'object' && typeof (value as { configured?: unknown }).configured === 'boolean');
 }
 
 export const api = {
@@ -484,7 +507,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  getSyncStatus: () => req<SyncStatusResponse>('api/v1/sync/reminders/status'),
+  getSyncStatus: async (signal?: AbortSignal): Promise<SyncStatusResponse> => {
+    try {
+      return await req<SyncStatusResponse>('api/v1/sync/reminders/status', { signal });
+    } catch (err) {
+      // Preserve independent Contacts and auto_sync diagnostics when only the Reminders bridge returns 502.
+      if (err instanceof ApiRequestError && err.status === 502 && isStructuredSyncStatus(err.data)) {
+        return err.data;
+      }
+      throw err;
+    }
+  },
   syncRemindersNow: () =>
     req<{
       ok: boolean;

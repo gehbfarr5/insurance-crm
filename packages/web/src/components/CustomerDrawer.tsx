@@ -727,7 +727,13 @@ export function CustomerDrawer({
               <button type="button" {...tabProps('overview')}>
                 <span>概览</span>
                 <span className="tnum inline-flex h-4 items-center rounded-[4px] bg-[var(--kbd-bg)] px-1 text-[10px] text-[color:var(--link)]">
-                  {detail ? detail.interactions.filter(i => !pendingDeleteIds.has(i.id)).length + detail.followups.length : '—'}
+                  {detail
+                    ? Math.max(
+                        0,
+                        (detail.interactions_total ?? detail.interactions.length) -
+                          detail.interactions.filter(i => pendingDeleteIds.has(i.id)).length,
+                      ) + detail.followups.length
+                    : '—'}
                 </span>
               </button>
               <button type="button" {...tabProps('calls')}>沟通</button>
@@ -1022,7 +1028,7 @@ export function CustomerDrawer({
       {taskTitle!==null && <TaskPanel onOpenTask={onOpenTask} onChanged={refreshTask} initialTitle={taskTitle} customer={{id:customer.id,name:customer.name}} onClose={()=>setTaskTitle(null)}
         onSaved={msg=>{onToast(msg);setTick(x=>x+1);onChanged()}}/>}
       {open && contactPreview && customer?.id === contactPreview.customer_id && <ConfirmContactWrite item={contactPreview}
-        onClose={()=>setContactPreview(null)} onToast={onToast}/>}
+        onClose={()=>setContactPreview(null)} onSynced={()=>{setTick(t=>t+1);onChanged()}} onToast={onToast}/>}
 
       <EditCustomerDialog
         customer={editOpen && c ? c : null}
@@ -1040,7 +1046,7 @@ export function CustomerDrawer({
   );
 }
 
-function ConfirmContactWrite({item,onClose,onToast}:{item:IcloudPreviewItem;onClose:()=>void;onToast:(s:string)=>void}) {
+function ConfirmContactWrite({item,onClose,onSynced,onToast}:{item:IcloudPreviewItem;onClose:()=>void;onSynced:()=>void;onToast:(s:string)=>void}) {
   const {ref,close}=useDialogControl(true,onClose);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -1049,8 +1055,17 @@ function ConfirmContactWrite({item,onClose,onToast}:{item:IcloudPreviewItem;onCl
     try {
       const result=await api.applyIcloudSync({customer_id:item.customer_id,create_missing:true,
         approved_previews:{[item.customer_id]:item.approval_hash}});
+      onSynced();
       if (result.created_conflicts.length) throw new Error('原卡有变更，请核对同步冲突');
-      onToast(result.pushed_customers.length ? 'iCloud 联系人已读回' : '客户资料已经一致');
+      onToast(
+        result.pushed_customers.length && result.pulled_customers.length
+          ? 'iCloud 联系人已双向核对并读回'
+          : result.pushed_customers.length
+            ? 'iCloud 联系人已读回'
+            : result.pulled_customers.length
+              ? '已从 iCloud 联系人回拉最新资料'
+              : '客户资料已经一致',
+      );
       close();
     } catch(e) {setError(e instanceof Error?e.message:String(e));}
     finally {setBusy(false);}

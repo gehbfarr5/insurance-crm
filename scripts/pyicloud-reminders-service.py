@@ -230,7 +230,7 @@ class CloudKitRemindersState:
                     "error": self._last_error,
                 }
 
-    def list_lists(self) -> dict:
+    def list_lists(self, include_completed: bool = False) -> dict:
         with self.lock:
             api = self._get_api_locked()
             raw = list(api.reminders.lists())
@@ -249,17 +249,31 @@ class CloudKitRemindersState:
                 }
                 if not getattr(lst, "is_group", False):
                     try:
-                        reminders = api.reminders.list_reminders(
-                            lst, include_completed=True
-                        ).reminders
-                        completed_count = sum(bool(rem.completed) for rem in reminders)
-                        count_payload = {
-                            "count": len(reminders) - completed_count,
-                            "metadata_count": metadata_count,
-                            "total_count": len(reminders),
-                            "completed_count": completed_count,
-                            "count_source": "live",
-                        }
+                        reminders = [
+                            rem
+                            for rem in api.reminders.list_reminders(
+                                lst, include_completed=include_completed
+                            ).reminders
+                            if not getattr(rem, "deleted", False)
+                        ]
+                        if include_completed:
+                            completed_count = sum(bool(rem.completed) for rem in reminders)
+                            count_payload = {
+                                "count": len(reminders) - completed_count,
+                                "metadata_count": metadata_count,
+                                "total_count": len(reminders),
+                                "completed_count": completed_count,
+                                "count_source": "live",
+                            }
+                        else:
+                            open_count = sum(not bool(rem.completed) for rem in reminders)
+                            count_payload = {
+                                "count": open_count,
+                                "metadata_count": metadata_count,
+                                "total_count": None,
+                                "completed_count": None,
+                                "count_source": "live",
+                            }
                     except Exception as exc:
                         # Keep the list discoverable while making a stale or
                         # unavailable count explicit to callers.
@@ -286,17 +300,20 @@ class CloudKitRemindersState:
                 (
                     lst
                     for lst in api.reminders.lists()
-                    if not getattr(lst, "deleted", False) and lst.title == list_title
+                    if not getattr(lst, "deleted", False)
+                    and not getattr(lst, "is_group", False)
+                    and lst.title == list_title
                 ),
                 None,
             )
             if not target:
                 return 404, {"error": "LIST_NOT_FOUND", "message": f"List '{list_title}' not found"}
-            res = api.reminders.list_reminders(target.id, include_completed=include_completed)
+            res = api.reminders.list_reminders(target, include_completed=include_completed)
+            active = [r for r in res.reminders if not getattr(r, "deleted", False)]
             return 200, {
                 "list_id": target.id,
                 "list_title": target.title,
-                "reminders": [serialize_reminder(r, target.title) for r in res.reminders],
+                "reminders": [serialize_reminder(r, target.title) for r in active],
             }
 
     def _check_write_gate(self, list_title: str | None) -> tuple[int, dict] | None:
@@ -352,9 +369,13 @@ class CloudKitRemindersState:
         all_day = body.get("all_day", False)
         if not isinstance(all_day, bool):
             return 400, {"error": "INVALID_INPUT", "message": "all_day must be boolean"}
-        time_zone = body.get("time_zone")
-        if due_dt is not None and not all_day and not time_zone:
-            time_zone = "Asia/Shanghai"
+        if due_dt is None:
+            all_day = False
+            time_zone = None
+        elif all_day:
+            time_zone = None
+        else:
+            time_zone = body.get("time_zone") or "Asia/Shanghai"
 
         with self.lock:
             api = self._get_api_locked()
@@ -389,9 +410,13 @@ class CloudKitRemindersState:
         gate_err = self._check_write_gate(None)
         if gate_err:
             return gate_err
+        if "all_day" in body and not isinstance(body["all_day"], bool):
+            return 400, {"error": "INVALID_INPUT", "message": "all_day must be boolean"}
         with self.lock:
             api = self._get_api_locked()
-            rem = api.reminders.get(reminder_id)
+            rem = lookup_reminder(api.reminders, None, reminder_id)
+            if rem is None or getattr(rem, "deleted", False):
+                return 404, {"error": "REMINDER_NOT_FOUND"}
             list_obj = next(
                 (lst for lst in api.reminders.lists() if not getattr(lst, "deleted", False) and lst.id == rem.list_id),
                 None,
@@ -410,19 +435,21 @@ class CloudKitRemindersState:
                 rem.priority = int(body["priority"])
             if "flagged" in body and body["flagged"] is not None:
                 rem.flagged = bool(body["flagged"])
-            if "all_day" in body:
-                if not isinstance(body["all_day"], bool):
-                    return 400, {"error": "INVALID_INPUT", "message": "all_day must be boolean"}
-                rem.all_day = body["all_day"]
-                if rem.all_day:
-                    rem.time_zone = None
-                elif body.get("due_date") or rem.due_date:
-                    rem.time_zone = "Asia/Shanghai"
             if "due_date" in body:
                 if body["due_date"] is None:
                     rem.due_date = None
+                    rem.all_day = False
+                    rem.time_zone = None
                 else:
                     rem.due_date = datetime.fromisoformat(str(body["due_date"]))
+            if "all_day" in body:
+                rem.all_day = False if rem.due_date is None else body["all_day"]
+            if rem.due_date is None or rem.all_day:
+                rem.time_zone = None
+            elif "time_zone" in body:
+                rem.time_zone = body["time_zone"] or "Asia/Shanghai"
+            elif not getattr(rem, "time_zone", None):
+                rem.time_zone = "Asia/Shanghai"
             api.reminders.update(rem)
             return 200, serialize_reminder(rem, list_obj.title)
 
@@ -432,7 +459,9 @@ class CloudKitRemindersState:
             return gate_err
         with self.lock:
             api = self._get_api_locked()
-            rem = api.reminders.get(reminder_id)
+            rem = lookup_reminder(api.reminders, None, reminder_id)
+            if rem is None or getattr(rem, "deleted", False):
+                return 404, {"error": "REMINDER_NOT_FOUND"}
             list_obj = next(
                 (lst for lst in api.reminders.lists() if not getattr(lst, "deleted", False) and lst.id == rem.list_id),
                 None,
@@ -531,7 +560,8 @@ def make_handler(state: CloudKitRemindersState):
                 if path == "/health":
                     self._send_json(200, state.get_health())
                 elif path == "/lists":
-                    self._send_json(200, state.list_lists())
+                    inc_comp = parse_bool((qs.get("include_completed") or ["false"])[0], False)
+                    self._send_json(200, state.list_lists(include_completed=inc_comp))
                 elif path == "/reminders":
                     list_title = (qs.get("list_title") or [""])[0]
                     inc_comp = parse_bool((qs.get("include_completed") or ["false"])[0], False)

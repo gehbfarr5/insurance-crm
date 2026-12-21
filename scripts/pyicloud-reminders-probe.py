@@ -306,9 +306,13 @@ def run_probe_lists(apple_id: str, cookie_dir: Path, china_mainland: bool, allow
             }
             if not getattr(lst, "is_group", False):
                 try:
-                    reminders = api.reminders.list_reminders(
-                        lst, include_completed=True
-                    ).reminders
+                    reminders = [
+                        rem
+                        for rem in api.reminders.list_reminders(
+                            lst, include_completed=True
+                        ).reminders
+                        if not getattr(rem, "deleted", False)
+                    ]
                     completed_count = sum(bool(rem.completed) for rem in reminders)
                     count_payload = {
                         "count": len(reminders) - completed_count,
@@ -376,13 +380,20 @@ def run_smoke_test_list(apple_id: str, cookie_dir: Path, china_mainland: bool, t
         return 1
 
     try:
-        active_lists = [lst for lst in api.reminders.lists() if not getattr(lst, "deleted", False)]
+        active_lists = [
+            lst
+            for lst in api.reminders.lists()
+            if not getattr(lst, "deleted", False) and not getattr(lst, "is_group", False)
+        ]
         target = next((lst for lst in active_lists if lst.title == title), None)
         if not target:
             print(json.dumps({"ok": False, "error": f"Active list '{title}' not found"}, ensure_ascii=False))
             return 1
 
-        before_items = api.reminders.list_reminders(target.id, include_completed=False).reminders
+        before_items = [
+            r for r in api.reminders.list_reminders(target, include_completed=False).reminders
+            if not getattr(r, "deleted", False)
+        ]
         before_count = len(before_items)
 
         utc_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -393,7 +404,10 @@ def run_smoke_test_list(apple_id: str, cookie_dir: Path, china_mainland: bool, t
             priority=5,
         )
 
-        readback_items = api.reminders.list_reminders(target.id, include_completed=False).reminders
+        readback_items = [
+            r for r in api.reminders.list_reminders(target, include_completed=False).reminders
+            if not getattr(r, "deleted", False)
+        ]
         readback_ok = any(r.id == created.id for r in readback_items)
         if not readback_ok:
             raise RuntimeError(f"Created reminder {created.id} not observed on readback")
@@ -403,7 +417,10 @@ def run_smoke_test_list(apple_id: str, cookie_dir: Path, china_mainland: bool, t
 
         api.reminders.delete(created)
 
-        after_items = api.reminders.list_reminders(target.id, include_completed=False).reminders
+        after_items = [
+            r for r in api.reminders.list_reminders(target, include_completed=False).reminders
+            if not getattr(r, "deleted", False)
+        ]
         after_count = len(after_items)
         still_present = any(r.id == created.id for r in after_items)
         if still_present:

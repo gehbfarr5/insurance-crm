@@ -643,7 +643,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     sync={syncStatus}
                     section={settingsSection}
                     onToast={toast}
-                    onChanged={() => { void refreshMeta(); void refreshSync(); }}
+                    onChanged={() => { changed(); void refreshMeta(); void refreshSync(); }}
                   />
                   </>}
                 </div>

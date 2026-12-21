@@ -93,7 +93,7 @@ class ReminderIdentityTests(unittest.TestCase):
             SimpleNamespace(completed=True),
         ])
 
-        payload = state.list_lists()
+        payload = state.list_lists(include_completed=True)
 
         self.assertEqual(payload["lists"][0]["count"], 1)
         self.assertEqual(payload["lists"][0]["metadata_count"], 0)
@@ -101,6 +101,100 @@ class ReminderIdentityTests(unittest.TestCase):
         self.assertEqual(payload["lists"][0]["completed_count"], 1)
         self.assertEqual(payload["lists"][0]["count_source"], "live")
         api.reminders.list_reminders.assert_called_once_with(api.reminders.lists.return_value[0], include_completed=True)
+
+    def test_list_counts_open_only_mode_and_excludes_deleted_tombstones(self):
+        state = bridge.CloudKitRemindersState(bridge.BridgeConfig({
+            "PYICLOUD_READ_ALLOWED_LISTS": LIST_TITLE,
+        }))
+        api = Mock()
+        state._get_api_locked = Mock(return_value=api)
+        lst = SimpleNamespace(
+            id=LIST_ID,
+            title=LIST_TITLE,
+            count=99,
+            color="blue",
+            is_group=False,
+            deleted=False,
+        )
+        group = SimpleNamespace(
+            id="List/group",
+            title=LIST_TITLE,
+            count=0,
+            color=None,
+            is_group=True,
+            deleted=False,
+        )
+        api.reminders.lists.return_value = [group, lst]
+        api.reminders.list_reminders.return_value = SimpleNamespace(reminders=[
+            SimpleNamespace(id="Reminder/1", list_id=LIST_ID, title="待办1", desc="", completed=False, all_day=False, due_date=None, deleted=False),
+            SimpleNamespace(id="Reminder/2", list_id=LIST_ID, title="已删墓碑", desc="", completed=False, all_day=False, due_date=None, deleted=True),
+        ])
+
+        payload = state.list_lists()
+        live_row = next(row for row in payload["lists"] if row["list_id"] == LIST_ID)
+        self.assertEqual(live_row["count"], 1)
+        self.assertEqual(live_row["metadata_count"], 99)
+        self.assertIsNone(live_row["total_count"])
+        self.assertIsNone(live_row["completed_count"])
+        self.assertEqual(live_row["count_source"], "live")
+        api.reminders.list_reminders.assert_called_once_with(lst, include_completed=False)
+
+        code, listed = state.list_reminders(LIST_TITLE, include_completed=False)
+        self.assertEqual(code, 200)
+        self.assertEqual([r["id"] for r in listed["reminders"]], ["Reminder/1"])
+
+    def test_update_and_delete_return_404_for_missing_or_deleted_and_reconcile_timezone(self):
+        state = bridge.CloudKitRemindersState(bridge.BridgeConfig({
+            "PYICLOUD_WRITE_ALLOWED_LISTS": LIST_TITLE,
+            "PYICLOUD_REMINDERS_WRITE_ENABLED": "true",
+        }))
+        api = Mock()
+        state._get_api_locked = Mock(return_value=api)
+        api.reminders.lists.return_value = [SimpleNamespace(id=LIST_ID, title=LIST_TITLE, deleted=False)]
+
+        # Missing record -> 404 instead of 502
+        api.reminders.get.side_effect = RemindersApiError("missing", [
+            {"recordName": RECORD_ID, "serverErrorCode": "NOT_FOUND"},
+        ])
+        self.assertEqual(state.update_reminder(RECORD_ID, {"title": "改名"})[0], 404)
+        self.assertEqual(state.delete_reminder(RECORD_ID, {})[0], 404)
+
+        # Soft-deleted record -> 404 instead of mutating tombstone
+        api.reminders.get.side_effect = None
+        rem = SimpleNamespace(
+            id=RECORD_ID,
+            list_id=LIST_ID,
+            title="原题",
+            desc="",
+            completed=False,
+            all_day=False,
+            due_date=None,
+            time_zone=None,
+            priority=0,
+            flagged=False,
+            deleted=True,
+        )
+        api.reminders.get.return_value = rem
+        self.assertEqual(state.update_reminder(RECORD_ID, {"title": "改名"})[0], 404)
+        self.assertEqual(state.delete_reminder(RECORD_ID, {})[0], 404)
+
+        # Active record: adding timed due_date sets Asia/Shanghai; switching to all_day or clearing due_date clears time_zone
+        rem.deleted = False
+        code, updated = state.update_reminder(RECORD_ID, {"due_date": "2026-12-25T15:00:00+08:00"})
+        self.assertEqual(code, 200)
+        self.assertEqual(rem.time_zone, "Asia/Shanghai")
+        self.assertFalse(rem.all_day)
+
+        code, updated = state.update_reminder(RECORD_ID, {"due_date": "2026-12-25", "all_day": True})
+        self.assertEqual(code, 200)
+        self.assertTrue(rem.all_day)
+        self.assertIsNone(rem.time_zone)
+
+        code, updated = state.update_reminder(RECORD_ID, {"due_date": None})
+        self.assertEqual(code, 200)
+        self.assertIsNone(rem.due_date)
+        self.assertFalse(rem.all_day)
+        self.assertIsNone(rem.time_zone)
 
 
 if __name__ == "__main__":

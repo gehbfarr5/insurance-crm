@@ -44,14 +44,22 @@ const reminderProjection = z.object({id:z.string().min(1),title:z.string(),desc:
 type ReminderContent = Omit<NativeFollowup, 'id' | 'all_day'>;
 const contentFields = ['title', 'desc', 'completed', 'due_date', 'priority'] as const;
 
+function normalizeNativeReminder(r: NativeFollowup): NativeFollowup {
+  return {
+    ...r,
+    due_date: r.all_day && r.due_date ? r.due_date.slice(0, 10) : r.due_date,
+  };
+}
+
 function sameReminderField(field: typeof contentFields[number], a: ReminderContent, b: ReminderContent) {
   return a[field] === b[field] || (field === 'due_date' && a.due_date && b.due_date &&
     a.due_date.length>10 && b.due_date.length>10 && Date.parse(a.due_date) === Date.parse(b.due_date));
 }
 
 function sameReminder(actual: NativeFollowup, desired: ReminderContent) {
-  if(actual.due_date && actual.all_day!=null && actual.all_day!==(desired.due_date?.length===10)) return false;
-  return contentFields.every(field => sameReminderField(field, actual, desired));
+  const normalized = normalizeNativeReminder(actual);
+  if(normalized.due_date && normalized.all_day!=null && normalized.all_day!==(desired.due_date?.length===10)) return false;
+  return contentFields.every(field => sameReminderField(field, normalized, desired));
 }
 
 function followupReminder(followup: Followup, customer: Pick<Customer, 'name' | 'legacy_group_key'>) {
@@ -65,7 +73,7 @@ function followupReminder(followup: Followup, customer: Pick<Customer, 'name' | 
 
 function reminderBaseline(value: unknown, id: string): NativeFollowup | undefined {
   const result = reminderProjection.safeParse(value);
-  return result.success && result.data.id === id ? result.data : undefined;
+  return result.success && result.data.id === id ? normalizeNativeReminder(result.data) : undefined;
 }
 export class RemindersSyncService {
   private deliveries?:AppleDeliveryJournal;
@@ -299,9 +307,11 @@ export class RemindersSyncService {
     };
 
     try {
-      const healthRes = await this.callBridge('/health');
-      const listsRes = await this.callBridge('/lists');
-      if (!healthRes.ok || !listsRes.ok) {
+      const healthRes = await this.callBridge('/health', {}, 25_000);
+      const bridge = healthRes.ok
+        ? ((await healthRes.json()) as Record<string, unknown>)
+        : undefined;
+      if (!healthRes.ok) {
         return {
           configured: true,
           ok: false,
@@ -309,13 +319,44 @@ export class RemindersSyncService {
           shortcut_sync_available: true,
           write_enabled: this._writeEnabled,
           auto_sync: autoSync,
+          error: `Bridge HTTP health=${healthRes.status}`,
+        };
+      }
+      if (bridge && (bridge.authenticated === false || bridge.status === 'degraded')) {
+        return {
+          configured: true,
+          ok: false,
+          macserver_dependency: false,
+          shortcut_sync_available: true,
+          write_enabled: this._writeEnabled,
+          auto_sync: autoSync,
+          bridge,
+          active_lists: [],
+          error:
+            typeof bridge.error === 'string' && bridge.error
+              ? bridge.error
+              : 'PyiCloud Reminders bridge is degraded or unauthenticated',
+        };
+      }
+      // Status only needs live incomplete counts; skip decoding historical completed records.
+      const listsRes = await this.callBridge('/lists?include_completed=false', {}, 25_000);
+      if (!listsRes.ok) {
+        return {
+          configured: true,
+          ok: false,
+          macserver_dependency: false,
+          shortcut_sync_available: true,
+          write_enabled: this._writeEnabled,
+          auto_sync: autoSync,
+          bridge,
+          active_lists: [],
           error: `Bridge HTTP health=${healthRes.status} lists=${listsRes.status}`,
         };
       }
-      const bridge = (await healthRes.json()) as Record<string, unknown>;
       const listsPayload = (await listsRes.json()) as { lists?: unknown[] };
       return {
         configured: true,
+        ok: true,
         macserver_dependency: false,
         shortcut_sync_available: true,
         write_enabled: this._writeEnabled,
@@ -339,7 +380,9 @@ export class RemindersSyncService {
   private async readFollowupList(list:string) {
     const res=await this.callBridge('/reminders?list_title='+encodeURIComponent(list)+'&include_completed=true');
     if(!res.ok)throw new Error('原提醒列表读取失败 HTTP '+res.status);
-    return z.object({list_title:z.literal(list),reminders:z.array(reminderProjection)}).parse(await res.json()).reminders;
+    return z.object({list_title:z.literal(list),reminders:z.array(reminderProjection)})
+      .parse(await res.json())
+      .reminders.map(normalizeNativeReminder);
   }
 
   private async baseline(followup: Followup, id: string): Promise<NativeFollowup | undefined> {
@@ -436,8 +479,10 @@ export class RemindersSyncService {
         claimed=true;
         dispatched=true;
         const path=old?'/reminders/'+encodeURIComponent(old.id):'/reminders';
-        const expected=old ? {title:old.title,desc:old.desc,completed:old.completed,due_date:old.due_date,priority:old.priority} : undefined;
-        const body=JSON.stringify(remove ? {expected} : {...desired,list_title:list,expected});
+        const allDay=Boolean(desired.due_date && desired.due_date.length===10);
+        const expected=old ? {title:old.title,desc:old.desc,completed:old.completed,due_date:old.due_date,priority:old.priority,
+          ...(old.all_day == null ? {} : {all_day:old.all_day})} : undefined;
+        const body=JSON.stringify(remove ? {expected} : {...desired,all_day:allDay,list_title:list,expected});
         const res=await this.callBridge(path,{method:remove?'DELETE':old?'PATCH':'POST',body});
         if(!res.ok && !(remove && res.status===404)) {
           if(res.status===409 || res.status===403) dispatched=false;

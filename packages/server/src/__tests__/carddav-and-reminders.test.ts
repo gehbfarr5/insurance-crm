@@ -249,7 +249,8 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
       const method = (init?.method ?? 'GET').toUpperCase();
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
 
-      if (url.endsWith('/health') && method === 'GET') {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.pathname === '/health' && method === 'GET') {
         return new Response(
           JSON.stringify({
             status: 'ok',
@@ -265,7 +266,7 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
           { status: 200 },
         );
       }
-      if (url.endsWith('/lists') && method === 'GET') {
+      if (parsedUrl.pathname === '/lists' && method === 'GET') {
         return new Response(
           JSON.stringify({
             engine: 'pyicloud-cloudkit',
@@ -345,9 +346,57 @@ describe('Direct CardDAV & PyiCloud Reminders Unlocked Integration', () => {
       expect(statusRes.statusCode).toBe(200);
       const statusBody = statusRes.json();
       expect(statusBody.configured).toBe(true);
+      expect(statusBody.ok).toBe(true);
       expect(statusBody.bridge.write_enabled).toBe(true);
       expect(statusBody.contacts.contacts_write_enabled).toBe(true);
       expect(statusBody.contacts.carddav_connected).toBe(true);
+
+      // Degraded reminders bridge keeps bridge diagnostics and independent contacts status intact.
+      let degradedListsCalled = false;
+      const degradedHandle = await buildApp({
+        storage: 'memory',
+        cardDav: new InMemoryMockCardDavTransport(),
+        icloudContactsWriteEnabled: true,
+        icloudRemindersWriteEnabled: true,
+        remindersBridgeUrl: 'http://127.0.0.1:18768',
+        remindersBridgeToken: 'test-bridge-token',
+        remindersFetch: async (input) => {
+          const u = new URL(String(input));
+          if (u.pathname === '/health') {
+            return Response.json({
+              status: 'degraded',
+              engine: 'pyicloud-cloudkit',
+              authenticated: false,
+              trusted: false,
+              active_lists_count: 0,
+              write_enabled: true,
+              error: '2FA session expired',
+            });
+          }
+          if (u.pathname === '/lists') {
+            degradedListsCalled = true;
+            return Response.json({ error: 'UPSTREAM_ERROR' }, { status: 502 });
+          }
+          return Response.json({ error: 'NOT_FOUND' }, { status: 404 });
+        },
+        authMode: 'bearer',
+        agentKeys: { human_web: 'degraded-key' },
+      });
+      try {
+        const degradedRes = await degradedHandle.app.inject({
+          method: 'GET',
+          url: '/api/v1/sync/reminders/status',
+          headers: { authorization: 'Bearer degraded-key' },
+        });
+        expect(degradedRes.statusCode).toBe(502);
+        const degradedBody = degradedRes.json();
+        expect(degradedBody.ok).toBe(false);
+        expect(degradedBody.bridge).toMatchObject({ status: 'degraded', authenticated: false, error: '2FA session expired' });
+        expect(degradedBody.contacts).toMatchObject({ contacts_write_enabled: true, carddav_connected: true });
+        expect(degradedListsCalled).toBe(false);
+      } finally {
+        await degradedHandle.close();
+      }
 
       // A missing pre-existing binding is reported. A routine retry cannot recreate it.
       const missing = await handle.app.inject({method:'POST',url:'/api/v1/sync/icloud/apply',

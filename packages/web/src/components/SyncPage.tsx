@@ -2,6 +2,7 @@ import type { KjgxWritebackJob } from '@insurance-crm/shared';
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ContactPreview, previewKey, reminderSummary } from '../lib/contact-preview.js';
+import { beijingTime } from '../lib/campaign-workflow.js';
 import { type IcloudPreviewItem, type SyncStatusResponse, api } from '../api.js';
 import { btn, btnPrimary, chipCls, inputCls } from '../lib/ui.js';
 
@@ -218,7 +219,15 @@ function showField(value: unknown) {
   return value == null || value === '' ? '空' : String(value);
 }
 
-function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; onToast: (m: string) => void }) {
+function ContactsSection({
+  sync,
+  onToast,
+  onChanged,
+}: {
+  sync: SyncStatusResponse | null;
+  onToast: (m: string) => void;
+  onChanged: () => void;
+}) {
   const [preset, setPreset] = useState<Preset>('hnw');
   const [query, setQuery] = useState('');
   const [offset, setOffset] = useState(0);
@@ -278,14 +287,17 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
     try {
       const res = await api.applyIcloudSync({ customer_ids: ids, create_missing: true, limit: ids.length,
         approved_previews:approved });
+      const created = new Set(res.created_customers ?? []);
+      const updatedCount = res.pushed_customers.filter((id) => !created.has(id)).length;
       const missing = (res as typeof res & {unlinked_customers?:string[]}).unlinked_customers?.length ?? 0;
       const held = (res.skipped_unmatched?.length ?? 0) + missing;
       const conflicts = Math.max(res.created_conflicts.length,
         (items ?? []).filter(i=>ids.includes(i.customer_id)).reduce((n,i)=>n+i.diff.conflicts.length,0));
       const info = res.mode === 'dry_snapshot' ? '仅预览，未执行通讯录写入。'
-        : `新建 ${res.created_customers?.length ?? 0}，更新 ${res.pushed_customers.length}，回拉 ${res.pulled_customers.length}。待核对字段 ${conflicts}，跳过或失联 ${held}。`;
+        : `新建 ${created.size}，更新 ${updatedCount}，回拉 ${res.pulled_customers.length}。待核对字段 ${conflicts}，跳过或失联 ${held}。`;
       setFeedback(info);
       onToast(info);
+      onChanged();
     } catch (err) {
       const info = '提交未全部核实，请检查原件和写入日志，勿直接重发。' + (err instanceof Error ? err.message : String(err));
       setFeedback(info);
@@ -442,11 +454,23 @@ function ContactsSection({ sync, onToast }: { sync: SyncStatusResponse | null; o
   );
 }
 
-function RemindersSection({ sync, onToast }: { sync: SyncStatusResponse | null; onToast: (m: string) => void }) {
+function RemindersSection({
+  sync,
+  onToast,
+  onChanged,
+}: {
+  sync: SyncStatusResponse | null;
+  onToast: (m: string) => void;
+  onChanged: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const auto = sync?.auto_sync;
   const [message, setMessage] = useState('');
   const working = useRef(false);
+  const workList = sync?.active_lists?.find((l) => l.title === '工作待办 Work');
+  const bridgeError = sync?.ok === false || !sync?.bridge?.authenticated
+    ? sync?.error || sync?.bridge?.error || ''
+    : '';
   return (
     <Section
       title="iPhone 提醒事项"
@@ -464,6 +488,7 @@ function RemindersSection({ sync, onToast }: { sync: SyncStatusResponse | null; 
               const r = await api.syncRemindersNow();
               setMessage(reminderSummary(r));
               onToast(reminderSummary(r));
+              onChanged();
             } catch (err) {
               const info = '提醒同步未核实。' + (err instanceof Error ? err.message : String(err));
               setMessage(info);
@@ -480,10 +505,12 @@ function RemindersSection({ sync, onToast }: { sync: SyncStatusResponse | null; 
       }
     >
       <p className="text-[color:var(--muted-foreground)]">
-        {sync?.bridge?.authenticated ? '已连接 iCloud 提醒事项' : '未连接 iCloud 提醒事项'}
+        {sync?.bridge?.authenticated && sync.ok !== false ? '已连接 iCloud 提醒事项' : '未连接 iCloud 提醒事项'}
+        {workList && ` · 工作待办未完成 ${workList.count} 项${workList.count_source === 'metadata_fallback' ? '（元数据回退，待核对）' : ''}`}
         {auto?.enabled && `，每 ${Math.max(1, Math.round(auto.interval_sec / 60))} 分钟自动双向同步`}
-        {auto?.last_run_at && `（上次 ${auto.last_run_at.slice(11, 16)} UTC）`}
+        {auto?.last_run_at && `（上次 ${beijingTime(auto.last_run_at)} 北京）`}
       </p>
+      {bridgeError && <p role="status" className="mt-2 break-words text-[color:var(--warning)]">提醒桥接异常 · {bridgeError}</p>}
       {message && <p role="status" className="mt-2 break-words">{message}</p>}
       {Boolean(auto?.last_result?.errors?.length) && <details className="mt-2">
         <summary>上次自动同步有 {auto?.last_result?.errors.length} 项待核对</summary>
@@ -507,8 +534,8 @@ export function SyncPage({
   return (
     <>
       {(section === 'all' || section === 'kjgx') && <JobsSection onToast={onToast} onChanged={onChanged} />}
-      {(section === 'all' || section === 'contacts') && <ContactsSection sync={sync} onToast={onToast} />}
-      {(section === 'all' || section === 'reminders') && <RemindersSection sync={sync} onToast={onToast} />}
+      {(section === 'all' || section === 'contacts') && <ContactsSection sync={sync} onToast={onToast} onChanged={onChanged} />}
+      {(section === 'all' || section === 'reminders') && <RemindersSection sync={sync} onToast={onToast} onChanged={onChanged} />}
     </>
   );
 }

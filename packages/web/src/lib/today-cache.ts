@@ -275,7 +275,10 @@ export function affectedTodayParts(path: string, method: string): TodayPart[] {
   if (/^family-card\/(commit|readback)$/.test(route)) return ['recentWork'];
   if (/^assistant\/proposals\/[^/]+\/confirm$/.test(route)) return ['campaigns', 'tasks', 'memos', 'reminders', 'recentWork'];
   if (/^intake\/(confirm|[^/]+\/reconcile)$/.test(route)) return todayParts;
+  if (/^apple-deliveries\/[^/]+\/(reconcile|retry)$/.test(route)) return todayParts;
   if (/^sync\/reminders\/(sync|shortcut-ack)$/.test(route)) return ['reminders', 'tasks', 'recentWork'];
+  if (route === 'sync/icloud/apply') return ['reminders', 'tasks', 'recentWork'];
+  if (/^sync\/conflicts\/[^/]+\/resolve$/.test(route)) return ['recentWork'];
   if (route === 'screenings') return ['recentWork'];
   if (/^memos(?:\/|$)/.test(route)) return ['memos', 'recentWork'];
   if (/^followups(?:\/|$)/.test(route)) return ['tasks', 'reminders', 'recentWork'];

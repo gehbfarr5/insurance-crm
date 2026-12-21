@@ -9,7 +9,7 @@ const headers = { authorization: 'Bearer synthetic-reminder-test' };
 const list = '工作待办 Work';
 
 async function setup() {
-  type Reminder = { id: string; title: string; desc: string; due_date: string | null; priority: number; completed: boolean };
+  type Reminder = { id: string; title: string; desc: string; due_date: string | null; all_day?: boolean; priority: number; completed: boolean };
   const records = new Map<string, Reminder>();
   let writes = 0;
   const mock: typeof fetch = async (input, init) => {
@@ -20,8 +20,11 @@ async function setup() {
     }
     const body = JSON.parse(String(init?.body)) as Reminder & {expected?:Partial<Reminder>};
     if (method === 'POST' && url.pathname === '/reminders') {
+      const due = body.all_day && body.due_date && body.due_date.length === 10
+        ? body.due_date + 'T00:00:00+00:00'
+        : body.due_date;
       const row = {id:`fixture-${randomUUID()}`,title:body.title,desc:body.desc,
-        due_date:body.due_date,priority:body.priority,completed:body.completed};
+        due_date:due,all_day:body.all_day,priority:body.priority,completed:body.completed};
       records.set(row.id,row);
       writes += 1;
       return Response.json(row,{status:201});
@@ -30,9 +33,15 @@ async function setup() {
       const row = records.get(url.pathname.split('/').at(-1)!);
       if (!row) return Response.json({error:'NOT_FOUND'},{status:404});
       for (const [key,value] of Object.entries(body.expected ?? {})) {
-        if (row[key as keyof Reminder] !== value) return Response.json({error:'VERSION_CONFLICT'},{status:409});
+        const current = key === 'due_date' && row.all_day && typeof value === 'string' && value.length === 10
+          ? row.due_date?.slice(0, 10) ?? null
+          : row[key as keyof Reminder];
+        if (current !== value) return Response.json({error:'VERSION_CONFLICT'},{status:409});
       }
-      Object.assign(row,{title:body.title,desc:body.desc,completed:body.completed,priority:body.priority,due_date:body.due_date});
+      const due = body.all_day && body.due_date && body.due_date.length === 10
+        ? body.due_date + 'T00:00:00+00:00'
+        : body.due_date;
+      Object.assign(row,{title:body.title,desc:body.desc,completed:body.completed,priority:body.priority,due_date:due,all_day:body.all_day});
       writes += 1;
       return Response.json(row);
     }
@@ -115,6 +124,41 @@ describe('linked iCloud reminder consistency', () => {
       expect(await sync()).toMatchObject({ok:false,updated:0});
       expect(await h.store.getFollowup(followup.id)).toMatchObject({status:'done',sync_state:'unlinked',icloud_reminder_id:remote.id});
       expect(writes()).toBe(1);
+    } finally { await close(); }
+  });
+
+  it('syncs date-only all_day followups cleanly without false readback or conflict mismatches', async () => {
+    const {h,sync,records,customer,close} = await setup();
+    try {
+      const res = await h.app.inject({
+        method: 'POST',
+        url: '/api/v1/followups',
+        headers,
+        payload: {
+          customer_id: customer.id,
+          title: '全天日期回访',
+          due_at: '2026-12-25',
+          priority: 'medium',
+        },
+      });
+      expect(res.statusCode).toBe(201);
+      const saved = await h.store.getFollowup(res.json().id);
+      expect(saved.due_at).toBe('2026-12-25');
+      expect(saved.sync_state).toBe('in_sync');
+      const remote = records.get(saved.icloud_reminder_id!)!;
+      expect(remote.all_day).toBe(true);
+      expect(remote.due_date).toBe('2026-12-25T00:00:00+00:00');
+      expect(await sync()).toMatchObject({ ok: true, pushed: 0, updated: 0, errors: [] });
+      expect((await h.store.getFollowup(saved.id)).sync_state).toBe('in_sync');
+
+      // Completing on iPhone pulls completion cleanly on the all-day reminder and allows cleanup.
+      remote.completed = true;
+      expect(await sync()).toMatchObject({ ok: true, updated: 0, pulled_completed: 1, errors: [] });
+      expect(await h.store.getFollowup(saved.id)).toMatchObject({
+        due_at: '2026-12-25',
+        status: 'done',
+        sync_state: 'in_sync',
+      });
     } finally { await close(); }
   });
 });

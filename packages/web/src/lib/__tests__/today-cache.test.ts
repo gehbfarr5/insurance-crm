@@ -29,6 +29,12 @@ it('refreshes recent work only after family card creation or confirmed readback'
   for (const path of ['recognize','check']) expect(affectedTodayParts('api/v1/family-card/'+path,'POST')).toEqual([]);
   for (const path of ['commit','readback']) expect(affectedTodayParts('api/v1/family-card/'+path,'POST')).toEqual(['recentWork']);
 });
+it('invalidates cached views after iCloud sync, conflict resolution and delivery reconciliation',()=>{
+  expect(affectedTodayParts('api/v1/sync/icloud/apply','POST')).toEqual(['reminders','tasks','recentWork']);
+  expect(affectedTodayParts('api/v1/sync/conflicts/abc/resolve','POST')).toEqual(['recentWork']);
+  expect(affectedTodayParts('api/v1/apple-deliveries/abc/reconcile','POST')).toContain('calendar');
+  expect(affectedTodayParts('api/v1/apple-deliveries/abc/retry','POST')).toContain('reminders');
+});
 const now = () => new Date().toISOString();
 const monday = '2026-12-07',
   tuesday = '2026-12-08',
