@@ -9,6 +9,7 @@ import {
   flushPendingToasts,
   hoverToast,
   subscribeToasts,
+  triggerToastAction,
   type ToastEntry,
   undoToast,
 } from '../lib/toast-bus.js';
@@ -116,6 +117,24 @@ export function BottomToastHost() {
                     ))}
                   </span>
                 )}
+                {it.actions && it.actions.length > 0 && (
+                  <span className="ml-auto flex flex-wrap items-center gap-1.5">
+                    {it.actions.map((act, idx) => (
+                      <button
+                        key={act.label}
+                        type="button"
+                        onClick={() => triggerToastAction(it.id, idx)}
+                        className={
+                          act.primary
+                            ? 'touch-action inline-flex h-7 cursor-pointer items-center rounded-md bg-[var(--primary)] px-2.5 text-[13px] font-medium text-[color:var(--primary-foreground)] transition-opacity hover:opacity-90'
+                            : 'touch-action inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--btn-border)] bg-[var(--btn-bg)] px-2.5 text-[13px] text-[color:var(--btn-fg)] transition-colors hover:bg-[var(--btn-hover)]'
+                        }
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </span>
+                )}
                 {it.onUndo && (
                   <button
                     type="button"
@@ -125,6 +144,16 @@ export function BottomToastHost() {
                   >
                     <Undo2 className="size-3.5" />
                     {it.undoLabel ?? '撤销'}
+                  </button>
+                )}
+                {it.onDismiss && (
+                  <button
+                    type="button"
+                    onClick={() => dismissToast(it.id, true)}
+                    aria-label={it.dismissLabel ?? '关闭'}
+                    className="touch-icon-hit grid size-7 cursor-pointer place-items-center rounded-md text-[color:var(--muted-foreground)] hover:bg-[var(--secondary)]"
+                  >
+                    <X className="size-3.5" />
                   </button>
                 )}
               </div>

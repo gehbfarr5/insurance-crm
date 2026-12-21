@@ -33,6 +33,7 @@ export interface CallDraft {
   origin?:DeskLocation;
   cursor?:{index:number;previousId?:string;nextId?:string;originalPosition?:number};
   replyChanged?:boolean;
+  fromDial?:boolean;
 }
 export const callStorageKey='crm.v1.pendingCall';
 export const deskStorageKey='crm.v2.lastDesk';
@@ -45,6 +46,35 @@ export function newCall(c:PersonRef|null, outcome:CallOutcome|''='', origin?:Des
 export function isAppointmentDraft(d:CallDraft) {
   return !!d.appointment || (!d.interactionId && !d.pending && (d.appointmentDraft===true || isFutureCall(d.occurred)));
 }
+/** True when the draft carries any user-selected outcome, notes, links, appointment, or in-flight receipt. */
+export function hasCallDraftContent(d:CallDraft) {
+  return Boolean(
+    d.pending ||
+    d.appointment ||
+    d.interactionId ||
+    d.outcome ||
+    d.summary.trim() ||
+    d.annotation?.trim() ||
+    d.reason?.trim() ||
+    d.members?.length ||
+    d.next ||
+    isAppointmentDraft(d),
+  );
+}
+/** True when the draft holds substantive work or an in-flight receipt that should block starting a new call for the same customer. */
+export function isBlockingCallDraft(d:CallDraft) {
+  return Boolean(
+    d.pending ||
+    d.appointment ||
+    d.interactionId ||
+    d.summary.trim() ||
+    d.annotation?.trim() ||
+    d.reason?.trim() ||
+    d.members?.length ||
+    d.next ||
+    isAppointmentDraft(d),
+  );
+}
 export function changeCall(d:CallDraft, value:Partial<CallDraft>):CallDraft {
   if(d.pending || d.verified) return d;
   const changedPerson='person' in value && (value.person?.id!==d.person?.id || value.person?.phone!==d.person?.phone);
@@ -56,7 +86,7 @@ export function changeCall(d:CallDraft, value:Partial<CallDraft>):CallDraft {
   const reset=changedTime || changedMatch ? {interactionId:undefined,annotation:undefined,annotationId:undefined,annotated:false,
     ...(isAppointmentDraft(d) && value.occurred && !isFutureCall(value.occurred) ? {outcome:'' as const} : {}),
     appointmentDraft:!value.interactionId && !!value.occurred && isFutureCall(value.occurred)} : {};
-  return {...d,...reset,...value,requestId:undefined};
+  return {...d,...reset,...value,fromDial:undefined,requestId:undefined};
 }
 export function decodeQueue(raw:string|null):CallDraft[] {
   if (!raw) return [];

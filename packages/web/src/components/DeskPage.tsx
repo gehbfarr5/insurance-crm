@@ -1,13 +1,13 @@
 import { phoneRestriction } from '@insurance-crm/shared';
-import { deskStorageKey, isAppointmentDraft, saveOrigin, type CallDraft } from '../lib/call-queue.js';
+import { deskStorageKey, hasCallDraftContent, isAppointmentDraft, saveOrigin, type CallDraft } from '../lib/call-queue.js';
 import { beijingTime } from '../lib/campaign-workflow.js';
 import { customerNumber } from '../lib/customer-identity.js';
 import type { CallProgress } from '../lib/useCallQueue.js';
-import { batchKey, directDial, readAnchor, readAnchorPosition, rememberAnchor, markProgress, readProgress, rowState, nextRow } from '../lib/desk-progress.js';
+import { batchKey, directDial, readAnchor, readAnchorPosition, rememberAnchor, markProgress, readProgress, rowState, nextRow, nextCustomerAfterDelete } from '../lib/desk-progress.js';
 import { DeskBatch } from './DeskBatch.js';
 import { NewCustomer } from './NewCustomer.js';
 import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type DeskResponse, type FollowupView } from '@insurance-crm/shared';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiUnauthorizedError, type Customer360Response, type SyncStatusResponse, api, req } from '../api.js';
 import { DEFAULT_FILTERS, type DeskFilters, deskEmptyState, saveFilters, toDeskParams } from '../lib/desk-filters.js';
@@ -25,7 +25,7 @@ import { FilterBar } from './FilterBar.js';
 
 const PAGE_SIZE = 50;
 export function DeskPage({
-  syncStatus, kjgxState, callDrafts, onResume, progress, onProgressHandled, onStepCustomer,
+  syncStatus, kjgxState, callDrafts, onResume, onDismissDraft, onDiscardCustomerDrafts, progress, onProgressHandled, onStepCustomer,
   location, listRef, onListReady, customerId, onCustomer, onCloseCustomer, onListChange, onScreening,
   entryId, standalone, profileDrafts, backToLive,
   onToast,
@@ -33,14 +33,16 @@ export function DeskPage({
 }: {
   callDrafts: CallDraft[];
   onResume: (d:CallDraft)=>void;
+  onDismissDraft?: (id:string)=>void;
+  onDiscardCustomerDrafts?: (customerId:string)=>void;
   progress: CallProgress|null;
   onProgressHandled:(progress:CallProgress)=>void;
-  onStepCustomer:(id:string|null)=>void;
+  onStepCustomer:(id:string|null,nextList?:DeskLocation)=>void;
   location: DeskLocation;
   listRef: RefObject<HTMLDivElement | null>;
   onListReady: () => void;
   customerId: string | null;
-  onCustomer: (id: string, fromRow?: boolean) => void;
+  onCustomer: (id: string, fromRow?: boolean, targetList?: DeskLocation) => void;
   onCloseCustomer: () => void;
   onListChange: (location: DeskLocation) => void;
   onScreening: (item: DeskLocation['screening']) => void;
@@ -313,28 +315,72 @@ export function DeskPage({
     [updateCustomerField],
   );
 
+  const liveRef = useRef({ active, customerId, location, onStepCustomer, onCustomer, onDiscardCustomerDrafts, onToast });
+  liveRef.current = { active, customerId, location, onStepCustomer, onCustomer, onDiscardCustomerDrafts, onToast };
+
   const deleteCustomer = useCallback(
     (c: DeskCustomer) => {
-      const restore=()=>{
-        setHide(curr=>{const next=new Set(curr);next.delete(c.id);return next});
-        setReloadKey(k=>k+1);
-      };
-      onCloseCustomer();
-      setHide(curr=>new Set(curr).add(c.id));
+      const wasDetailOpen = Boolean(customerId === c.id && active);
+      const wasStandalone = standalone;
+      const originLocation = location;
+      if (wasDetailOpen) {
+        const nav = nextCustomerAfterDelete(visible, c.id, offset, PAGE_SIZE, total, standalone);
+        if (nav.kind === 'customer') {
+          selectRow(nav.customer);
+          setSelected(nav.customer);
+          wantedFocus.current = nav.customer.id;
+          onStepCustomer(nav.customer.id);
+        } else if (nav.kind === 'page') {
+          movePage(nav.direction, false);
+        } else {
+          onCloseCustomer();
+        }
+      }
+      setHide(curr => new Set(curr).add(c.id));
       pushToast({
-        text:'即将删除客户「'+c.name+'」',
-        durationMs:5000,
-        onUndo:restore,
-        onExpire:()=>{
-          void api.getCustomer360(c.id).then(detail=>{
-            if(detail.customer.version!==c.version || detail.followups.some(f=>f.status==='open'))
+        id: 'delete-customer:' + c.id,
+        text: '即将删除客户「' + c.name + '」',
+        durationMs: 5000,
+        onUndo: () => {
+          setHide(curr => { const next = new Set(curr); next.delete(c.id); return next; });
+          if (wasDetailOpen) {
+            const live = liveRef.current;
+            pageStep.current = null;
+            setSelected(c);
+            rememberAnchor(originLocation, c.id, c.original_position);
+            setAnchor(c.id);
+            wantedFocus.current = c.id;
+            if (!wasStandalone && live.active && live.customerId !== null) {
+              live.onStepCustomer(
+                c.id,
+                live.location.offset !== originLocation.offset ? originLocation : undefined,
+              );
+            } else {
+              live.onCustomer(c.id, !wasStandalone, !wasStandalone ? originLocation : undefined);
+            }
+          }
+        },
+        onExpire: () => {
+          void api.getCustomer360(c.id).then(detail => {
+            if (detail.customer.version !== c.version || detail.followups.some(f => f.status === 'open'))
               throw new Error('客户资料已变更或仍有未完成的待办，请核对后再删除。');
             return api.deleteCustomer(c.id);
-          }).then(()=>{onToast('已删除客户记录。');restore()})
-            .catch(err=>{restore();onToast(err instanceof Error?err.message:'删除客户失败')});
+          }).then(() => {
+            setItems(curr => curr.filter(x => x.id !== c.id));
+            setHide(curr => { const next = new Set(curr); next.delete(c.id); return next; });
+            liveRef.current.onDiscardCustomerDrafts?.(c.id);
+            liveRef.current.onToast('已删除客户记录。');
+            setReloadKey(k => k + 1);
+          }).catch(err => {
+            setHide(curr => { const next = new Set(curr); next.delete(c.id); return next; });
+            setReloadKey(k => k + 1);
+            liveRef.current.onToast(err instanceof Error ? err.message : '删除客户失败');
+          });
         },
       });
-    },[onCloseCustomer,onToast]);
+    },
+    [active, customerId, location, offset, onCloseCustomer, onStepCustomer, standalone, total, visible],
+  );
   const unavailable=snapshot && listReady && original ? original.unavailable : [];
   function continueAfter(position:number) {
     const target=visible.find(c=>(c.original_position??0)>position && directDial(c) && !states.get(c.id));
@@ -488,14 +534,17 @@ export function DeskPage({
             </details>}
             <button className={btn} onClick={()=>setNewCustomer(true)}>新建客户</button>
             <button className="touch-action crm-control crm-control--primary" onClick={()=>onCall(null)}>记通话</button></div></div>
-        {callDrafts.length>0&&<div className="v2-drafts" aria-label="通话和预约草稿"><span>待处理 {callDrafts.length}</span>
+        {(()=>{const visibleDrafts=callDrafts.filter(d=>!d.fromDial||hasCallDraftContent(d));return visibleDrafts.length>0&&<div className="v2-drafts" aria-label="通话和预约草稿"><span>待处理 {visibleDrafts.length}</span>
           <div className="v2-call-drafts">
-            {callDrafts.map(d=><button key={d.id} className={btn} onClick={()=>onResume(d)}>
-              <span>{d.person?.name??'待选客户'}{d.person && ' · '+customerNumber(d.person.id)} · {isAppointmentDraft(d)?'拟预约':d.pending?'待核对':'待补录'}</span>
-              <span className="whitespace-nowrap">{beijingTime(d.occurred)} 北京</span>
-            </button>)}
+            {visibleDrafts.map(d=><span key={d.id} className="v2-call-draft-chip">
+              <button type="button" className={btn} onClick={()=>onResume(d)}>
+                <span>{d.person?.name??'待选客户'}{d.person && ' · '+customerNumber(d.person.id)} · {isAppointmentDraft(d)?'拟预约':d.pending?'待核对':'待补录'}</span>
+                <span className="whitespace-nowrap">{beijingTime(d.occurred)} 北京</span>
+              </button>
+              {!d.pending && onDismissDraft && <button type="button" className="v2-draft-dismiss" aria-label={'放弃 '+(d.person?.name??'未命名')+' 草稿'} onClick={()=>onDismissDraft(d.id)}><X size={13}/></button>}
+            </span>)}
           </div>
-        </div>}
+        </div>})()}
         {!snapshot && (mobile ? [filterBar, counts] : [counts, filterBar])}
         <SavedScreenings current={snapshot} backToLive={backToLive} filters={filters} total={ready ? total : undefined}
           selectionKey={ready && !snapshot ? loaded?.key ?? null : null}

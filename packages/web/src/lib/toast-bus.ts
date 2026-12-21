@@ -1,6 +1,12 @@
 import type { DeskCustomer } from '@insurance-crm/shared';
 import type { QuickOutcome } from '../components/DeskTable.js';
 
+export interface ToastAction {
+  label: string;
+  primary?: boolean;
+  onClick: () => void;
+}
+
 export interface ToastEntry {
   id: string;
   text: string;
@@ -10,6 +16,9 @@ export interface ToastEntry {
   undoLabel?: string;
   undoDescription?: string;
   onUndo?: () => void;
+  actions?: readonly ToastAction[];
+  dismissLabel?: string;
+  onDismiss?: () => void;
   reasonChips?: readonly string[];
   onReason?: (reason: string) => void;
   onExpire?: () => void;
@@ -78,10 +87,22 @@ export function undoToast(id: string) {
   item.onUndo?.();
 }
 
-export function dismissToast(id: string) {
+export function dismissToast(id: string, notifyDismiss = false) {
+  const item = entries.get(id);
   clearTimer(id);
   entries.delete(id);
   emit();
+  if (notifyDismiss) item?.onDismiss?.();
+}
+
+export function triggerToastAction(id: string, index: number) {
+  const item = entries.get(id);
+  const action = item?.actions?.[index];
+  if (!item || !action) return;
+  clearTimer(id);
+  entries.delete(id);
+  emit();
+  action.onClick();
 }
 
 export function chooseToastReason(id: string, reason: string) {

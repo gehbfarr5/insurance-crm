@@ -26,8 +26,32 @@ export function directDial(c:DeskCustomer) {
   return !phoneRestriction(c) && !c.phone_review;
 }
 export function rowState(c:DeskCustomer,progress:ProgressMap[string]|undefined,drafts:CallDraft[]){
-  const old=drafts.find(r=>r.person?.id===c.id);
+  const old=drafts.find(r=>r.person?.id===c.id && (!r.fromDial || r.pending || r.outcome || r.summary.trim() || r.members?.length || r.next || isAppointmentDraft(r)));
   return old?(old.pending?'待核对':isAppointmentDraft(old)?'拟预约':'待补录'):progress?.[c.id]??(phoneRestriction(c)?'不可拨':c.phone_review?'待核号':'');
+}
+export type DeleteNavigation =
+  | { kind: 'customer'; customer: DeskCustomer }
+  | { kind: 'page'; direction: 1 | -1 }
+  | { kind: 'close' };
+
+export function nextCustomerAfterDelete(
+  visible: DeskCustomer[],
+  deletedId: string,
+  offset: number,
+  pageSize: number,
+  total: number,
+  standalone: boolean,
+): DeleteNavigation {
+  if (standalone) return { kind: 'close' };
+  const idx = visible.findIndex(c => c.id === deletedId);
+  if (idx < 0) return { kind: 'close' };
+  const next = visible[idx + 1];
+  if (next) return { kind: 'customer', customer: next };
+  if (offset + pageSize < total) return { kind: 'page', direction: 1 };
+  const prev = visible[idx - 1];
+  if (prev) return { kind: 'customer', customer: prev };
+  if (offset > 0) return { kind: 'page', direction: -1 };
+  return { kind: 'close' };
 }
 export function nextRow(
   items:DeskCustomer[], afterId:string, progress:ProgressMap[string]|undefined,

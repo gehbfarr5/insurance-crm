@@ -15,7 +15,7 @@ import { plannedTime, sameDeadline, timeFields } from '../lib/task-workflow.js';
 import { TaskDateFields } from './TaskSchedule.js';
 import { eventKey, eventTime } from '../lib/today-date.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
-import { callLabels, changeCall, followupRequest, fortnight, isAppointmentDraft, replies, type CallDraft, type CallOutcome, type Reply } from '../lib/call-queue.js';
+import { callLabels, changeCall, followupRequest, fortnight, hasCallDraftContent, isAppointmentDraft, replies, type CallDraft, type CallOutcome, type Reply } from '../lib/call-queue.js';
 import { CustomerPicker, type PersonRef } from './CustomerPicker.js';
 
 type Candidate = Pick<Interaction,'id'|'occurred_at'|'outcome'>;
@@ -50,10 +50,12 @@ function Dates(){
 
 export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
   draft:CallDraft;onChange:(d:CallDraft)=>void;
-  onClose:(d:CallDraft,next?:boolean,skip?:boolean)=>void;
+  onClose:(d:CallDraft,next?:boolean,skip?:boolean,silentDiscard?:boolean)=>void;
   onSaved:()=>void;
 }){
-  const {ref}=useDialogControl(true,()=>onClose(d));
+  const hasContent=hasCallDraftContent(d);
+  const dismiss=()=>onClose(d,false,false,!hasContent);
+  const {ref}=useDialogControl(true,dismiss);
   const [error,setError]=useState('');
   const [candidates,setCandidates]=useState<Candidate[]>([]);
   const [dates,setDates]=useState(false);
@@ -255,7 +257,7 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
     <div className="crm-modal-inner">
       <div className="flex items-center justify-between gap-3">
         <h2>{heading}</h2>
-        <button type="button" className={btn} aria-label={future?'收起并稍后核对预约':'收起并稍后补录'} onClick={()=>onClose(d)}><X size={15}/></button>
+        <button type="button" className={btn} aria-label={future?'收起并稍后核对预约':hasContent?'收起并稍后补录':'关闭'} onClick={dismiss}><X size={15}/></button>
       </div>
       <fieldset disabled={locked} className="crm-fields">
         {isOpen?<strong>{d.person?.name} · {identityHint(personId,d.person?.phone)} · 已选原通话</strong>:<CustomerPicker person={d.person} onChange={person=>patch({person})}/>}

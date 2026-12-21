@@ -4,7 +4,7 @@ import { AgentProposalReview, isClosed, sourceLabel, statusLabels } from './Agen
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { AppleDeliveryList, ImportStagingItem, KjgxWritebackJob, SyncConflict } from '@insurance-crm/shared';
 import { req, type KjgxWorkerStatusResponse, type SyncStatusResponse } from '../api.js';
-import { type CallDraft, callLabels, isAppointmentDraft } from '../lib/call-queue.js';
+import { type CallDraft, callLabels, hasCallDraftContent, isAppointmentDraft } from '../lib/call-queue.js';
 import { identityHint } from '../lib/customer-identity.js';
 import { beijingTime } from '../lib/campaign-workflow.js';
 import { type GoogleStatus } from '../lib/connection-status.js';
@@ -20,6 +20,7 @@ interface Props {
   positions?:Map<string,InboxPosition>;
   callDrafts: CallDraft[];
   onResume: (draft:CallDraft)=>void;
+  onDismissDraft?: (id:string)=>void;
   onChanged: ()=>void;
   onToast: (message:string)=>void;
   onSettings: ()=>void;
@@ -211,7 +212,7 @@ export function ConflictRecord({row,onCustomer,onSettings,sourceRef,...controls}
   </RecordRow>;
 }
 
-export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onChanged,onToast,onSettings,onCustomer,entryId,positions}:Props) {
+export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onDismissDraft,onChanged,onToast,onSettings,onCustomer,entryId,positions}:Props) {
   // Keep a location in the workspace only. Decisions and row data must be reloaded.
   const saved=entryId ? positions?.get(entryId) : undefined;
   const [group,setGroup]=useState<Group>(saved?.group ?? 'all');
@@ -302,7 +303,7 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onChan
     }
   }
 
-  const calls=unique(callDrafts).filter(d=>!d.verified || d.pending).sort((a,b)=>b.occurred.localeCompare(a.occurred));
+  const calls=unique(callDrafts).filter(d=>(!d.verified || d.pending) && (!d.fromDial || hasCallDraftContent(d))).sort((a,b)=>b.occurred.localeCompare(a.occurred));
   const staging=pendingImports(drafts.data ?? []);
   const open=unique(conflicts.data ?? []).filter(row=>row.status==='open').sort((a,b)=>b.created_at.localeCompare(a.created_at));
   const tasks=pendingJobs(jobs.data ?? []);
@@ -371,7 +372,10 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onChan
             {d.summary && <p className="inbox-note">{d.summary}</p>}
             {d.pending && <p className="inbox-warning">上次提交结果未确认，请核对{booking?'原预约':'原通话'}。</p>}
           </div>
-          <button type="button" className={btn} onClick={()=>onResume(d)}>{d.pending?'核对回执':booking?'继续核对预约':'继续补录'}</button>
+          <div className="inbox-tools">
+            <button type="button" className={btn} onClick={()=>onResume(d)}>{d.pending?'核对回执':booking?'继续核对预约':'继续补录'}</button>
+            {!d.pending && onDismissDraft && <button type="button" className="crm-link" onClick={()=>onDismissDraft(d.id)}>放弃草稿</button>}
+          </div>
         </div>
       })}
     </Section>

@@ -333,7 +333,11 @@ dialog.crm-filter-popover[open]:where(:not([data-closing])) {transform:none;opac
 .v2-drafts{display:flex;align-items:center;gap:9px;overflow:auto;flex:none;padding:7px 14px;font-size:12px;white-space:nowrap;color:var(--muted-foreground);border-bottom:.5px solid var(--card-border)}
 .v2-drafts button{flex:none}
 .v2-call-drafts{display:flex;gap:8px;min-width:0;overflow-x:auto;padding:2px}
-.v2-call-drafts button{max-width:100%;block-size:auto;flex-wrap:wrap;gap:0 8px;justify-content:flex-start;text-align:left;white-space:normal;overflow-wrap:anywhere;padding-block:4px}
+.v2-call-draft-chip{display:inline-flex;align-items:stretch;flex:none;max-width:100%}
+.v2-call-draft-chip>button:first-child{max-width:100%;block-size:auto;flex-wrap:wrap;gap:0 8px;justify-content:flex-start;text-align:left;white-space:normal;overflow-wrap:anywhere;padding-block:4px}
+.v2-call-draft-chip:has(.v2-draft-dismiss)>button:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
+.v2-draft-dismiss{display:inline-grid;place-items:center;min-width:28px;padding:0 6px;border:.5px solid var(--btn-border);border-left:0;border-radius:0 7px 7px 0;background:var(--btn-bg);color:var(--muted-foreground);cursor:pointer}
+.v2-draft-dismiss:hover{background:var(--btn-hover);color:var(--foreground)}
 .v2-columns {position:relative}
 .v2-columns > div{position:absolute;z-index:12;top:calc(100% + 4px);right:0;width:158px;display:grid;padding:6px;border:.5px solid var(--card-border);border-radius:10px;background:var(--background);box-shadow:0 8px 20px #0002}
 .v2-columns label{padding:6px 8px;display:flex;gap:9px;align-items:center;font-weight:400;font-size:13px}

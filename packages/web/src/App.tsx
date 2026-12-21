@@ -41,7 +41,7 @@ const KjgxPanel = lazy(async()=>({default:(await import('./components/KjgxPanel.
 import type { InboxPosition } from './components/ReviewInbox.js';
 import type { ProfileDraft } from './components/CustomerDrawer.js';
 import type { IntakeStart } from './components/IntakePanel.js';
-import { clearDialSession, readLastDesk } from './lib/call-queue.js';
+import { clearDialSession, hasCallDraftContent, readLastDesk } from './lib/call-queue.js';
 import { useCallQueue } from './lib/useCallQueue.js';
 import { useKjgxConnection } from './lib/kjgx.js';
 import { hasTodayCache } from './lib/today-cache.js';
@@ -108,10 +108,11 @@ export function App() {
 
 function Workspace({initialMessage}: {initialMessage: string}) {
   const [auth, setAuth] = useState<'checking' | 'cached' | 'ok' | 'required'>('checking');
-  const { call, callDrafts, progress:callProgress, consumeProgress, resumeCall, startCall, dial, cancelDial, saveCall, closeCall, showCall } = useCallQueue();
+  const { call, callDrafts, progress:callProgress, consumeProgress, resumeCall, startCall, dial, cancelDial, saveCall, closeCall, dismissDraft, discardCustomerDrafts, showCall } = useCallQueue();
+  const actionableDrafts = callDrafts.filter(d => !d.fromDial || hasCallDraftContent(d));
   const [initialDesk] = useState<DeskLocation>(() => call?.origin ?? readLastDesk());
   const { route, entryId, list, previous, fromAction, onListReady, open, replace, back } = useWorkspaceNavigation(
-    call ? { page: 'desk', list: initialDesk, customerId: null } : assistant, cancelDial,
+    (showCall && call) ? { page: 'desk', list: initialDesk, customerId: null } : assistant, cancelDial,
   );
   const { page } = route;
   const cachedOnly = auth === 'cached';
@@ -180,9 +181,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [authFailure, setAuthFailure] = useState('');
   const openTask=(id:string)=>open({page:'today',location:{view:'tasks',detail:{kind:'task',id:'crm:'+id}}});
   const changed = useCallback(() => setRevision((n) => n + 1), []);
-  function customer(id: string, fromRow = false) {
+  function customer(id: string, fromRow = false, targetList?: DeskLocation) {
     if (route.page === 'desk' && route.customerId === id) return;
-    open({ page: 'desk', list: listLocation, customerId: id, standalone: !fromRow });
+    open({ page: 'desk', list: targetList ?? listLocation, customerId: id, standalone: !fromRow });
   }
   function activity(id?: string) {
     if (route.page === 'campaigns' && route.activityId === (id ?? null)) return;
@@ -686,7 +687,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                     disabled={cachedOnly&&['assistant','desk','inbox','campaigns'].includes(key)}
                     aria-current={activeNav===key?'page':undefined} onClick={()=>navigateTo(key,'sidebar')}>
                     <Icon size={16} aria-hidden="true"/><span className="ac-sidebar-label truncate">{title}</span>
-                    {key==='inbox'&&callDrafts.length>0&&<span className="v2-hint" title="本机通话和预约草稿">{callDrafts.length} 待处理</span>}
+                    {key==='inbox'&&actionableDrafts.length>0&&<span className="v2-hint" title="本机通话和预约草稿">{actionableDrafts.length} 待处理</span>}
                     <span className="ac-rail-tip" role="tooltip">{title}</span>
                   </button>)}
                 </nav>
@@ -767,9 +768,9 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onToday={()=>navigateTo('today')}
             onDesk={()=>open({page:'desk', list:lastLiveDesk.current, customerId:null})}
             onNewTask={()=>setTaskOpen(true)}
-            onPending={()=>navigateTo('inbox')} pendingCount={callDrafts.length} onOpenIntake={setIntake} onSaved={changed}/>
+            onPending={()=>navigateTo('inbox')} pendingCount={actionableDrafts.length} onOpenIntake={setIntake} onSaved={changed}/>
         </div>}
-        {currentPage==='inbox'&&<ReviewInbox linkedProposal={linkedProposal} clearLink={setLinkedProposal} entryId={entryId} positions={inboxPositions.current} callDrafts={callDrafts} onResume={resumeCall} onChanged={()=>{changed();void refreshMeta()}}
+        {currentPage==='inbox'&&<ReviewInbox linkedProposal={linkedProposal} clearLink={setLinkedProposal} entryId={entryId} positions={inboxPositions.current} callDrafts={callDrafts} onResume={resumeCall} onDismissDraft={dismissDraft} onChanged={()=>{changed();void refreshMeta()}}
           onToast={toast} onSettings={()=>navigateTo('sync')} onCustomer={customer}/>}
         {(todayActive || todayVisited) && <div hidden={!todayActive}>
           <TodayPage
@@ -820,8 +821,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onCalendar={openCalendar}
             onOpenTask={openTask}
             onCampaign={activity}
-            callDrafts={callDrafts} onResume={resumeCall} progress={callProgress} onProgressHandled={consumeProgress}
-            onStepCustomer={id=>{if(route.page==='desk') replace({...route,customerId:id});}}
+            callDrafts={callDrafts} onResume={resumeCall} onDismissDraft={dismissDraft} onDiscardCustomerDrafts={discardCustomerDrafts} progress={callProgress} onProgressHandled={consumeProgress}
+            onStepCustomer={(id,nextList)=>{if(route.page==='desk') replace({...route,...(nextList?{list:nextList}:{}),customerId:id});}}
             onCall={(c,o,cursor)=>startCall(c,o,cursor ? listLocation : undefined,cursor)}
             onDial={(c,cursor)=>dial(c,cursor ? listLocation : undefined,cursor)} onCancelDial={cancelDial}
             syncStatus={syncStatus}
@@ -849,8 +850,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       </main>
       {!cachedOnly && taskOpen && <TaskPanel onOpenTask={openTask} onChanged={changed} onClose={()=>setTaskOpen(false)}
         onSaved={msg=>{changed();toast(msg)}} onStandalone={(text,item)=>{setTaskOpen(false);setIntake({text,item,provider:"manual"})}}/>}
-      {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={(draft,next,skipped)=>{
-        if(!closeCall(draft,next,skipped) || !next || !draft.origin || !draft.person)return;
+      {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={(draft,next,skipped,silentDiscard)=>{
+        if(!closeCall(draft,next,skipped,silentDiscard) || !next || !draft.origin || !draft.person)return;
         if (standalone && previous?.page === 'desk' && !previous.customerId && previous.list === draft.origin) {
           back(previous);
         } else if (standalone || route.page!=='desk' || route.list!==draft.origin || (route.customerId && route.customerId!==draft.person.id)){
