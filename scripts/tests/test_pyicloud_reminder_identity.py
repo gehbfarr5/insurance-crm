@@ -76,6 +76,32 @@ class ReminderIdentityTests(unittest.TestCase):
         with self.assertRaises(RemindersApiError):
             state.read_identified_reminder(LIST_TITLE, RECORD_ID)
 
+    def test_list_counts_use_live_reminders_when_cloudkit_metadata_is_stale(self):
+        state = bridge.CloudKitRemindersState(bridge.BridgeConfig({}))
+        api = Mock()
+        state._get_api_locked = Mock(return_value=api)
+        api.reminders.lists.return_value = [SimpleNamespace(
+            id=LIST_ID,
+            title=LIST_TITLE,
+            count=0,
+            color="blue",
+            is_group=False,
+            deleted=False,
+        )]
+        api.reminders.list_reminders.return_value = SimpleNamespace(reminders=[
+            SimpleNamespace(completed=False),
+            SimpleNamespace(completed=True),
+        ])
+
+        payload = state.list_lists()
+
+        self.assertEqual(payload["lists"][0]["count"], 1)
+        self.assertEqual(payload["lists"][0]["metadata_count"], 0)
+        self.assertEqual(payload["lists"][0]["total_count"], 2)
+        self.assertEqual(payload["lists"][0]["completed_count"], 1)
+        self.assertEqual(payload["lists"][0]["count_source"], "live")
+        api.reminders.list_reminders.assert_called_once_with(api.reminders.lists.return_value[0], include_completed=True)
+
 
 if __name__ == "__main__":
     unittest.main()

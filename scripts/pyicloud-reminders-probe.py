@@ -292,11 +292,40 @@ def run_probe_lists(apple_id: str, cookie_dir: Path, china_mainland: bool, allow
     try:
         raw_lists = list(api.reminders.lists())
         deleted_skipped = sum(1 for lst in raw_lists if getattr(lst, "deleted", False))
-        active_lists = [
-            {"id": lst.id, "title": lst.title, "count": lst.count, "is_group": bool(lst.is_group)}
-            for lst in raw_lists
-            if not getattr(lst, "deleted", False) and (not allowed_list or lst.title == allowed_list)
-        ]
+        active_lists = []
+        for lst in raw_lists:
+            if getattr(lst, "deleted", False) or (allowed_list and lst.title != allowed_list):
+                continue
+            metadata_count = int(getattr(lst, "count", 0) or 0)
+            count_payload = {
+                "count": metadata_count,
+                "metadata_count": metadata_count,
+                "total_count": None,
+                "completed_count": None,
+                "count_source": "metadata",
+            }
+            if not getattr(lst, "is_group", False):
+                try:
+                    reminders = api.reminders.list_reminders(
+                        lst, include_completed=True
+                    ).reminders
+                    completed_count = sum(bool(rem.completed) for rem in reminders)
+                    count_payload = {
+                        "count": len(reminders) - completed_count,
+                        "metadata_count": metadata_count,
+                        "total_count": len(reminders),
+                        "completed_count": completed_count,
+                        "count_source": "live",
+                    }
+                except Exception as exc:
+                    count_payload["count_source"] = "metadata_fallback"
+                    count_payload["count_error"] = type(exc).__name__
+            active_lists.append({
+                "id": lst.id,
+                "title": lst.title,
+                "is_group": bool(lst.is_group),
+                **count_payload,
+            })
         print(
             json.dumps(
                 {

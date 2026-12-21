@@ -234,16 +234,44 @@ class CloudKitRemindersState:
         with self.lock:
             api = self._get_api_locked()
             raw = list(api.reminders.lists())
-            lists = [
-                {
+            lists = []
+            for lst in raw:
+                if getattr(lst, "deleted", False):
+                    continue
+
+                metadata_count = int(getattr(lst, "count", 0) or 0)
+                count_payload = {
+                    "count": metadata_count,
+                    "metadata_count": metadata_count,
+                    "total_count": None,
+                    "completed_count": None,
+                    "count_source": "metadata",
+                }
+                if not getattr(lst, "is_group", False):
+                    try:
+                        reminders = api.reminders.list_reminders(
+                            lst, include_completed=True
+                        ).reminders
+                        completed_count = sum(bool(rem.completed) for rem in reminders)
+                        count_payload = {
+                            "count": len(reminders) - completed_count,
+                            "metadata_count": metadata_count,
+                            "total_count": len(reminders),
+                            "completed_count": completed_count,
+                            "count_source": "live",
+                        }
+                    except Exception as exc:
+                        # Keep the list discoverable while making a stale or
+                        # unavailable count explicit to callers.
+                        count_payload["count_source"] = "metadata_fallback"
+                        count_payload["count_error"] = type(exc).__name__
+
+                lists.append({
                     "list_id": lst.id,
                     "title": lst.title,
-                    "count": lst.count,
                     "color": getattr(lst, "color", None),
-                }
-                for lst in raw
-                if not getattr(lst, "deleted", False)
-            ]
+                    **count_payload,
+                })
             return {"engine": "pyicloud-cloudkit", "lists": lists}
 
     def list_reminders(self, list_title: str, include_completed: bool) -> tuple[int, dict]:
