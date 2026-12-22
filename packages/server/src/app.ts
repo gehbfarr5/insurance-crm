@@ -98,6 +98,9 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   const vault = opts.vault ?? IdVault.fromEnv();
   const keyMap = parseAgentKeyMap(opts.agentKeys);
   const configuredPilot = process.env.GOOGLE_WRITE_PILOT_JSON?.trim();
+  const googleWriteMode: 'pilot' | 'production' =
+    opts.googleSync?.writeMode ??
+    (process.env.GOOGLE_WRITE_MODE?.trim().toLowerCase() === 'production' ? 'production' : 'pilot');
   const writePilot = googleWritePilotSchema.optional().parse(
     opts.googleSync?.writePilot ?? (configuredPilot ? JSON.parse(configuredPilot) : undefined),
   );
@@ -106,9 +109,17 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     calendar: opts.googleSync?.calendarWriteEnabled === undefined && process.env.GOOGLE_CALENDAR_WRITE_ENABLED === 'true',
     tasks: opts.googleSync?.tasksWriteEnabled === undefined && process.env.GOOGLE_TASKS_WRITE_ENABLED === 'true',
   };
-  for (const channel of ['contacts', 'calendar', 'tasks'] as const) {
-    if (environmentWriteChannels[channel] && !writePilot?.[channel]) {
-      throw new Error(`Google ${channel} 写入开关需要 GOOGLE_WRITE_PILOT_JSON 中对应的试点范围`);
+  const anyEnvironmentGoogleWrite =
+    environmentWriteChannels.contacts || environmentWriteChannels.calendar || environmentWriteChannels.tasks;
+  if (googleWriteMode === 'production') {
+    if (anyEnvironmentGoogleWrite && authMode !== 'bearer') {
+      throw new Error('Google 生产写入模式需要 bearer 鉴权模式');
+    }
+  } else {
+    for (const channel of ['contacts', 'calendar', 'tasks'] as const) {
+      if (environmentWriteChannels[channel] && !writePilot?.[channel]) {
+        throw new Error(`Google ${channel} 写入开关需要 GOOGLE_WRITE_PILOT_JSON 中对应的试点范围`);
+      }
     }
   }
   if (writePilot && (authMode !== 'bearer' || ![...keyMap.values()].includes(writePilot.actorId))) {
@@ -206,6 +217,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     clientGroupName: opts.googleSync?.clientGroupName ?? process.env.GOOGLE_CLIENT_GROUP_NAME,
     contactLookupWithinGroup: opts.googleSync?.contactLookupWithinGroup,
     taskListNames: opts.googleSync?.taskListNames,
+    writeMode: googleWriteMode,
     writePilot,
     fetchImpl: opts.googleSync?.fetchImpl,
   }, googleWriteGuard);

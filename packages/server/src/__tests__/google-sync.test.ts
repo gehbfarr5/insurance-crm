@@ -251,6 +251,44 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     }
   });
 
+  it('requires bearer auth for GOOGLE_WRITE_MODE=production and allows full writes when enabled', async () => {
+    vi.stubEnv('GOOGLE_WRITE_MODE', 'production');
+    vi.stubEnv('GOOGLE_SYNC_ENABLED', 'true');
+    vi.stubEnv('GOOGLE_CONTACTS_WRITE_ENABLED', 'true');
+    vi.stubEnv('GOOGLE_CALENDAR_WRITE_ENABLED', 'true');
+    vi.stubEnv('GOOGLE_TASKS_WRITE_ENABLED', 'true');
+    vi.stubEnv('GOOGLE_WRITE_PILOT_JSON', '');
+    try {
+      await expect(buildApp({ storage: 'memory', authMode: 'dev' })).rejects.toThrow('bearer');
+      const prodHandle = await buildApp({
+        storage: 'memory',
+        authMode: 'bearer',
+        agentKeys: { human_web: 'prod-token' },
+        googleSync: {
+          clientId: 'cid',
+          clientSecret: 'csec',
+          refreshToken: 'rtok',
+          fetchImpl: createMockGoogleFetch(state),
+        },
+      });
+      try {
+        const res = await prodHandle.app.inject({
+          method: 'GET',
+          url: '/api/v1/google/status',
+          headers: { authorization: 'Bearer prod-token' },
+        });
+        expect(res.statusCode).toBe(200);
+        const body = res.json();
+        expect(body.write_mode).toBe('production');
+        expect(body.write_gates).toEqual({ contacts: true, calendar: true, tasks: true });
+      } finally {
+        await prodHandle.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('enforces the same actor, CRM record, and Google destination through MCP and REST', async () => {
     const followupId = '66666666-6666-4666-8666-666666666002';
     const requestId = '6cfe5c17-a513-4615-9769-073b7b4503a6';

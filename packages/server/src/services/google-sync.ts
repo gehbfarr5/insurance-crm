@@ -52,6 +52,7 @@ export interface GoogleSyncOptions {
   clientGroupName?: string;
   contactLookupWithinGroup?: boolean;
   taskListNames?: Readonly<Record<MuseReminderCategory, string>>;
+  writeMode?: 'pilot' | 'production';
   writePilot?: GoogleWritePilot;
   fetchImpl?: typeof fetch;
 }
@@ -220,6 +221,7 @@ export class GoogleSyncService {
   private readonly clientGroupName: string;
   private readonly contactLookupWithinGroup: boolean;
   private readonly taskListNames: Readonly<Record<MuseReminderCategory, string>>;
+  private readonly writeMode: 'pilot' | 'production';
   private readonly writePilot?: GoogleWritePilot;
   private readonly fetchFn: typeof fetch;
 
@@ -247,6 +249,7 @@ export class GoogleSyncService {
     this.clientGroupName = opts.clientGroupName?.trim() || V14_CLIENT_GROUP_NAME;
     this.contactLookupWithinGroup = opts.contactLookupWithinGroup === true;
     this.taskListNames = opts.taskListNames ?? MUSE_REMINDER_LISTS;
+    this.writeMode = opts.writeMode === 'production' ? 'production' : 'pilot';
     this.writePilot = opts.writePilot;
     this.fetchFn = opts.fetchImpl ?? fetch;
   }
@@ -368,6 +371,7 @@ export class GoogleSyncService {
     const base = {
       configured: this.isConfigured,
       enabled: this.enabled,
+      write_mode: this.writePilot ? 'pilot' as const : this.writeMode,
       write_gates: {
         contacts: this.contactsWriteEnabled,
         calendar: this.calendarWriteEnabled,

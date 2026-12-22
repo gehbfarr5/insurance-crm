@@ -17,6 +17,7 @@ export interface ConnectionReading {
 export interface GoogleStatus {
   configured: boolean;
   enabled: boolean;
+  write_mode?: 'pilot' | 'production';
   write_gates: { contacts: boolean; calendar: boolean; tasks: boolean };
   write_guard?: Record<string, { status: string; operationId?: string; reason?: string | null }>;
   live_check?: { ok: boolean; client_group?: unknown; work_calendar?: unknown; birthday_calendar?: unknown; task_lists?: Array<{found: boolean}> } | null;

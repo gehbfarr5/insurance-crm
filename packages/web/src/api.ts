@@ -530,6 +530,74 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+  previewGoogleContacts: (params?: { customer_id?: string; query?: string; limit?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.customer_id) sp.set('customer_id', params.customer_id);
+    if (params?.query) sp.set('query', params.query);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return req<
+      Array<{
+        customer_id: string;
+        customer_name: string;
+        phone: string | null;
+        has_id_no: boolean;
+        target_group: string;
+        match_status: 'linked' | 'phone_unique' | 'phone_ambiguous' | 'new' | 'offline_preview';
+        matched_resource_name: string | null;
+        write_gate_status: 'enabled' | 'locked_preview_only';
+        planned_v14_note: string;
+      }>
+    >(`api/v1/google/contacts/preview${qs ? `?${qs}` : ''}`);
+  },
+  syncGoogleContact: (body: { customer_id: string; create_missing?: boolean }) =>
+    req<{
+      action: 'created' | 'updated';
+      customer_id: string;
+      resource_name: string;
+      group: string;
+      readback_verified: boolean;
+      readback_mismatches: string[];
+    }>('api/v1/google/contacts/sync', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listGoogleCalendarEvents: (params?: {
+    calendar?: 'work' | 'birthday';
+    time_min?: string;
+    time_max?: string;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.calendar) sp.set('calendar', params.calendar);
+    if (params?.time_min) sp.set('time_min', params.time_min);
+    if (params?.time_max) sp.set('time_max', params.time_max);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return req<{
+      calendar_id: string;
+      calendar_name: string;
+      events: Array<{
+        id: string;
+        summary?: string;
+        location?: string;
+        start?: { dateTime?: string; date?: string };
+        end?: { dateTime?: string; date?: string };
+      }>;
+    }>(`api/v1/google/calendar/events${qs ? `?${qs}` : ''}`);
+  },
+  syncGoogleTasks: (body?: { followup_id?: string }) =>
+    req<{
+      pushed: number;
+      recovered: number;
+      updated: number;
+      pulled_completed: number;
+      skipped_user_deleted: number;
+      errors: string[];
+    }>('api/v1/google/tasks/sync', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
   getStaging: () => req<ImportStagingItem[]>('api/v1/staging'),
   commitStaging: (id: string) => req(`api/v1/staging/${id}/commit`, { method: 'POST', body: '{}' }),
   rejectStaging: (id: string) => req(`api/v1/staging/${id}/reject`, { method: 'POST', body: '{}' }),

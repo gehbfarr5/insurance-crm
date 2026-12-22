@@ -1,13 +1,18 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **线上运行版本**　`2.2.0`（含 2026-12-21 热修 `4b15e1c`，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
+> **线上运行版本**　`2.3.0`（Google Workspace 生产上线，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.3.0 · Google Workspace 生产上线（2026-12-22）
+
+- **服务端官方 API 生产写入模式**：支持通过 `GOOGLE_WRITE_MODE=production`（需 `AUTH_MODE=bearer`）在服务端开启 Google People / Calendar / Tasks 生产写入，与既有 iCloud 通道双线并行；完整保留 v1.4 精简备注模板、原生「客户」分组、`工作 💼` / `生日 🎉` 日历、四清单 Tasks 路由、ETag 防覆盖、写后强制读回及 `UNKNOWN` 停写护栏。
+- **跨端网页 Google Workspace 面板**：在「设置 → 同步集成 → Google Workspace」直接执行待办双向同步、查看近 14 天 Google 工作日历、预览并逐客户写入 Google 通讯录（无需手机端本地依赖 GMS）。
 
 ## 2.2.0 · 保顾 Agent 与线上工作流稳态基线（2026-12-15 — 2026-12-21）
 

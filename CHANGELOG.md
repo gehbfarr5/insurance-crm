@@ -2,6 +2,12 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 语义化版本规范，每次正式上线或结构性迭代均更新本文件并打 Git Annotated Tag（`vX.Y.Z`）。
 
+## [2.3.0] - 2026-12-22 · Google Workspace 生产上线
+
+- **Google Workspace 生产写入模式**：新增 `GOOGLE_WRITE_MODE=production` 受控开关（默认仍为 fail-closed `pilot` 试点模式，且生产写入强制要求 `AUTH_MODE=bearer`），解除单条记录试点锁定，支持服务端直连 Google People / Calendar / Tasks 官方 API 面向全量客户、日程与待办安全写入；保留全部 v1.4 防呆铁律、ETag 防覆盖、写后强制读回校验与 PostgreSQL `GoogleWriteGuard` 停写护栏。
+- **网页端 Google Workspace 操作面板**：在「设置 → 同步集成 → Google Workspace」提供实时模式与通道闸门状态、Google 待办一键双向同步、Google 工作日历近 14 天日程查看，以及基于 v1.4 规范的 Google 通讯录预览与逐客户写入（含三项回读验证与重号保护），方便华为/iPhone/Mac 跨端直接操作。
+- 未新增数据库迁移或第三方依赖（沿用既有 `0001_google_dual_track_links` 与 `0002_google_write_attempts`）。
+
 ## [2.2.0 线上热修] - 2026-12-21（`7dac8e5`..`4b15e1c`，已合入 `main`）
 
 - **外呼与客户列表操作流畅度**（`4b15e1c`）：删除当前客户后自动推进至下一位；外呼登记改为非阻塞提交并保持队列推进，补充移动端工作流回归测试。

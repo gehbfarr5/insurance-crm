@@ -519,7 +519,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       items: [
         { id: 'contacts', label: 'iPhone 通讯录', keywords: 'icloud 通讯录 联系人 contacts', icon: ContactRound },
         { id: 'reminders', label: 'iPhone 提醒事项', keywords: 'icloud 提醒 待办 reminders', icon: BellRing },
-        { id: 'google', label: 'Google 备用连接', keywords: 'google 备用 日历 联系人', icon: Globe },
+        { id: 'google', label: 'Google Workspace', keywords: 'google workspace 备用 日历 联系人 待办', icon: Globe },
       ],
     },
   ];
@@ -639,7 +639,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                   </label>}
                   {settingsSection === 'all' && <ClassicWorkspace hasDrafts={hasDrafts()} />}
                   {settingsSection==='agents'?<AssistantConnectionsPanel/>:<>
-                  <ConnectionDetails active={page === 'sync'} section={settingsSection} />
+                  <ConnectionDetails active={page === 'sync'} section={settingsSection} onToast={toast} />
                   <SyncPage
                     sync={syncStatus}
                     section={settingsSection}
