@@ -1,13 +1,19 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **当前分支**　`2.1.1` 限定试用 · **回退基线**　`2.1.0` 限定试用 · [改动记录](./CHANGELOG.md) · [验证与回退](docs/crm-2.1.1-verification.md)
+> **线上运行版本**　`2.2.0`（含 2026-12-21 热修 `4b15e1c`，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.2.0 · 保顾 Agent 与线上工作流稳态基线（2026-12-15 — 2026-12-21）
+
+- **统一「保顾 Agent」路由与多模型工作机**：首页、快捷聊天、跟进共用指定拟稿服务，支持查客、筛客、日程、待办追问与写入预览；首尔独立运行 Codex CLI 与 DeepSeek API 工作机（Antigravity CLI 单元按区域可用性受控停用），失败保留原文不自动跨服务切换，写入仍由顾问最终确认。[联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
+- **顾问外呼、排期与移动端工作流巩固**：客户删除后自动推进下一位、外呼登记改为非阻塞并支持队列续作；汇总身份核对、预约承诺、跨午夜日程、未关联 iCloud 提醒与来源告警优化。
+- **iCloud 同步稳态与对账修复**：解决同步状态超时、全天提醒日期漂移与 UI 计数偏差；从实时记录重算提醒列表计数，保留部分同步结果并确保快捷提醒回执幂等重试。
 
 ## 2.1 开发版 · 家庭卡识别
 
