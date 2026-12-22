@@ -1,13 +1,18 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **线上运行版本**　`2.3.0`（Google Workspace 生产上线，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
+> **线上运行版本**　`2.4.0`（华为通话录音复盘 + Google Workspace 生产上线，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.4.0 · 华为通话录音复盘与私有中文 ASR（2026-12-22）
+
+- **华为 Pura X / 纯血鸿蒙直连上传**：侧栏「录音复盘」支持直接上传华为通话录音（`.m4a/.amr/.mp3/.wav`）或粘贴华为录音机自带转写文本；自动解析华为录音文件名中的姓名、手机号与通话时间并匹配 CRM 客户。
+- **首尔私有 SenseVoiceSmall 转写 + 保顾 Agent 提取**：由首尔独立进程 `scripts/call-asr-service.py` 在本地完成高精度中文转写（音频转写后立即销毁，不外传云端），再由现有 Codex/DeepSeek 拟稿工作机生成「客观沟通摘要 + 保单/保障线索 + 客户异议/事实 + 活动场次答复 + 下步待办」，经顾问对照逐字稿确认后一键落库 CRM 并可选同步 Google 通讯录与待办。
 
 ## 2.3.0 · Google Workspace 生产上线（2026-12-22）
 

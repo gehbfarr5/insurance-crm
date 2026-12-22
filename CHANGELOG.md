@@ -2,6 +2,12 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 语义化版本规范，每次正式上线或结构性迭代均更新本文件并打 Git Annotated Tag（`vX.Y.Z`）。
 
+## [2.4.0] - 2026-12-22 · 华为通话录音复盘与私有语音转写闭环
+
+- **华为通话录音自动解析与私有 ASR 转写**：新增 `parseHuaweiRecordingFilename` 解析华为标准录音文件名（自动提取姓名、手机号与北京时间通话时刻并按号码优先匹配 CRM 客户），配套首尔 100% 私有化部署的 `scripts/call-asr-service.py`（`ffmpeg` + `sherpa-onnx` SenseVoiceSmall int8，转写完立即销毁临时音频，不上传第三方云）。同时兼容直接粘贴华为录音机自带的转写文字。
+- **保顾 Agent 结构化通话提取与一键确认落库**：新增 `/api/v1/call-recording/{status,analyze,commit}` 接口与侧栏「录音复盘」工作流弹窗，复用首尔现有 Codex/DeepSeek 拟稿工作机提炼「客观沟通摘要 + 保单/保障线索 + 客户事实/异议 + 活动场次答复 + 下步待办草稿」（严守 D-012 绝不虚构关系评分），对照完整逐字稿核对后一键幂等写入 CRM，并支持同步更新 Google 通讯录备注与 Google Tasks 待办。
+- 未新增数据库迁移或 npm 运行依赖。
+
 ## [2.3.0] - 2026-12-22 · Google Workspace 生产上线
 
 - **Google Workspace 生产写入模式**：新增 `GOOGLE_WRITE_MODE=production` 受控开关（默认仍为 fail-closed `pilot` 试点模式，且生产写入强制要求 `AUTH_MODE=bearer`），解除单条记录试点锁定，支持服务端直连 Google People / Calendar / Tasks 官方 API 面向全量客户、日程与待办安全写入；保留全部 v1.4 防呆铁律、ETag 防覆盖、写后强制读回校验与 PostgreSQL `GoogleWriteGuard` 停写护栏。

@@ -12,6 +12,7 @@ import {
   Globe,
   ListChecks,
   LogOut,
+  Mic,
   PanelLeft,
   RefreshCw,
   Search,
@@ -69,6 +70,7 @@ const TaskPanel = lazy(async () => ({default:(await import('./components/TaskPan
 const QuickAgentOverlay = lazy(async () => ({default:(await import('./components/QuickAgentOverlay.js')).QuickAgentOverlay}));
 const AssistantWorkspace = lazy(async()=>({default:(await import('./components/AssistantWorkspace.js')).AssistantWorkspace}));
 const AssistantConnectionsPanel = lazy(async()=>({default:(await import('./components/AssistantConnections.js')).AssistantConnectionsPanel}));
+const CallRecordingModal = lazy(async()=>({default:(await import('./components/CallRecordingModal.js')).CallRecordingModal}));
 
 type NavId = Extract<SearchTarget,{kind:'page'}>['page'];
 const assistant = { page: 'assistant' } as const;
@@ -178,6 +180,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [source, setSource] = useState<TodayResult | null>(null);
   const [revision, setRevision] = useState(0);
   const [intake, setIntake] = useState<IntakeStart | null>(null);
+  const [recordingOpen, setRecordingOpen] = useState(false);
   const [authFailure, setAuthFailure] = useState('');
   const openTask=(id:string)=>open({page:'today',location:{view:'tasks',detail:{kind:'task',id:'crm:'+id}}});
   const changed = useCallback(() => setRevision((n) => n + 1), []);
@@ -680,6 +683,11 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                 <Search size={16}/><span className="ac-sidebar-label">搜索</span>
                 <kbd className="v2-hint">⌘ K</kbd><span className="ac-rail-tip" role="tooltip">搜索　⌘ K</span>
               </button>
+              <button type="button" className="ac-sidebar-item" aria-label="华为通话录音复盘"
+                disabled={cachedOnly} onClick={()=>{closeMobileSidebar();setRecordingOpen(true)}}>
+                <Mic size={16} aria-hidden="true"/><span className="ac-sidebar-label">录音复盘</span>
+                <span className="ac-rail-tip" role="tooltip">华为通话录音复盘</span>
+              </button>
               {groups.map(g=><div className="ac-sidebar-group" key={g.name}>
                 <div className="ac-sidebar-group-label">{g.name}</div>
                 <nav aria-label={g.name} className="ac-sidebar-nav">
@@ -909,6 +917,18 @@ function Workspace({initialMessage}: {initialMessage: string}) {
           onCustomer={id=>{session.close();setAiOpen(false);customer(id)}}/>
       </Suspense>}
       <WorkspaceSearch open={searchOpen&&!cachedOnly} onClose={closeSearch} onPick={choose}/>
+      {!cachedOnly && recordingOpen && (
+        <CallRecordingModal
+          open={recordingOpen}
+          onClose={() => setRecordingOpen(false)}
+          onCommitted={(cid) => {
+            changed();
+            void refreshMeta();
+            if (route.page !== 'desk' || route.customerId !== cid) customer(cid);
+          }}
+          onToast={toast}
+        />
+      )}
       </Suspense>
       <BottomToastHost />
     </MotionConfig>

@@ -20,6 +20,7 @@ import {CloudAppleNotes} from './services/apple-notes.js';
 import {registerAppleNotesWorker} from './routes/apple-notes-worker.js';
 import {registerIntakeWorkerRoutes} from './routes/intake-worker.js';
 import { registerMcpRoute } from './routes/mcp.js';
+import { CallAsrClient } from './services/call-recording.js';
 import { type CardDavTransport, DirectIcloudCardDavClient } from './services/carddav-client.js';
 import { type GoogleSyncOptions, GoogleSyncService } from './services/google-sync.js';
 import { GoogleWriteGuard, PostgresWriteJournal } from './services/google-write-guard.js';
@@ -65,6 +66,9 @@ export interface BuildAppOptions {
   notesBridgeUrl?: string;
   notesBridgeToken?: string;
   notesFetch?: typeof fetch;
+  asrBridgeUrl?: string;
+  asrBridgeToken?: string;
+  asrFetch?: typeof fetch;
   googleSync?: GoogleSyncOptions;
   vault?: IdVault;
   logger?: boolean;
@@ -278,7 +282,12 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
   planner.startQueue(interval);
   contactWorker.start(interval);
   campaignWorker.start(interval);
-  registerApiRoutes(app, { assistant,store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner,
+  const asrClient = new CallAsrClient({
+    url: opts.asrBridgeUrl ?? process.env.CRM_ASR_BRIDGE_URL,
+    token: opts.asrBridgeToken ?? process.env.CRM_ASR_BRIDGE_TOKEN,
+    fetchImpl: opts.asrFetch,
+  });
+  registerApiRoutes(app, { assistant,store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner, asrClient,
     todayQueryPrompt:preferred=>opts.todayQueryPrompt??configuredJsonPrompt(preferred),deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
   const { version: serverVersion } = JSON.parse(
     fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),

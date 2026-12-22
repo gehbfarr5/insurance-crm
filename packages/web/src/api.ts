@@ -598,6 +598,97 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body ?? {}),
     }),
+  getCallRecordingStatus: () =>
+    req<{
+      asr_enabled: boolean;
+      asr_engine: string | null;
+      asr_error: string | null;
+      providers: Array<{ id: string; label: string }>;
+      default_provider: string | null;
+      google_contacts_enabled: boolean;
+      google_tasks_enabled: boolean;
+    }>('api/v1/call-recording/status'),
+  analyzeCallRecording: (body: {
+    filename?: string;
+    file_last_modified_ms?: number;
+    audio_base64?: string;
+    transcript?: string;
+    customer_id?: string;
+    occurred_at?: string;
+    provider?: string;
+  }) =>
+    req<{
+      source_call_id: string;
+      transcript: string;
+      duration_sec: number | null;
+      asr_engine: string | null;
+      provider_used: string;
+      parsed_meta: {
+        filename: string;
+        phone: string | null;
+        contact_name: string | null;
+        occurred_at: string;
+        time_source: 'filename' | 'file_mtime' | 'now';
+      };
+      matched_customer: { id: string; name: string; primary_phone: string | null } | null;
+      candidate_customers: Array<{ id: string; name: string; primary_phone: string | null }>;
+      active_campaigns: Array<{ id: string; name: string; event_date: string | null; updated_at: string }>;
+      draft: {
+        outcome: 'connected' | 'invited' | 'rejected' | 'no_answer';
+        summary: string;
+        policy_clues: string[];
+        objections_or_facts: string[];
+        campaign_replies: Array<{
+          campaign_id: string;
+          campaign_name?: string;
+          reply: 'invited' | 'accepted' | 'tentative' | 'declined' | 'withdrawn';
+          reason?: string;
+        }>;
+        suggested_followup: {
+          title: string;
+          action_type: 'call' | 'invite' | 'visit' | 'policy_review' | 'birthday' | 'other';
+          due_at?: string | null;
+        } | null;
+        questions: string[];
+      };
+    }>('api/v1/call-recording/analyze', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  commitCallRecording: (body: {
+    request_id: string;
+    customer_id: string;
+    source_call_id: string;
+    occurred_at: string;
+    outcome: 'connected' | 'invited' | 'rejected' | 'no_answer';
+    summary: string;
+    policy_clues: string[];
+    objections_or_facts: string[];
+    members: Array<{
+      campaign_id: string;
+      expected_updated_at: string | null;
+      reply: 'invited' | 'accepted' | 'tentative' | 'declined' | 'withdrawn';
+    }>;
+    next?: {
+      kind: 'new';
+      title: string;
+      action_type: 'call' | 'invite' | 'visit' | 'policy_review' | 'birthday' | 'other';
+      due_at?: string | null;
+    } | null;
+    sync_google_contact: boolean;
+    sync_google_task: boolean;
+  }) =>
+    req<{
+      crm_saved: boolean;
+      replayed: boolean;
+      interaction_id: string;
+      followup_id: string | null;
+      google_contact: { ok: boolean; action?: string; readback_verified?: boolean; error?: string } | null;
+      google_task: { ok: boolean; pushed?: number; error?: string } | null;
+    }>('api/v1/call-recording/commit', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getStaging: () => req<ImportStagingItem[]>('api/v1/staging'),
   commitStaging: (id: string) => req(`api/v1/staging/${id}/commit`, { method: 'POST', body: '{}' }),
   rejectStaging: (id: string) => req(`api/v1/staging/${id}/reject`, { method: 'POST', body: '{}' }),
