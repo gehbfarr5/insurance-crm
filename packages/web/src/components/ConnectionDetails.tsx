@@ -167,7 +167,7 @@ function GoogleWorkspacePanel({
 
   return (
     <section className="crm-settings-group" aria-labelledby="settings-google">
-      <h2 id="settings-google">Google Workspace</h2>
+      <h2 id="settings-google">Google Workspace（备用双写 · iCloud 主通道）</h2>
       <div className="crm-settings-row">
         <p role="status">
           {stateLabel[reading.state]} · {reading.detail}
@@ -240,7 +240,7 @@ function GoogleWorkspacePanel({
           </div>
 
           <div className="crm-settings-row space-y-2">
-            <div className="font-medium">Google 通讯录预览与同步（v1.4 规范 · 原生「客户」分组）</div>
+            <div className="font-medium">Google 通讯录预览与同步（v1.6.1 规范 · 原生「客户」分组）</div>
             <form
               className="flex flex-wrap items-center gap-2"
               onSubmit={(e) => {
@@ -278,7 +278,7 @@ function GoogleWorkspacePanel({
                     </div>
                     <details>
                       <summary className="cursor-pointer text-[12px] text-[color:var(--muted-foreground)]">
-                        预览 v1.4 备注
+                        预览规范备注
                       </summary>
                       <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-[var(--secondary)] p-2 text-[11.5px]">
                         {item.planned_v14_note}

@@ -6,6 +6,7 @@ import {
   appendV14CalendarLog,
   assertSafeLockscreenTitle,
   buildV14CompanionReminders,
+  extractGroupAttendeeStatusesFromDescription,
   formatV14BirthdayTitle,
   formatV14ContactNote,
   formatV14GroupEventDescription,
@@ -13,6 +14,7 @@ import {
   formatV14OneOnOneDescription,
   formatV14OneOnOneTitle,
   mergeV14ContactNote,
+  stripGroupEventTitlePrefix,
   stripNameCategoryPrefix,
   upsertV14GroupEventAttendee,
   validateIdGenderMatch,
@@ -103,9 +105,15 @@ describe('v1.4 Unified Four-Suite & Google Dual-Track Sync Rules', () => {
     expect(fail.mismatches[0]).toContain('电话未命中');
   });
 
-  it('formats v1.4 group & 1-on-1 calendar events and updates attendees/logs idempotently', () => {
-    expect(formatV14GroupEventTitle('养老财富说明会')).toBe('✅ 👥 养老财富说明会');
-    expect(formatV14GroupEventTitle('养老财富说明会', true)).toBe('❌ 👥 养老财富说明会');
+  it('formats v1.6.1 group & 1-on-1 calendar events and updates attendees/logs idempotently', () => {
+    expect(formatV14GroupEventTitle('养老财富说明会')).toBe('👥 养老财富说明会');
+    expect(formatV14GroupEventTitle('养老财富说明会', false, [])).toBe('👥 养老财富说明会');
+    expect(formatV14GroupEventTitle('养老财富说明会', false, ['confirmed'])).toBe('✅ 👥 养老财富说明会');
+    expect(formatV14GroupEventTitle('养老财富说明会', false, ['invited'])).toBe('📨 👥 养老财富说明会');
+    expect(formatV14GroupEventTitle('养老财富说明会', false, ['confirmed', 'invited'])).toBe('✅📨 👥 养老财富说明会');
+    expect(formatV14GroupEventTitle('养老财富说明会', true, ['confirmed'])).toBe('❌ 👥 养老财富说明会');
+    expect(stripGroupEventTitlePrefix('✅📨 👥 养老财富说明会')).toBe('养老财富说明会');
+    expect(stripGroupEventTitlePrefix('👥 养老财富说明会')).toBe('养老财富说明会');
     expect(
       formatV14OneOnOneTitle({
         businessType: 'needs_proposal',
@@ -125,6 +133,7 @@ describe('v1.4 Unified Four-Suite & Google Dual-Track Sync Rules', () => {
     });
     expect(desc).toContain('客户状态：📨 已邀约');
     expect(desc).toContain('周明芳：电话初邀，表示周末有空');
+    expect(extractGroupAttendeeStatusesFromDescription(desc)).toEqual(['invited']);
 
     const updatedAttendee = upsertV14GroupEventAttendee(desc, {
       name: '周明芳',
@@ -133,6 +142,7 @@ describe('v1.4 Unified Four-Suite & Google Dual-Track Sync Rules', () => {
     expect(updatedAttendee.changed).toBe(true);
     expect(updatedAttendee.description).toContain('电话：13800001111');
     expect(updatedAttendee.description).toContain('客户状态：✅ 已确认');
+    expect(extractGroupAttendeeStatusesFromDescription(updatedAttendee.description)).toEqual(['confirmed']);
 
     const addedLog = appendV14CalendarLog(updatedAttendee.description, {
       date: '2026-11-28',

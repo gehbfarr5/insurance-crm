@@ -456,7 +456,7 @@ describe('Google Workspace Dual-Track Sync (People + Calendar + Tasks + v1.4 Rul
     });
     expect(createEv.statusCode).toBe(200);
     const created = JSON.parse(createEv.json().result.content[0].text);
-    expect(created.event.summary).toBe('✅ 👥 周末养老平台会');
+    expect(created.event.summary).toBe('📨 👥 周末养老平台会');
     expect(created.event.description).toContain('客户状态：📨 已邀约');
     expect(created.event.description).toContain('平台会测试客户：首次邀约成功');
     expect(created.companion_followups).toHaveLength(2);

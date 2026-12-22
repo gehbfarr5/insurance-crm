@@ -301,17 +301,17 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
       },
     },
   },
-  // Google Workspace Official API Dual-Track + v1.4 Writing Engine (6)
+  // Google Workspace Official API Backup Dual-Track + v1.6.1 Writing Engine (iCloud primary)
   {
     name: 'crm_google_status',
     description:
-      'Check Google Workspace dual-track readiness: OAuth config, write gates, UNKNOWN stop-write guard, target calendars (工作 / 生日 🎉), 客户 contact group, and 4 Google Tasks lists.',
+      'Check Google Workspace backup dual-track readiness (iCloud is primary): OAuth config, write gates, UNKNOWN stop-write guard, target calendars (工作 / 生日 🎉), 客户 contact group, and 4 Google Tasks lists.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'crm_google_contacts_preview',
     description:
-      'Preview v1.4 Contact Note (with plaintext id_no, zero policy/CRM fields, native 客户 group) and phone-first match status against Google Contacts without writing.',
+      'Preview v1.6.1 Contact Note (v1.4 §3.4 template with plaintext id_no, zero policy/CRM fields, native 客户 group) and phone-first match status against Google Contacts backup track without writing.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -324,7 +324,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
   {
     name: 'crm_google_contacts_sync',
     description:
-      'Sync a CRM customer to Google Contacts (客户 group, v1.4 note including id_no, phone-first dedup, ETag lock, mandatory 3-field readback).',
+      'Sync a CRM customer to Google Contacts backup track (客户 group, v1.6.1 note including id_no, phone-first dedup, ETag lock, mandatory 3-field readback).',
     inputSchema: {
       type: 'object',
       required: ['customer_id'],
@@ -336,7 +336,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'crm_google_calendar_list',
-    description: 'List events from Google 工作 or 生日 🎉 calendar by date range or query.',
+    description: 'List events from Google 工作 (backup) or 生日 🎉 (private birthdays) calendar by date range or query.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -352,7 +352,7 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
   {
     name: 'crm_google_calendar_upsert_event',
     description:
-      'Create or update a v1.4 platform event (✅ 👥), 1-on-1 client visit, or birthday in Google Calendar with lockscreen title safety check, explicit +08:00 timezone, ETag guard, readback, and optional companion reminders.',
+      'Create or update a v1.6.1 platform event ([✅/📨/❌] 👥, empty session omits status emoji), 1-on-1 client visit, or private birthday in Google Calendar (backup track; iCloud is primary) with lockscreen title safety check, explicit +08:00 timezone, ETag guard, readback, and optional companion reminders.',
     inputSchema: {
       type: 'object',
       required: ['mode'],

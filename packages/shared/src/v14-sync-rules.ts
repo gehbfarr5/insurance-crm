@@ -28,6 +28,12 @@ export const V14_ATTENDEE_STATUS_LABELS = {
 
 export type V14AttendeeStatus = keyof typeof V14_ATTENDEE_STATUS_LABELS;
 
+export const V14_ATTENDEE_STATUS_EMOJI: Record<V14AttendeeStatus, string> = {
+  confirmed: '✅',
+  invited: '📨',
+  cancelled: '❌',
+};
+
 const SENSITIVE_TITLE_PATTERNS: Array<{ reason: string; pattern: RegExp }> = [
   { reason: '身份证号明文', pattern: /(?<!\d)(?:\d{17}[\dXx]|\d{15})(?!\d)/ },
   { reason: '银行卡号明文', pattern: /(?<!\d)\d{16,19}(?!\d)/ },
@@ -274,10 +280,68 @@ export function verifyV14ContactReadback(
   return { ok: mismatches.length === 0, mismatches };
 }
 
-export function formatV14GroupEventTitle(eventName: string, cancelled = false): string {
+export function stripGroupEventTitlePrefix(title: string | null | undefined): string {
+  return String(title ?? '')
+    .trim()
+    .replace(/^(?:[✅📨❌]+\s+)?👥\s*/u, '')
+    .trim();
+}
+
+export function extractGroupAttendeeStatusesFromDescription(
+  description: string | null | undefined,
+): V14AttendeeStatus[] {
+  const text = String(description ?? '').replace(/\r\n/g, '\n');
+  if (!text.trim()) return [];
+  const statuses: V14AttendeeStatus[] = [];
+  let inClientSection = false;
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line === '客户信息') {
+      inClientSection = true;
+      continue;
+    }
+    if (['活动信息', '协同人员', '沟通记录', '后续跟进'].includes(line)) {
+      inClientSection = false;
+      continue;
+    }
+    if (!inClientSection) continue;
+    if (line.startsWith('客户状态：')) {
+      const val = line.slice('客户状态：'.length).trim();
+      if (val.includes('✅') || val.includes('已确认') || val.includes('已到场')) {
+        statuses.push('confirmed');
+      } else if (val.includes('📨') || val.includes('已邀约')) {
+        statuses.push('invited');
+      } else if (val.includes('❌') || val.includes('已取消')) {
+        statuses.push('cancelled');
+      }
+    }
+  }
+  return statuses;
+}
+
+/**
+ * Format group activity / platform event title per v1.5 / v1.6.1 spec:
+ * - Cancelled session: `❌ 👥 <活动名>`
+ * - With attendees: `<status emoji sequence> 👥 <活动名>` (matching description order, no spaces between status emojis)
+ * - Empty session (0 attendees): `👥 <活动名>` (no leading status emoji)
+ */
+export function formatV14GroupEventTitle(
+  eventName: string,
+  cancelled = false,
+  attendeeStatuses?: V14AttendeeStatus[],
+): string {
   const cleanName = cleanSingleLine(eventName);
   if (!cleanName) throw new Error('活动名称不能为空');
-  const title = `${cancelled ? '❌' : '✅'} ${V14_BUSINESS_EMOJI.platform_event} ${cleanName}`;
+  let title: string;
+  if (cancelled) {
+    title = `❌ ${V14_BUSINESS_EMOJI.platform_event} ${cleanName}`;
+  } else if (attendeeStatuses && attendeeStatuses.length > 0) {
+    const seq = attendeeStatuses.map((s) => V14_ATTENDEE_STATUS_EMOJI[s]).join('');
+    title = `${seq} ${V14_BUSINESS_EMOJI.platform_event} ${cleanName}`;
+  } else {
+    title = `${V14_BUSINESS_EMOJI.platform_event} ${cleanName}`;
+  }
   assertSafeLockscreenTitle(title);
   return title;
 }

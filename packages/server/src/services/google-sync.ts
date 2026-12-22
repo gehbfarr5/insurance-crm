@@ -12,6 +12,7 @@ import {
   appendV14CalendarLog,
   assertSafeLockscreenTitle,
   buildV14CompanionReminders,
+  extractGroupAttendeeStatusesFromDescription,
   formatV14BirthdayTitle,
   formatV14ContactNote,
   formatV14GroupEventDescription,
@@ -21,6 +22,7 @@ import {
   mergeV14ContactNote,
   normalizePhone,
   routeReminderCategory,
+  stripGroupEventTitlePrefix,
   stripNameCategoryPrefix,
   upsertV14GroupEventAttendee,
   verifyV14ContactReadback,
@@ -925,8 +927,7 @@ export class GoogleSyncService {
       }
 
       if (input.mode === 'platform_event') {
-        const actName = input.activityName?.trim() || existingEvent?.summary?.replace(/^[✅❌]\s*👥\s*/u, '').trim() || '';
-        title = formatV14GroupEventTitle(actName, Boolean(input.cancelled));
+        const actName = input.activityName?.trim() || stripGroupEventTitlePrefix(existingEvent?.summary) || '';
 
         let description = existingEvent?.description ?? '';
         if (!existingEvent) {
@@ -952,6 +953,10 @@ export class GoogleSyncService {
             }).description;
           }
         }
+
+        // v1.5 / v1.6.1: description is the source of truth; title mirrors attendee status sequence (empty session omits status emoji).
+        const derivedStatuses = extractGroupAttendeeStatusesFromDescription(description);
+        title = formatV14GroupEventTitle(actName, Boolean(input.cancelled), derivedStatuses);
 
         bodyPayload = {
           summary: title,
