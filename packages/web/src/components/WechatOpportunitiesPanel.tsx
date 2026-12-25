@@ -2,6 +2,8 @@ import {
   WECHAT_UPDATE_KIND_LABELS,
   formatEmptyGroupEventTitle,
   formatOpportunityCampaignNotes,
+  type WechatAllowedSender,
+  type WechatGroupMember,
   type WechatGroupSession,
   type WechatOpportunity,
   type WechatOpportunityStatus,
@@ -539,6 +541,13 @@ export function WechatSettingsPanel({
   const [groups, setGroups] = useState<WechatGroupSession[]>([]);
   const [groupsError, setGroupsError] = useState('');
   const [togglingGroup, setTogglingGroup] = useState('');
+  const [editingSendersChat, setEditingSendersChat] = useState<string | null>(null);
+  const [membersByChat, setMembersByChat] = useState<Record<string, WechatGroupMember[]>>({});
+  const [membersLoadingChat, setMembersLoadingChat] = useState<string | null>(null);
+  const [membersError, setMembersError] = useState('');
+  const [senderSearch, setSenderSearch] = useState('');
+  const [draftSenders, setDraftSenders] = useState<WechatAllowedSender[]>([]);
+  const [savingSenders, setSavingSenders] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [lookbackHours, setLookbackHours] = useState(72);
   const [selectedProvider, setSelectedProvider] = useState('');
@@ -588,6 +597,9 @@ export function WechatSettingsPanel({
         chat_name: group.chat_name,
         enabled: !group.enabled,
       });
+      if (group.enabled && editingSendersChat === group.chat_username) {
+        setEditingSendersChat(null);
+      }
       await Promise.all([loadGroups(), loadStatus()]);
       onToast?.(!group.enabled ? `已加入监听白名单：${group.chat_name}` : `已移出监听白名单：${group.chat_name}`);
     } catch (err) {
@@ -598,6 +610,71 @@ export function WechatSettingsPanel({
       setGroupsError(err instanceof Error ? err.message : String(err));
     } finally {
       setTogglingGroup('');
+    }
+  };
+
+  const openSenderPicker = async (group: WechatGroupSession) => {
+    if (editingSendersChat === group.chat_username) {
+      setEditingSendersChat(null);
+      setMembersError('');
+      return;
+    }
+    setEditingSendersChat(group.chat_username);
+    setDraftSenders(group.allowed_senders ?? []);
+    setSenderSearch('');
+    setMembersError('');
+    if (!membersByChat[group.chat_username]) {
+      setMembersLoadingChat(group.chat_username);
+      try {
+        const res = await api.getWechatGroupMembers(group.chat_username);
+        if (res.error) setMembersError(res.error);
+        setMembersByChat((prev) => ({ ...prev, [group.chat_username]: res.members }));
+      } catch (err) {
+        if (err instanceof ApiUnauthorizedError) {
+          onUnauthorized?.();
+          return;
+        }
+        setMembersError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setMembersLoadingChat(null);
+      }
+    }
+  };
+
+  const toggleDraftSender = (member: WechatGroupMember) => {
+    setDraftSenders((prev) => {
+      if (prev.some((s) => s.username === member.username)) {
+        return prev.filter((s) => s.username !== member.username);
+      }
+      return [...prev, { username: member.username, display_name: member.display || member.username }];
+    });
+  };
+
+  const handleSaveSenders = async (group: WechatGroupSession, nextSenders: WechatAllowedSender[]) => {
+    if (savingSenders) return;
+    setSavingSenders(true);
+    setMembersError('');
+    try {
+      await api.setWechatWatchedGroup(group.chat_username, {
+        chat_name: group.chat_name,
+        enabled: group.enabled,
+        allowed_senders: nextSenders,
+      });
+      setEditingSendersChat(null);
+      await Promise.all([loadGroups(), loadStatus()]);
+      onToast?.(
+        nextSenders.length > 0
+          ? `已保存「${group.chat_name}」通知来源人白名单（${nextSenders.length} 位）`
+          : `已清空「${group.chat_name}」发送人限制（监听全部成员）`,
+      );
+    } catch (err) {
+      if (err instanceof ApiUnauthorizedError) {
+        onUnauthorized?.();
+        return;
+      }
+      setMembersError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSenders(false);
     }
   };
 
@@ -709,30 +786,142 @@ export function WechatSettingsPanel({
         {groups.length === 0 ? (
           <p className={mutedCls}>暂无可用微信群会话。</p>
         ) : (
-          <ul className="grid gap-1.5 sm:grid-cols-2">
-            {groups.map((g) => (
-              <li
-                key={g.chat_username}
-                className="flex items-center justify-between gap-2 rounded-md border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px]"
-              >
-                <label className="flex min-w-0 cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={g.enabled}
-                    disabled={Boolean(togglingGroup)}
-                    onChange={() => void handleToggleGroup(g)}
-                  />
-                  <span className="truncate font-medium" title={g.chat_name}>{g.chat_name}</span>
-                </label>
-                <span className="shrink-0 text-[11.5px] text-[color:var(--muted-foreground)]">
-                  {g.last_scanned_at ? `上次 ${beijingTime(g.last_scanned_at)}` : g.last_time ?? ''}
-                </span>
-              </li>
-            ))}
+          <ul className="space-y-2">
+            {groups.map((g) => {
+              const allowed = g.allowed_senders ?? [];
+              const isEditing = editingSendersChat === g.chat_username;
+              const rawMembers = membersByChat[g.chat_username] ?? [];
+              const draftSet = new Set(draftSenders.map((s) => s.username));
+              const q = senderSearch.trim().toLowerCase();
+              const visibleMembers = rawMembers
+                .filter((m) =>
+                  !q ||
+                  [m.display, m.contact_display, m.group_nickname, m.username]
+                    .some((field) => field.toLowerCase().includes(q)),
+                )
+                .sort(
+                  (a, b) =>
+                    Number(draftSet.has(b.username)) - Number(draftSet.has(a.username)) ||
+                    Number(b.is_owner) - Number(a.is_owner) ||
+                    a.display.localeCompare(b.display, 'zh-CN'),
+                );
+
+              return (
+                <li
+                  key={g.chat_username}
+                  className="space-y-2 rounded-md border border-[var(--card-border)] bg-[var(--card)] px-3 py-2 text-[13px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={g.enabled}
+                        disabled={Boolean(togglingGroup)}
+                        onChange={() => void handleToggleGroup(g)}
+                      />
+                      <span className="truncate font-medium" title={g.chat_name}>{g.chat_name}</span>
+                    </label>
+                    <span className="shrink-0 text-[11.5px] text-[color:var(--muted-foreground)]">
+                      {g.last_scanned_at ? `上次 ${beijingTime(g.last_scanned_at)}` : g.last_time ?? ''}
+                    </span>
+                  </div>
+
+                  {g.enabled && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--card-border)] pt-2 text-[12px]">
+                      <span className={mutedCls}>
+                        {allowed.length > 0
+                          ? `通知来源人：仅监听 ${allowed.map((s) => s.display_name).join('、')}（${allowed.length} 位）`
+                          : '通知来源人：全部群成员（建议限定固定内勤/管理员）'}
+                      </span>
+                      <button
+                        type="button"
+                        className={btnGhost}
+                        onClick={() => void openSenderPicker(g)}
+                      >
+                        {isEditing ? '收起' : '管理发送人'}
+                      </button>
+                    </div>
+                  )}
+
+                  {g.enabled && isEditing && (
+                    <div className="space-y-2 rounded-md border border-[var(--card-border)] bg-[var(--secondary)] p-2.5 text-[12px]">
+                      <input
+                        type="search"
+                        className={inputCls}
+                        placeholder="搜索群成员姓名或微信号"
+                        aria-label="搜索群成员姓名或微信号"
+                        value={senderSearch}
+                        onChange={(e) => setSenderSearch(e.target.value)}
+                      />
+                      {membersError && (
+                        <p role="alert" className="text-[12px] text-[color:var(--error)]">{membersError}</p>
+                      )}
+                      {membersLoadingChat === g.chat_username ? (
+                        <p role="status" className={mutedCls}>正在读取群成员…</p>
+                      ) : visibleMembers.length === 0 ? (
+                        <p className={mutedCls}>未找到匹配的群成员。</p>
+                      ) : (
+                        <ul className="max-h-48 space-y-1 overflow-auto pr-1">
+                          {visibleMembers.map((m) => (
+                            <li
+                              key={m.username}
+                              className="flex items-center justify-between gap-2 rounded bg-[var(--card)] px-2 py-1"
+                            >
+                              <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={draftSet.has(m.username)}
+                                  onChange={() => toggleDraftSender(m)}
+                                />
+                                <span className="truncate font-medium">{m.display}</span>
+                                {m.is_owner && (
+                                  <span className="shrink-0 rounded bg-[var(--secondary)] px-1 py-0.5 text-[11px] text-[color:var(--muted-foreground)]">
+                                    群主
+                                  </span>
+                                )}
+                              </label>
+                              <span className="shrink-0 text-[11px] text-[color:var(--muted-foreground)]">
+                                {m.username}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          className={btnGhost}
+                          disabled={savingSenders}
+                          onClick={() => setEditingSendersChat(null)}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className={btn}
+                          disabled={savingSenders}
+                          onClick={() => void handleSaveSenders(g, [])}
+                        >
+                          清空限制（全部成员）
+                        </button>
+                        <button
+                          type="button"
+                          className={btnPrimary}
+                          disabled={savingSenders}
+                          onClick={() => void handleSaveSenders(g, draftSenders)}
+                        >
+                          {savingSenders ? '保存中…' : `保存发送人白名单（${draftSenders.length}）`}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
         <p className="crm-settings-meta">
-          仅只读扫描白名单业务群并跨群去重；客户活动默认仅在 CRM 建场、不自动加日历，请前往「待核对 → 群活动」审阅。
+          仅只读扫描白名单业务群（配置固定发送人后先按成员白名单前置过滤再抽取）并跨群去重；客户活动默认仅在 CRM 建场、不自动加日历，请前往「待核对 → 群活动」审阅。
         </p>
       </div>
     </section>

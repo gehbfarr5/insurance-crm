@@ -4,6 +4,7 @@ import {
   WechatExtractedOpportunitySchema,
   buildOpportunityDedupSeed,
   computeSixCriteriaChecklist,
+  filterMessagesByAllowedSenders,
   formatEmptyGroupEventTitle,
   formatOpportunityCampaignNotes,
   matchOpportunityCustomers,
@@ -179,5 +180,20 @@ describe('wechat-opportunities shared helpers (v2.5.1)', () => {
   it('formats empty-session group event title without status emoji', () => {
     expect(formatEmptyGroupEventTitle('✅📨 👥 演示客户沙龙')).toBe('👥 演示客户沙龙');
     expect(formatEmptyGroupEventTitle('新年权益宣讲会')).toBe('👥 新年权益宣讲会');
+  });
+
+  it('filters messages by per-group allowed senders whitelist cleanly', () => {
+    const messages = [
+      { id: 1, sender_username: 'admin_a', content: '通知1' },
+      { id: 2, sender_username: 'colleague_b', content: '收到' },
+      { id: 3, sender_username: null, content: '系统消息' },
+      { id: 4, sender_username: ' admin_c ', content: '通知2' },
+    ];
+    expect(filterMessagesByAllowedSenders(messages, [])).toHaveLength(4);
+    const filtered = filterMessagesByAllowedSenders(messages, [
+      { username: 'admin_a' },
+      { username: 'admin_c' },
+    ]);
+    expect(filtered.map((m) => m.id)).toEqual([1, 4]);
   });
 });

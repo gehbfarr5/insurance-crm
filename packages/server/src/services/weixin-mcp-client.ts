@@ -45,15 +45,24 @@ export interface WeixinHistoryResult {
   };
 }
 
+export interface WeixinGroupMember {
+  username: string;
+  display: string;
+  contact_display: string;
+  group_nickname: string;
+  is_owner: boolean;
+}
+
 export interface WeixinMcpTransport {
   readonly configured: boolean;
   doctor(): Promise<WeixinDoctorResult>;
   initKeys(force?: boolean): Promise<Record<string, unknown>>;
   listSessions(limit?: number): Promise<{ sessions: WeixinSessionEntry[]; meta?: { status?: string } }>;
   getHistory(params: { chat: string; limit?: number; since?: string }): Promise<WeixinHistoryResult>;
+  listMembers?(chat: string): Promise<WeixinGroupMember[]>;
 }
 
-const READ_ONLY_TOOL_ALLOWLIST = new Set(['wx_doctor', 'wx_init', 'wx_sessions', 'wx_history']);
+const READ_ONLY_TOOL_ALLOWLIST = new Set(['wx_doctor', 'wx_init', 'wx_sessions', 'wx_history', 'wx_members']);
 
 function parseJsonRpcEnvelope(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
@@ -90,7 +99,7 @@ export class HttpWeixinMcpClient implements WeixinMcpTransport {
     return Boolean(this.url && this.token);
   }
 
-  private async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  private async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
     if (!READ_ONLY_TOOL_ALLOWLIST.has(name)) {
       throw new Error(`禁止调用非白名单 WeChat 工具: ${name}`);
     }
@@ -139,7 +148,7 @@ export class HttpWeixinMcpClient implements WeixinMcpTransport {
     }
     const text = envelope.result?.content?.[0]?.text;
     if (!text) return {};
-    return JSON.parse(text) as Record<string, unknown>;
+    return JSON.parse(text) as unknown;
   }
 
   async doctor(): Promise<WeixinDoctorResult> {
@@ -147,7 +156,7 @@ export class HttpWeixinMcpClient implements WeixinMcpTransport {
       return { ok: false, checks: [], error: '未配置 WEIXIN_MCP_URL / WEIXIN_MCP_TOKEN' };
     }
     try {
-      const data = await this.callTool('wx_doctor', {});
+      const data = (await this.callTool('wx_doctor', {})) as Record<string, unknown>;
       const checks = Array.isArray(data.checks)
         ? (data.checks as Array<Record<string, unknown>>).map((item) => ({
             name: String(item.name ?? ''),
@@ -167,11 +176,11 @@ export class HttpWeixinMcpClient implements WeixinMcpTransport {
   }
 
   async initKeys(force = true): Promise<Record<string, unknown>> {
-    return this.callTool('wx_init', { force });
+    return (await this.callTool('wx_init', { force })) as Record<string, unknown>;
   }
 
   async listSessions(limit = 100): Promise<{ sessions: WeixinSessionEntry[]; meta?: { status?: string } }> {
-    const data = await this.callTool('wx_sessions', { limit });
+    const data = (await this.callTool('wx_sessions', { limit })) as Record<string, unknown>;
     const rawSessions = Array.isArray(data.sessions) ? (data.sessions as Array<Record<string, unknown>>) : [];
     const sessions: WeixinSessionEntry[] = rawSessions.map((s) => ({
       username: String(s.username ?? ''),
@@ -192,7 +201,7 @@ export class HttpWeixinMcpClient implements WeixinMcpTransport {
   async getHistory(params: { chat: string; limit?: number; since?: string }): Promise<WeixinHistoryResult> {
     const args: Record<string, unknown> = { chat: params.chat, limit: params.limit ?? 80 };
     if (params.since) args.since = params.since;
-    const data = await this.callTool('wx_history', args);
+    const data = (await this.callTool('wx_history', args)) as Record<string, unknown>;
     const rawMessages = Array.isArray(data.messages) ? (data.messages as Array<Record<string, unknown>>) : [];
     const messages: WeixinMessageEntry[] = rawMessages.map((m) => ({
       local_id: typeof m.local_id === 'number' && Number.isFinite(m.local_id) ? Math.trunc(m.local_id) : 0,
@@ -214,5 +223,31 @@ export class HttpWeixinMcpClient implements WeixinMcpTransport {
       messages,
       meta,
     };
+  }
+
+  async listMembers(chat: string): Promise<WeixinGroupMember[]> {
+    const data = await this.callTool('wx_members', { chat });
+    const rawMembers = Array.isArray(data)
+      ? data
+      : data && typeof data === 'object' && Array.isArray((data as { members?: unknown[] }).members)
+        ? (data as { members: unknown[] }).members
+        : [];
+    return rawMembers
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((m) => {
+        const username = String(m.username ?? '').trim();
+        const contactDisplay = String(m.contact_display ?? '').trim();
+        const groupNickname = String(m.group_nickname ?? '').trim();
+        const rawDisplay = typeof m.display === 'string' ? m.display.trim() : '';
+        const display = rawDisplay || groupNickname || contactDisplay || username;
+        return {
+          username,
+          display,
+          contact_display: contactDisplay,
+          group_nickname: groupNickname,
+          is_owner: m.is_owner === true,
+        };
+      })
+      .filter((m) => m.username.length > 0);
   }
 }

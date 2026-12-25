@@ -16,6 +16,7 @@ export const crmMigrations = [
   '0012_agent_proposals',
   '0013_wechat_opportunities',
   '0014_wechat_workflow_v251',
+  '0015_wechat_allowed_senders',
 ];
 
 export async function migrateCrmDatabase(pool: Pool): Promise<void> {

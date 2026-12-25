@@ -82,10 +82,26 @@ export const WechatMatchedCustomerSchema = z.object({
 });
 export type WechatMatchedCustomer = z.infer<typeof WechatMatchedCustomerSchema>;
 
+export const WechatAllowedSenderSchema = z.object({
+  username: z.string().trim().min(1).max(160),
+  display_name: z.string().trim().min(1).max(120),
+});
+export type WechatAllowedSender = z.infer<typeof WechatAllowedSenderSchema>;
+
+export const WechatGroupMemberSchema = z.object({
+  username: z.string().min(1),
+  display: z.string(),
+  contact_display: z.string().default(''),
+  group_nickname: z.string().default(''),
+  is_owner: z.boolean().default(false),
+});
+export type WechatGroupMember = z.infer<typeof WechatGroupMemberSchema>;
+
 export const WechatWatchedGroupSchema = z.object({
   chat_username: z.string().min(1),
   chat_name: z.string().min(1),
   enabled: z.boolean(),
+  allowed_senders: z.array(WechatAllowedSenderSchema).default([]),
   last_scanned_timestamp: z.number().int().nonnegative(),
   last_scanned_at: z.string().nullable(),
   updated_at: z.string().optional(),
@@ -100,6 +116,7 @@ export const WechatGroupSessionSchema = z.object({
   last_timestamp: z.number().int().nonnegative().nullable().default(null),
   last_msg_type: z.string().nullable().default(null),
   enabled: z.boolean(),
+  allowed_senders: z.array(WechatAllowedSenderSchema).default([]),
   last_scanned_timestamp: z.number().int().nonnegative(),
   last_scanned_at: z.string().nullable(),
 });
@@ -527,4 +544,24 @@ export function formatEmptyGroupEventTitle(name: string): string {
   const cleaned = stripGroupEventTitlePrefix(name).trim() || name.trim();
   const capped = cleaned.length > 36 ? cleaned.slice(0, 36).trim() : cleaned;
   return formatV14GroupEventTitle(capped, false, []);
+}
+
+/**
+ * Filters group messages to a per-group fixed sender whitelist before LLM extraction.
+ * An empty whitelist keeps all messages (backwards compatible); a non-empty whitelist
+ * excludes non-matching senders and messages with missing sender_username.
+ */
+export function filterMessagesByAllowedSenders<T extends { sender_username?: string | null }>(
+  messages: T[],
+  allowedSenders: ReadonlyArray<Pick<WechatAllowedSender, 'username'>>,
+): T[] {
+  if (allowedSenders.length === 0) return messages;
+  const allowSet = new Set(
+    allowedSenders.map((s) => s.username.trim()).filter((id) => id.length > 0),
+  );
+  if (allowSet.size === 0) return messages;
+  return messages.filter((m) => {
+    const senderId = typeof m.sender_username === 'string' ? m.sender_username.trim() : '';
+    return senderId.length > 0 && allowSet.has(senderId);
+  });
 }

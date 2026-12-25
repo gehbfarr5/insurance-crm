@@ -5,7 +5,9 @@ import {
   type CampaignRegistrationStatus,
   type CampaignWechatLinkage,
   type UpdateCampaignLinkageInput,
+  type WechatAllowedSender,
   type WechatExtractedOpportunity,
+  type WechatGroupMember,
   type WechatGroupSession,
   type WechatMatchCriteria,
   type WechatOpportunity,
@@ -16,6 +18,7 @@ import {
   type WechatUpdateKind,
   type WechatWatchedGroup,
   buildOpportunityDedupSeed,
+  filterMessagesByAllowedSenders,
   formatEmptyGroupEventTitle,
   formatOpportunityCampaignNotes,
   matchOpportunityCustomers,
@@ -165,11 +168,30 @@ export function buildWechatExtractionInstructions(
   ].join('\n');
 }
 
+function parseAllowedSenders(raw: unknown): WechatAllowedSender[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: WechatAllowedSender[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const username = typeof obj.username === 'string' ? obj.username.trim() : '';
+    if (!username || seen.has(username)) continue;
+    seen.add(username);
+    const displayName = typeof obj.display_name === 'string' && obj.display_name.trim()
+      ? obj.display_name.trim()
+      : username;
+    out.push({ username, display_name: displayName });
+  }
+  return out;
+}
+
 function rowToWatchedGroup(row: Record<string, unknown>): WechatWatchedGroup {
   return {
     chat_username: String(row.chat_username),
     chat_name: String(row.chat_name),
     enabled: row.enabled === true,
+    allowed_senders: parseAllowedSenders(row.allowed_senders),
     last_scanned_timestamp: Number(row.last_scanned_timestamp ?? 0),
     last_scanned_at: row.last_scanned_at ? new Date(String(row.last_scanned_at)).toISOString() : null,
     updated_at: row.updated_at ? new Date(String(row.updated_at)).toISOString() : undefined,
@@ -353,6 +375,7 @@ export class WechatOpportunityService {
           last_timestamp: null,
           last_msg_type: null,
           enabled: g.enabled,
+          allowed_senders: g.allowed_senders,
           last_scanned_timestamp: g.last_scanned_timestamp,
           last_scanned_at: g.last_scanned_at,
         })),
@@ -375,6 +398,7 @@ export class WechatOpportunityService {
           last_timestamp: s.timestamp,
           last_msg_type: s.last_msg_type,
           enabled: saved?.enabled ?? false,
+          allowed_senders: saved?.allowed_senders ?? [],
           last_scanned_timestamp: saved?.last_scanned_timestamp ?? 0,
           last_scanned_at: saved?.last_scanned_at ?? null,
         });
@@ -389,6 +413,7 @@ export class WechatOpportunityService {
           last_timestamp: null,
           last_msg_type: null,
           enabled: saved.enabled,
+          allowed_senders: saved.allowed_senders,
           last_scanned_timestamp: saved.last_scanned_timestamp,
           last_scanned_at: saved.last_scanned_at,
         });
@@ -407,6 +432,7 @@ export class WechatOpportunityService {
           last_timestamp: null,
           last_msg_type: null,
           enabled: g.enabled,
+          allowed_senders: g.allowed_senders,
           last_scanned_timestamp: g.last_scanned_timestamp,
           last_scanned_at: g.last_scanned_at,
         })),
@@ -415,13 +441,51 @@ export class WechatOpportunityService {
     }
   }
 
-  async setWatchedGroup(chatUsername: string, chatName: string, enabled: boolean): Promise<WechatWatchedGroup> {
+  async listGroupMembers(chatUsername: string): Promise<{ members: WechatGroupMember[]; error?: string }> {
+    const cleanId = chatUsername.trim();
+    if (!cleanId.endsWith('@chatroom')) {
+      throw new ValidationError('仅允许查询微信群聊（@chatroom）成员');
+    }
+    if (!this.client.configured) {
+      return { members: [], error: '尚未配置 WeChat Runtime 连接' };
+    }
+    if (!this.client.listMembers) {
+      return { members: [], error: '当前 WeChat Runtime 客户端不支持群成员读取' };
+    }
+    try {
+      const raw = await this.client.listMembers(cleanId);
+      const members: WechatGroupMember[] = raw
+        .map((m) => ({
+          username: m.username,
+          display: m.display,
+          contact_display: m.contact_display,
+          group_nickname: m.group_nickname,
+          is_owner: m.is_owner,
+        }))
+        .sort((a, b) => Number(b.is_owner) - Number(a.is_owner) || a.display.localeCompare(b.display, 'zh-CN'));
+      return { members };
+    } catch (err) {
+      return {
+        members: [],
+        error: err instanceof Error ? err.message : '读取微信群成员失败',
+      };
+    }
+  }
+
+  async setWatchedGroup(
+    chatUsername: string,
+    chatName: string,
+    enabled: boolean,
+    allowedSenders?: WechatAllowedSender[],
+  ): Promise<WechatWatchedGroup> {
     const cleanId = chatUsername.trim();
     if (!cleanId.endsWith('@chatroom')) {
       throw new ValidationError('仅允许将微信群聊（@chatroom）加入监听白名单，禁止监听私聊');
     }
     const cleanName = chatName.trim() || cleanId;
     const nowIso = new Date(this.now()).toISOString();
+    const hasSenders = allowedSenders !== undefined;
+    const normalizedSenders = hasSenders ? parseAllowedSenders(allowedSenders) : [];
 
     if (!this.pool) {
       const existing = this.memGroups.get(cleanId);
@@ -429,6 +493,7 @@ export class WechatOpportunityService {
         chat_username: cleanId,
         chat_name: cleanName,
         enabled,
+        allowed_senders: hasSenders ? normalizedSenders : (existing?.allowed_senders ?? []),
         last_scanned_timestamp: existing?.last_scanned_timestamp ?? 0,
         last_scanned_at: existing?.last_scanned_at ?? null,
         updated_at: nowIso,
@@ -438,14 +503,15 @@ export class WechatOpportunityService {
     }
 
     const { rows } = await this.pool.query(
-      `INSERT INTO crm_wechat_watched_groups (chat_username, chat_name, enabled, updated_at)
-       VALUES ($1, $2, $3, now())
+      `INSERT INTO crm_wechat_watched_groups (chat_username, chat_name, enabled, allowed_senders, updated_at)
+       VALUES ($1, $2, $3, $5::jsonb, now())
        ON CONFLICT (chat_username) DO UPDATE SET
          chat_name = EXCLUDED.chat_name,
          enabled = EXCLUDED.enabled,
+         allowed_senders = CASE WHEN $4::boolean THEN $5::jsonb ELSE crm_wechat_watched_groups.allowed_senders END,
          updated_at = now()
        RETURNING *`,
-      [cleanId, cleanName, enabled],
+      [cleanId, cleanName, enabled, hasSenders, JSON.stringify(normalizedSenders)],
     );
     return rowToWatchedGroup(rows[0] as Record<string, unknown>);
   }
@@ -763,11 +829,12 @@ export class WechatOpportunityService {
       const validCampaignIds = new Set(activeCampaigns.map((c) => c.id));
 
       for (const group of targets) {
-        let history = await this.client.getHistory({ chat: group.chat_username, limit: 80, since: sinceDateStr });
+        const fetchLimit = group.allowed_senders.length > 0 ? 200 : 80;
+        let history = await this.client.getHistory({ chat: group.chat_username, limit: fetchLimit, since: sinceDateStr });
         if (history.meta?.status && history.meta.status.startsWith('possibly_stale')) {
           try {
             await this.client.initKeys(true);
-            history = await this.client.getHistory({ chat: group.chat_username, limit: 80, since: sinceDateStr });
+            history = await this.client.getHistory({ chat: group.chat_username, limit: fetchLimit, since: sinceDateStr });
           } catch (err) {
             warnings.push(`${group.chat_name}：密钥刷新失败（${err instanceof Error ? err.message : '未知错误'}）`);
           }
@@ -778,8 +845,10 @@ export class WechatOpportunityService {
           .filter((m) => m.timestamp > minTs)
           .sort((a, b) => a.timestamp - b.timestamp);
 
+        // Advance cursor past all seen window messages (including ignored colleague chatter).
         const maxTs = windowMessages.reduce((acc, m) => Math.max(acc, m.timestamp), group.last_scanned_timestamp);
-        const substantive = windowMessages.filter((m) => m.type_id === 'text' || m.type_id === 'appmsg');
+        const scopedMessages = filterMessagesByAllowedSenders(windowMessages, group.allowed_senders);
+        const substantive = scopedMessages.filter((m) => m.type_id === 'text' || m.type_id === 'appmsg');
 
         if (substantive.length === 0) {
           if (maxTs > group.last_scanned_timestamp) {
@@ -788,7 +857,7 @@ export class WechatOpportunityService {
           scannedGroups.push({
             chat_username: group.chat_username,
             chat_name: group.chat_name,
-            messages_in_window: windowMessages.length,
+            messages_in_window: scopedMessages.length,
             new_count: 0,
             skipped_duplicates: 0,
           });
@@ -797,7 +866,7 @@ export class WechatOpportunityService {
 
         const formattedLines: string[] = [];
         let charCount = 0;
-        for (const m of windowMessages) {
+        for (const m of scopedMessages) {
           const line = `[local_id=${m.local_id}] ${m.time} | ${m.sender} (${m.type_id}): ${m.content.replace(/\s+/g, ' ').slice(0, 800)}`;
           if (charCount + line.length > 14_000) {
             warnings.push(`${group.chat_name}：消息较多，已截断保留前 ${formattedLines.length} 条`);
@@ -836,7 +905,7 @@ export class WechatOpportunityService {
         };
 
         for (const item of extracted) {
-          const hasKeyImage = detectAdjacentKeyImage(item, windowMessages);
+          const hasKeyImage = detectAdjacentKeyImage(item, scopedMessages);
           const triageTier = deriveTriageTier(item, hasKeyImage);
           if (triageTier === 'D_ignore') continue;
 
@@ -899,7 +968,7 @@ export class WechatOpportunityService {
         scannedGroups.push({
           chat_username: group.chat_username,
           chat_name: group.chat_name,
-          messages_in_window: windowMessages.length,
+          messages_in_window: scopedMessages.length,
           new_count: groupNew,
           skipped_duplicates: groupSkipped,
         });

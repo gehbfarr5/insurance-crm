@@ -373,6 +373,7 @@ export const wechatWatchedGroups = pgTable('crm_wechat_watched_groups', {
   chat_username: text('chat_username').primaryKey(),
   chat_name: text('chat_name').notNull(),
   enabled: boolean('enabled').notNull().default(true),
+  allowed_senders: jsonb('allowed_senders').$type<Array<{ username: string; display_name: string }>>().notNull().default([]),
   last_scanned_timestamp: bigint('last_scanned_timestamp', { mode: 'number' }).notNull().default(0),
   last_scanned_at: timestamp('last_scanned_at', { withTimezone: true }),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

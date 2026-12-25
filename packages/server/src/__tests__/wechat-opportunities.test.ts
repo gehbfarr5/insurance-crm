@@ -74,6 +74,22 @@ function createFakeWeixinClient(overrides?: Partial<WeixinMcpTransport>): Weixin
         },
       ],
     })),
+    listMembers: vi.fn(async () => [
+      {
+        username: 'colleague_demo',
+        display: '示例同事',
+        contact_display: '示例同事',
+        group_nickname: '',
+        is_owner: false,
+      },
+      {
+        username: 'admin_demo',
+        display: '示例管理员',
+        contact_display: '示例管理员',
+        group_nickname: '示例内勤',
+        is_owner: true,
+      },
+    ]),
     ...overrides,
   };
 }
@@ -507,5 +523,100 @@ describe('WeChat opportunities REST & MCP bridge', () => {
     // Ensure campaign exists in store
     const campaigns = await store.listCampaigns();
     expect(campaigns.some((c) => c.id === campaignId)).toBe(true);
+  });
+
+  it('supports per-group fixed allowed_senders whitelist, preserves it on toggle, and pre-filters scan input', async () => {
+    const weixinClient = createFakeWeixinClient();
+    let capturedPrompt = '';
+    const promptSpy = vi.fn(async (_instructions: string, userText: string) => {
+      capturedPrompt = userText;
+      return JSON.stringify({
+        opportunities: [
+          {
+            category: 'company_event',
+            relevance: 'high',
+            title: '示例管理员活动通知',
+            summary: '仅由白名单管理员消息抽取。',
+            event_date: '2027-01-12T14:00:00+08:00',
+            location: '示例会议室',
+            registration_type: 'client_proxy',
+            source_local_ids: [101],
+            source_excerpt: 'VIP体检倒计时',
+          },
+        ],
+      });
+    });
+
+    const { app, close } = await buildApp({
+      storage: 'memory',
+      authMode: 'bearer',
+      agentKeys: { human_jin: 'human-secret-token' },
+      weixinClient,
+      todayQueryPrompt: promptSpy,
+      googleSync: { enabled: false, calendarWriteEnabled: false },
+    });
+    closers.push(close);
+
+    // Reject non-@chatroom members lookup
+    const badMembers = await app.inject({
+      method: 'GET',
+      url: '/api/v1/wechat/groups/wxid_personal_demo/members',
+      headers: { authorization: 'Bearer human-secret-token' },
+    });
+    expect(badMembers.statusCode).toBe(400);
+
+    // Members endpoint sorts group owner first
+    const membersRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/wechat/groups/11111111%40chatroom/members',
+      headers: { authorization: 'Bearer human-secret-token' },
+    });
+    expect(membersRes.statusCode).toBe(200);
+    const members = membersRes.json().members as Array<{ username: string; is_owner: boolean }>;
+    expect(members.map((m) => m.username)).toEqual(['admin_demo', 'colleague_demo']);
+    expect(members[0]!.is_owner).toBe(true);
+
+    // Save group with allowed_senders
+    const putWithSenders = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/wechat/groups/11111111%40chatroom',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: {
+        chat_name: '示例公司业务群',
+        enabled: true,
+        allowed_senders: [{ username: 'admin_demo', display_name: '示例管理员' }],
+      },
+    });
+    expect(putWithSenders.statusCode).toBe(200);
+    expect(putWithSenders.json().allowed_senders).toEqual([
+      { username: 'admin_demo', display_name: '示例管理员' },
+    ]);
+
+    // Subsequent toggle omitting allowed_senders MUST preserve existing whitelist
+    const putToggleOnly = await app.inject({
+      method: 'PUT',
+      url: '/api/v1/wechat/groups/11111111%40chatroom',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: { chat_name: '示例公司业务群', enabled: true },
+    });
+    expect(putToggleOnly.statusCode).toBe(200);
+    expect(putToggleOnly.json().allowed_senders).toEqual([
+      { username: 'admin_demo', display_name: '示例管理员' },
+    ]);
+
+    // Scan sends ONLY admin_demo messages to LLM (drops colleague_demo chatter)
+    const scanRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wechat/scan',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: { lookback_hours: 72 },
+    });
+    expect(scanRes.statusCode).toBe(200);
+    expect(capturedPrompt).toContain('示例管理员');
+    expect(capturedPrompt).not.toContain('示例同事');
+    expect(capturedPrompt).not.toContain('喜报点赞');
+    expect(scanRes.json().scanned_groups[0].messages_in_window).toBe(2);
+    expect(scanRes.json().new_opportunities).toBe(1);
+    expect(scanRes.json().opportunities[0].has_key_image).toBe(true);
   });
 });

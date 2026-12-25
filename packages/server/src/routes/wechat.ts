@@ -1,5 +1,6 @@
 import {
   UpdateCampaignLinkageInputSchema,
+  WechatAllowedSenderSchema,
   WechatOpportunityStatusSchema,
   WechatPromoteInputSchema,
   agentProvider,
@@ -12,6 +13,7 @@ import type { WechatOpportunityService } from '../services/wechat-opportunities.
 const toggleGroupSchema = z.object({
   chat_name: z.string().trim().min(1).max(200),
   enabled: z.boolean(),
+  allowed_senders: z.array(WechatAllowedSenderSchema).max(50).optional(),
 }).strict();
 
 const scanBodySchema = z.object({
@@ -45,11 +47,20 @@ export function registerWechatRoutes(
 
     app.get('/groups', async () => service.listAvailableGroups());
 
+    app.get('/groups/:chatUsername/members', async (req, reply) => {
+      try {
+        const { chatUsername } = req.params as { chatUsername: string };
+        return await service.listGroupMembers(chatUsername);
+      } catch (err) {
+        return handleError(err, reply);
+      }
+    });
+
     app.put('/groups/:chatUsername', async (req, reply) => {
       try {
         const { chatUsername } = req.params as { chatUsername: string };
         const body = toggleGroupSchema.parse(req.body);
-        return await service.setWatchedGroup(chatUsername, body.chat_name, body.enabled);
+        return await service.setWatchedGroup(chatUsername, body.chat_name, body.enabled, body.allowed_senders);
       } catch (err) {
         return handleError(err, reply);
       }

@@ -1,13 +1,18 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **线上运行版本**　`2.5.2`（微信活动发现入口重构：待核对 `群活动` 精简卡 + 设置管理分离 + 平台会轻入口，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
+> **线上运行版本**　`2.5.3`（按群固定通知来源人白名单前置过滤 + 待核对精简审阅卡，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.5.3 · 微信群固定通知来源人白名单前置过滤（2026-12-25）
+
+- **单点来源管理（迁移 `0015_wechat_allowed_senders`）**：只读接入 `wx_members`（禁止 `ui_*` / 外发），在「设置 → 微信群发现」支持按已启用群聊勾选固定内勤/管理员作为通知来源人白名单。
+- **前置过滤降噪**：配置发送人白名单后，扫描先按 `sender_username` 过滤出白名单消息（同时扩大拉取窗口至 200 条避免高噪声闲聊挤掉通知），再执行活动抽取与配图检测。
 
 ## 2.5.2 · 微信活动发现入口重构与精简审阅卡（2026-12-25）
 

@@ -18,6 +18,8 @@ import type {
   SyncConflict,
   UpdateCampaignInput,
   UpdateCampaignLinkageInput,
+  WechatAllowedSender,
+  WechatGroupMember,
   WechatGroupSession,
   WechatOpportunity,
   WechatOpportunityStatus,
@@ -711,7 +713,14 @@ export const api = {
       google_calendar_enabled: boolean;
     }>('api/v1/wechat/status'),
   getWechatGroups: () => req<{ groups: WechatGroupSession[]; error?: string }>('api/v1/wechat/groups'),
-  setWechatWatchedGroup: (chatUsername: string, body: { chat_name: string; enabled: boolean }) =>
+  getWechatGroupMembers: (chatUsername: string) =>
+    req<{ members: WechatGroupMember[]; error?: string }>(
+      `api/v1/wechat/groups/${encodeURIComponent(chatUsername)}/members`,
+    ),
+  setWechatWatchedGroup: (
+    chatUsername: string,
+    body: { chat_name: string; enabled: boolean; allowed_senders?: WechatAllowedSender[] },
+  ) =>
     req<WechatWatchedGroup>(`api/v1/wechat/groups/${encodeURIComponent(chatUsername)}`, {
       method: 'PUT',
       body: JSON.stringify(body),
