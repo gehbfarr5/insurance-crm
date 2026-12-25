@@ -24,6 +24,7 @@ export const INTERACTION_OUTCOMES = [
   'attended',
   'not_attended',
   'followed_up',
+  'messaged',
 ] as const;
 
 export const FOLLOWUP_ACTION_TYPES = ['call', 'invite', 'visit', 'policy_review', 'birthday', 'other'] as const;

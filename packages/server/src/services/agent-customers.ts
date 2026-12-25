@@ -15,7 +15,7 @@ const actions:Record<Followup['action_type'],string>={
 };
 const outcomes:Record<Interaction['outcome'],string>={
   connected:'已接通',no_answer:'未接',invited:'已发出邀请',rejected:'拒绝本次',attended:'已到场',
-  not_attended:'未到场',followed_up:'已跟进',
+  not_attended:'未到场',followed_up:'已跟进',messaged:'已发留言',
 };
 const time=(due:string|null)=>due ? Date.parse(due.length===10 ? due+'T00:00:00+08:00' : due) : Infinity;
 const byDue=(a:Followup,b:Followup)=>time(a.due_at)-time(b.due_at) || a.id.localeCompare(b.id);

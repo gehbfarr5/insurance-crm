@@ -1,7 +1,7 @@
-import { phoneRestriction, type Customer, type DeskCustomer, RAPPORT_TAGS } from '@insurance-crm/shared';
+import { allowsWechat, phoneRestriction, type Customer, type DeskCustomer, type WechatTouchScenario, RAPPORT_TAGS } from '@insurance-crm/shared';
 import { plannedTime } from '../lib/task-workflow.js';
 import { beijingTime } from '../lib/campaign-workflow.js';
-import { Phone, Star } from 'lucide-react';
+import { MessageCircle, Phone, Star } from 'lucide-react';
 import { useState, useSyncExternalStore, type Ref } from 'react';
 import {
   fmtDateTime,
@@ -19,19 +19,32 @@ import { deskRows } from '../lib/desk-progress.js';
 import { QuickActions, type QuickOutcome } from './QuickActions.js';
 export { QuickActions, type QuickOutcome } from './QuickActions.js';
 
-export function DeskRegistration({customer,restriction=phoneRestriction(customer),onQuick,compact=false}:{
+export function DeskRegistration({customer,restriction=phoneRestriction(customer),onQuick,onWechatTouch,compact=false}:{
   customer:DeskCustomer;
   restriction?:string|null;
   onQuick:(c:DeskCustomer,o?:QuickOutcome)=>void;
+  onWechatTouch?:(c:DeskCustomer,scenario?:WechatTouchScenario)=>void;
   compact?:boolean;
 }) {
+  const isWechatOnly = customer.tags.some(tag => tag.trim() === '仅微信');
+  const canWechat = Boolean(onWechatTouch && allowsWechat(restriction));
   if (!restriction) return <QuickActions onQuick={o=>onQuick(customer,o)}/>;
-  return <button type="button" className={btn+' h-7 shrink-0 px-2'}
-    title={restriction+'，请先说明通话来源'}
-    aria-label={compact?'补记'+customer.name+'的通话，须说明来源':undefined}
-    onClick={e=>{e.stopPropagation();onQuick(customer)}}>
-    {compact?'补记':'说明来源并补记'}
-  </button>;
+  return <div className="flex items-center gap-1">
+    {isWechatOnly && canWechat && (
+      <button type="button" className={btn+' h-7 shrink-0 px-2'}
+        aria-label={'给'+customer.name+'发微信'}
+        onClick={e=>{e.stopPropagation();onWechatTouch?.(customer)}}>
+        <MessageCircle className="size-3.5" aria-hidden="true"/>
+        <span>微信</span>
+      </button>
+    )}
+    <button type="button" className={btn+' h-7 shrink-0 px-2'}
+      title={restriction+'，请先说明通话来源'}
+      aria-label={compact?'补记'+customer.name+'的通话，须说明来源':undefined}
+      onClick={e=>{e.stopPropagation();onQuick(customer)}}>
+      {compact?'补记':'说明来源并补记'}
+    </button>
+  </div>;
 }
 
 export function CallSummary({ c }: { c: DeskCustomer }) {
@@ -152,6 +165,7 @@ export function DeskTable({
   onOpen,
   onQuick,
   onDial,
+  onWechatTouch,
   onChangeStage,
 }: {
   items: DeskCustomer[]; anchor:string|null; states:Map<string,string>;hidden:string[];
@@ -162,6 +176,7 @@ export function DeskTable({
   onOpen: (c: DeskCustomer, pointer: boolean) => void;
   onQuick: (c: DeskCustomer, o?: QuickOutcome) => void;
   onDial: (c: DeskCustomer) => boolean;
+  onWechatTouch?: (c: DeskCustomer, scenario?: WechatTouchScenario) => void;
   onChangeStage: (c: DeskCustomer, tag: Customer['rapport_tag']) => void;
 }) {
   const mobile = useMobileDesk();
@@ -185,11 +200,20 @@ export function DeskTable({
     </div>],
     ['拨号',155,c=><DialLink customer={c} onDial={onDial} compact/>],
     ['居住地区',150,c=><span title={c.address??''}>{c.address||'地址待补'}</span>],
-    ['上次结果与备注',215,c=><span title={c.last_call_summary||c.manual_summary||''}>
-      {c.last_call_outcome?(OUTCOME_LABEL[c.last_call_outcome]??c.last_call_outcome)+' · ':''}{c.last_call_summary||c.manual_summary||'—'}</span>],
+    ['上次结果与备注',215,c=><span className="inline-flex max-w-full items-center gap-1.5" title={c.last_call_summary||c.manual_summary||''}>
+      {(c.consecutive_no_answer ?? 0) >= 2 && (onWechatTouch && allowsWechat(phoneRestriction(c)) ? (
+        <button type="button" className="crm-miss-streak" title="连续未接，点击转微信补说明"
+          onClick={e=>{e.stopPropagation();onWechatTouch(c,'missed_call')}}>
+          连未接 {c.consecutive_no_answer}
+        </button>
+      ) : (
+        <span className="crm-miss-streak">连未接 {c.consecutive_no_answer}</span>
+      ))}
+      <span className="truncate">{c.last_call_outcome?(OUTCOME_LABEL[c.last_call_outcome]??c.last_call_outcome)+' · ':''}{c.last_call_summary||c.manual_summary||'—'}</span>
+    </span>],
     ['下次行动',158,c=>c.next_action_at?<span className="tnum" title={plannedTime(c.next_action_at,true)}>{plannedTime(c.next_action_at)}</span>:'—'],
     ['有效联络',116,c=>c.last_contact_at?relTime(c.last_contact_at):'暂无'],
-    ['快捷登记',232,c=><DeskRegistration customer={c} onQuick={onQuick}/>],
+    ['快捷登记',232,c=><DeskRegistration customer={c} onQuick={onQuick} onWechatTouch={onWechatTouch}/>],
     ['沟通感受',122,c=><select className={selectCls+' h-7'} value={c.rapport_tag} aria-label={'修改'+c.name+'沟通感受'}
       onClick={e=>e.stopPropagation()} onChange={e=>onChangeStage(c,e.target.value as Customer['rapport_tag'])}>
       {RAPPORT_TAGS.map(t=><option key={t} value={t}>{RAPPORT_LABEL[t]}</option>)}

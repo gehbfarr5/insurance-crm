@@ -6,7 +6,7 @@ import type { CallProgress } from '../lib/useCallQueue.js';
 import { batchKey, directDial, readAnchor, readAnchorPosition, rememberAnchor, markProgress, readProgress, rowState, nextRow, nextCustomerAfterDelete } from '../lib/desk-progress.js';
 import { DeskBatch } from './DeskBatch.js';
 import { NewCustomer } from './NewCustomer.js';
-import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type DeskResponse, type FollowupView } from '@insurance-crm/shared';
+import { ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type Customer, type DeskCustomer, type DeskResponse, type FollowupView, type WechatTouchScenario } from '@insurance-crm/shared';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiUnauthorizedError, type Customer360Response, type SyncStatusResponse, api, req } from '../api.js';
@@ -29,7 +29,7 @@ export function DeskPage({
   location, listRef, onListReady, customerId, onCustomer, onCloseCustomer, onListChange, onScreening,
   entryId, standalone, profileDrafts, backToLive,
   onToast,
-  onUnauthorized, active, onOpenMemo, onCalendar, onOpenTask, onCampaign, onCall, onDial, onCancelDial, revision,
+  onUnauthorized, active, onOpenMemo, onCalendar, onOpenTask, onCampaign, onCall, onDial, onCancelDial, onWechatTouch, revision,
 }: {
   callDrafts: CallDraft[];
   onResume: (d:CallDraft)=>void;
@@ -55,6 +55,7 @@ export function DeskPage({
   onCancelDial:()=>void;
   onCall:(c:PersonRef | null,outcome?:QuickOutcome,cursor?:CallDraft['cursor'])=>void;
   onDial:(c:PersonRef,cursor?:CallDraft['cursor'])=>boolean;
+  onWechatTouch?:(c:DeskCustomer,scenario?:WechatTouchScenario)=>void;
   syncStatus: SyncStatusResponse | null;
   kjgxState: KjgxState;
   onToast: (msg: string) => void;
@@ -272,7 +273,8 @@ export function DeskPage({
       if (ctrl.signal.aborted) return;
       if (d.customer.id !== customerId) throw new Error('客户档案与所选客户不符，请重试。');
       const stats=aggregateCallStats(d.interactions.filter(i=>i.channel==='phone')).get(d.customer.id) ?? EMPTY_CALL_STATS;
-      const row = {...d.customer,...stats,age:ageFromBirthday(d.customer.birthday,d.customer.age_override),id_no:d.customer.id_no??null};
+      const wechatRows=d.interactions.filter(i=>i.channel==='wechat' && !i.record_kind);
+      const row = {...d.customer,...stats,wechat_count:wechatRows.length,last_wechat_at:wechatRows[0]?.occurred_at??null,age:ageFromBirthday(d.customer.birthday,d.customer.age_override),id_no:d.customer.id_no??null};
       setDirect({id:entryId, row, detail:d});
     }).catch(e => {
       if (ctrl.signal.aborted) return;
@@ -493,7 +495,7 @@ export function DeskPage({
   </div>;
   const listProps = {
     scrollRef: listRef, anchor, states, onContinue: continueAfter, onOpen: openDrawer,
-    onQuick: onQuickCall, onDial: onDialCustomer, message: listMessage, loading: pending,
+    onQuick: onQuickCall, onDial: onDialCustomer, onWechatTouch, message: listMessage, loading: pending,
     items: error ? [] : visible, unavailable: error ? [] : unavailable,
   };
   const focusFirst = active && !showDetail && !snapshot && ready && visible.length ? () => {

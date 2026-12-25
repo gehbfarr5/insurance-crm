@@ -6,7 +6,7 @@ import { plannedTime, taskPriorities } from '../lib/task-workflow.js';
 import { actionLabels, beijingTime, dueAt, responseLabel } from '../lib/campaign-workflow.js';
 
 const channels={phone:'电话',platform_event:'活动',wechat:'微信',in_person_visit:'拜访',policy_review:'保单检视',other:'其他'};
-const outcomes={...callLabels,followed_up:'已跟进',attended:'已到场',not_attended:'未到场'};
+const outcomes={...callLabels,followed_up:'已跟进',messaged:'已发留言',attended:'已到场',not_attended:'未到场'};
 export function contactLabel(item:AgentContact|null) {
   return item?[beijingTime(item.occurred_at),channels[item.channel],outcomes[item.outcome],item.summary].filter(Boolean).join(' · '):'未查到记录';
 }

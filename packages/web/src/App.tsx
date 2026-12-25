@@ -22,7 +22,7 @@ import {
   Sparkles,
   UsersRound,
 } from 'lucide-react';
-import type { TodayResult } from '@insurance-crm/shared';
+import type { TodayResult, WechatTouchScenario } from '@insurance-crm/shared';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ApiUnauthorizedError,
@@ -72,6 +72,8 @@ const QuickAgentOverlay = lazy(async () => ({default:(await import('./components
 const AssistantWorkspace = lazy(async()=>({default:(await import('./components/AssistantWorkspace.js')).AssistantWorkspace}));
 const AssistantConnectionsPanel = lazy(async()=>({default:(await import('./components/AssistantConnections.js')).AssistantConnectionsPanel}));
 const CallRecordingModal = lazy(async()=>({default:(await import('./components/CallRecordingModal.js')).CallRecordingModal}));
+const WechatTouchDialog = lazy(async()=>({default:(await import('./components/WechatTouchDialog.js')).WechatTouchDialog}));
+import type { WechatTouchTarget } from './components/WechatTouchDialog.js';
 
 type NavId = Extract<SearchTarget,{kind:'page'}>['page'];
 const assistant = { page: 'assistant' } as const;
@@ -126,6 +128,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const inboxPositions = useRef(new Map<string, InboxPosition>());
   const [linkedProposal,setLinkedProposal]=useState<string>();
   const [linkedWechat,setLinkedWechat]=useState(false);
+  const [wechatTouch, setWechatTouch] = useState<{ target: WechatTouchTarget; scenario?: WechatTouchScenario } | null>(null);
   // A link identifies a suggestion only. Resolve it in the signed-in advisor's inbox.
   useEffect(()=>{
     if(auth!=='ok' || showCall)return;
@@ -851,6 +854,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onStepCustomer={(id,nextList)=>{if(route.page==='desk') replace({...route,...(nextList?{list:nextList}:{}),customerId:id});}}
             onCall={(c,o,cursor)=>startCall(c,o,cursor ? listLocation : undefined,cursor)}
             onDial={(c,cursor)=>dial(c,cursor ? listLocation : undefined,cursor)} onCancelDial={cancelDial}
+            onWechatTouch={(c,scenario)=>setWechatTouch({target:c,scenario})}
             syncStatus={syncStatus}
             kjgxState={kjgx.state}
             onToast={toast}
@@ -878,14 +882,29 @@ function Workspace({initialMessage}: {initialMessage: string}) {
       </main>
       {!cachedOnly && taskOpen && <TaskPanel onOpenTask={openTask} onChanged={changed} onClose={()=>setTaskOpen(false)}
         onSaved={msg=>{changed();toast(msg)}} onStandalone={(text,item)=>{setTaskOpen(false);setIntake({text,item,provider:"manual"})}}/>}
-      {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall} onClose={(draft,next,skipped,silentDiscard)=>{
-        if(!closeCall(draft,next,skipped,silentDiscard) || !next || !draft.origin || !draft.person)return;
+      {!cachedOnly && showCall && call && <CallRecorder key={call.id} draft={call} onChange={saveCall}
+        onWechatTouch={(person, scenario) => setWechatTouch({ target: { id: person.id, name: person.name, primary_phone: person.phone }, scenario })}
+        onClose={(draft,next,skipped,silentDiscard)=>{
+        if(!closeCall(draft,next,skipped,silentDiscard, (person) => setWechatTouch({ target: { id: person.id, name: person.name, primary_phone: person.phone }, scenario: 'missed_call' })) || !next || !draft.origin || !draft.person)return;
         if (standalone && previous?.page === 'desk' && !previous.customerId && previous.list === draft.origin) {
           back(previous);
         } else if (standalone || route.page!=='desk' || route.list!==draft.origin || (route.customerId && route.customerId!==draft.person.id)){
           open({page:'desk',list:draft.origin,customerId:null});
         }
       }} onSaved={changed} />}
+      {!cachedOnly && wechatTouch && (
+        <Suspense fallback={null}>
+          <WechatTouchDialog
+            customer={wechatTouch.target}
+            initialScenario={wechatTouch.scenario}
+            onClose={() => setWechatTouch(null)}
+            onSaved={(msg) => {
+              toast(msg);
+              changed();
+            }}
+          />
+        </Suspense>
+      )}
       {!cachedOnly && intake && (
         <IntakePanel
           start={intake}

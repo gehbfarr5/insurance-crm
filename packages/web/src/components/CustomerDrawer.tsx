@@ -1,4 +1,6 @@
 import { TaskPanel } from './TaskPanel.js';
+import { PreCallBrief } from './PreCallBrief.js';
+import { WechatTouchDialog } from './WechatTouchDialog.js';
 import { TaskSchedule, TaskSource } from './TaskSchedule.js';
 import { changeCrmTask } from '../lib/task-actions.js';
 import { activeTasks, beijingTime, outcomeLabel, replySlot } from '../lib/campaign-workflow.js';
@@ -11,6 +13,7 @@ import {
   type DeskCustomer,
   type Followup,
   type Interaction,
+  type WechatTouchScenario,
   RAPPORT_TAGS,
 } from '@insurance-crm/shared';
 import { Calendar, Check, ChevronLeft, ChevronRight, Contact, Copy, MoreHorizontal, Pencil, Phone, Star, Trash2 } from 'lucide-react';
@@ -230,6 +233,7 @@ export function CustomerDrawer({
   const [copied, setCopied] = useState(false);
   const [contactPreview,setContactPreview] = useState<IcloudPreviewItem | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [wechatTouch, setWechatTouch] = useState<{ scenario?: WechatTouchScenario } | null>(null);
   const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
   const [historyBusy, setHistoryBusy] = useState(false);
 
@@ -251,6 +255,7 @@ export function CustomerDrawer({
     setCopied(false);
     setContactPreview(null);
     setEditOpen(false);
+    setWechatTouch(null);
     setMoreOpen(false);
     selectTab(initialTab);
     setPendingDeleteIds(new Set());
@@ -632,6 +637,12 @@ export function CustomerDrawer({
             </div>
 
             <div className="flex-1 space-y-3 px-3 py-3">
+              <PreCallBrief
+                customer={customer}
+                detail={detail}
+                campaigns={campaigns}
+                onWechatTouch={(scenario) => setWechatTouch({ scenario })}
+              />
               <section className="v2-commit">
                 <div className="flex items-center justify-between gap-1"><span className="flex items-center gap-1"><Calendar size={14}/> 下一步</span>
                   <button className={btn} onClick={()=>setTaskTitle('')}>建待办</button></div>
@@ -1027,6 +1038,23 @@ export function CustomerDrawer({
 
       {taskTitle!==null && <TaskPanel onOpenTask={onOpenTask} onChanged={refreshTask} initialTitle={taskTitle} customer={{id:customer.id,name:customer.name}} onClose={()=>setTaskTitle(null)}
         onSaved={msg=>{onToast(msg);setTick(x=>x+1);onChanged()}}/>}
+      {open && wechatTouch && (
+        <WechatTouchDialog
+          customer={{
+            ...contact,
+            consecutive_no_answer: customer.consecutive_no_answer,
+            last_call_outcome: customer.last_call_outcome,
+          }}
+          detail={detail}
+          initialScenario={wechatTouch.scenario}
+          onClose={() => setWechatTouch(null)}
+          onSaved={(msg) => {
+            onToast(msg);
+            setTick((x) => x + 1);
+            onChanged();
+          }}
+        />
+      )}
       {open && contactPreview && customer?.id === contactPreview.customer_id && <ConfirmContactWrite item={contactPreview}
         onClose={()=>setContactPreview(null)} onSynced={()=>{setTick(t=>t+1);onChanged()}} onToast={onToast}/>}
 

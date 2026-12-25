@@ -119,7 +119,7 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date, inc
   const stats = needsCalls ? await reader.callStats(candidates.map(r => r.customer.id)) : undefined;
   const baseRows = candidates
     .map(r => ({ ...r, stats: stats?.get(r.customer.id) ?? EMPTY_CALL_STATS }))
-    .filter(({ stats: s }) => {
+    .filter(({ customer: c, stats: s }) => {
       switch (callFilter) {
         case 'never_called':
           return s.call_count === 0;
@@ -129,6 +129,10 @@ async function matchingRows(reader: DeskReader, q: DeskQuery, nowDate: Date, inc
           return !s.ever_rejected;
         case 'invited':
           return s.ever_invited;
+        case 'no_answer_2plus':
+          return (s.consecutive_no_answer ?? 0) >= 2;
+        case 'wechat_only':
+          return c.tags.some(t => t.trim() === '仅微信');
         default:
           return true;
       }
@@ -222,7 +226,10 @@ async function renderPage(reader: DeskReader, ids: string[], offset: number, lim
     if (!c) throw new Error('Customer missing from screening snapshot');
     const f = facts.get(id);
     return { ...c, ...(stats.get(id) ?? EMPTY_CALL_STATS),
-      last_contact_at: f?.lastContactAt ?? null, next_action_at: nextAction(f?.open ?? []), age: ageFromBirthday(c.birthday, c.age_override, now) };
+      last_contact_at: f?.lastContactAt ?? null,
+      last_wechat_at: f?.lastWechatAt ?? null,
+      wechat_count: f?.wechatCount ?? 0,
+      next_action_at: nextAction(f?.open ?? []), age: ageFromBirthday(c.birthday, c.age_override, now) };
   });
   return { items, total: ids.length, limit, offset };
 }

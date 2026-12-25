@@ -50,6 +50,8 @@ const monthDay = (day: string) => dayLabel(day, { month: 'long', day: 'numeric' 
 const readTime = (time: string) => monthDay(dayKey(time)) + ' ' + clock(time) + ' 读回';
 const calls = {
   never_called: '没有电话记录',
+  no_answer_2plus: '连续未接 ≥ 2 次',
+  wechat_only: '仅微信客户',
   exclude_7d: '排除近 7 天有电话记录',
   exclude_rejected: '排除曾拒绝',
   invited: '已发出邀约',

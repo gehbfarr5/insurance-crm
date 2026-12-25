@@ -159,7 +159,7 @@ export function useCallQueue(){
     }
     select({...newCall(c,outcome,origin),cursor});
   }
-  function closeCall(d:CallDraft,next=false,skipped=false,silentDiscard=false) {
+  function closeCall(d:CallDraft,next=false,skipped=false,silentDiscard=false,onMissedWechat?:(person:PersonRef)=>void) {
     if(!active.current) return false;
     dismissToast(DIAL_TOAST_PREFIX+d.id);
     const selectedNow=selected.current===d.id;
@@ -179,7 +179,10 @@ export function useCallQueue(){
       id:'call-result',
       text:d.appointment ? (d.person?.name??'')+' · 已转为 CRM 预约，未记通话' : d.replyChanged ? (d.person?.name??'')+' · 原通话已核实，场次答复已有更正，已保留最新记录。'
         : '已核实 · '+(d.person?.name??'')+' · '+(d.members?.length?d.members.length+' 场答复':'通话记录')+(d.next?' · 已关联待办':''),
-      durationMs:3500,
+      durationMs:d.outcome==='no_answer' && onMissedWechat ? 5000 : 3500,
+      ...(d.outcome==='no_answer' && d.person && onMissedWechat && !d.appointment ? {
+        actions:[{label:'微信补说明', onClick:()=>onMissedWechat(d.person!)}],
+      } : {}),
     });
     else if(!skipped)notify(d.pending?'待核对，已保留原编号':isAppointmentDraft(d)?'已暂存预约草稿，未写入待办或通话':'已留在待补录，未写入通话');
     return selectedNow;

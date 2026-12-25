@@ -12,6 +12,8 @@ export interface ContactRange {
 export interface CustomerFacts {
   contactedInRange?: boolean;
   lastContactAt: string | null;
+  lastWechatAt: string | null;
+  wechatCount: number;
   called: boolean;
   orphan: boolean;
   open: Due[];
@@ -33,7 +35,7 @@ export function includeInvitations(stats: Map<string,CallStats>, invited: Iterab
 export function factFor(map: Map<string,CustomerFacts>, id: string) {
   let row = map.get(id);
   if (!row) {
-    row = {lastContactAt: null, called:false, orphan:false, open:[]};
+    row = {lastContactAt: null, lastWechatAt: null, wechatCount: 0, called:false, orphan:false, open:[]};
     map.set(id, row);
   }
   return row;
@@ -53,6 +55,10 @@ export function memoryFacts(
     // clock runs ahead. Effective contact still requires an elapsed time.
     const f = factFor(facts,c.customer_id);
     if (c.channel === 'phone' && !isFutureCall(c.occurred_at,now)) f.called = true;
+    if (c.channel === 'wechat' && !c.record_kind && Number.isFinite(time) && time <= now.getTime()) {
+      f.wechatCount += 1;
+      if (!f.lastWechatAt || time > Date.parse(f.lastWechatAt)) f.lastWechatAt = new Date(time).toISOString();
+    }
     if (!Number.isFinite(time) || time > now.getTime() || !effectiveContact(c)) continue;
     if (!f.lastContactAt || time > Date.parse(f.lastContactAt)) f.lastContactAt = new Date(time).toISOString();
     if (range && time >= (range.start ?? -Infinity) && time < (range.endExclusive ?? Infinity)) {

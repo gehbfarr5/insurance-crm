@@ -184,6 +184,7 @@ const OUTCOME_LABELS: Record<Interaction['outcome'], string> = {
   attended: '已到场',
   not_attended: '未到场',
   followed_up: '已跟进',
+  messaged: '已发留言',
 };
 
 function sanitizeDossierText(raw: string | null | undefined, maxLen = 200): string {

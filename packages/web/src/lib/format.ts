@@ -10,6 +10,7 @@ export const OUTCOME_LABEL: Record<string, string> = {
   attended: '已到场',
   not_attended: '未到场',
   followed_up: '已跟进',
+  messaged: '已发留言',
 };
 
 export const OUTCOME_TONE: Record<string, BadgeTone> = {
@@ -20,6 +21,7 @@ export const OUTCOME_TONE: Record<string, BadgeTone> = {
   attended: 'success',
   not_attended: 'neutral',
   followed_up: 'info',
+  messaged: 'neutral',
 };
 
 export const CHANNEL_LABEL: Record<string, string> = {

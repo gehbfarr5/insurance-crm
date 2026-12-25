@@ -18,9 +18,13 @@ export async function postgresFacts(db: Pick<DbClient, 'execute'>, ids: string[]
   const inRange = range ? sql`bool_or(${effective}
     ${range.start == null ? sql.empty() : sql`AND occurred_at >= ${new Date(range.start).toISOString()}::timestamptz`}
     ${range.endExclusive == null ? sql.empty() : sql`AND occurred_at < ${new Date(range.endExclusive).toISOString()}::timestamptz`})` : sql`false`;
-  const { rows: contacts } = await db.execute<{customer_id:string; called:boolean; contact_at:Date|string|null; in_range:boolean}>(sql`
-    SELECT customer_id, bool_or(channel = 'phone' AND occurred_at <= ${now.toISOString()}::timestamptz + interval '2 minutes') AS called,
-      max(occurred_at) FILTER (WHERE ${effective}) AS contact_at, ${inRange} AS in_range
+  const { rows: contacts } = await db.execute<{customer_id:string; called:boolean; contact_at:Date|string|null; last_wechat_at:Date|string|null; wechat_count:number; in_range:boolean}>(sql`
+    SELECT customer_id,
+      bool_or(channel = 'phone' AND occurred_at <= ${now.toISOString()}::timestamptz + interval '2 minutes') AS called,
+      max(occurred_at) FILTER (WHERE ${effective}) AS contact_at,
+      max(occurred_at) FILTER (WHERE channel = 'wechat' AND record_kind IS NULL AND occurred_at <= ${now.toISOString()}::timestamptz) AS last_wechat_at,
+      (count(*) FILTER (WHERE channel = 'wechat' AND record_kind IS NULL AND occurred_at <= ${now.toISOString()}::timestamptz))::int AS wechat_count,
+      ${inRange} AS in_range
     FROM interactions WHERE customer_id = ANY(${members}::uuid[])
     GROUP BY customer_id`);
   for (const row of contacts) {
@@ -28,6 +32,8 @@ export async function postgresFacts(db: Pick<DbClient, 'execute'>, ids: string[]
     f.called = row.called;
     if (row.in_range) f.contactedInRange = true;
     f.lastContactAt = row.contact_at ? new Date(row.contact_at).toISOString() : null;
+    f.lastWechatAt = row.last_wechat_at ? new Date(row.last_wechat_at).toISOString() : null;
+    f.wechatCount = Number(row.wechat_count ?? 0);
   }
   const { rows: orphan } = await db.execute<{customer_id:string}>(sql`
     SELECT DISTINCT customer_id FROM policies WHERE is_orphan_policy AND customer_id = ANY(${members}::uuid[])`);
@@ -119,6 +125,8 @@ export function postgresDeskReader(
           where.push(sql`NOT EXISTS (${phone} AND i.occurred_at >= ${cutoff}::timestamptz)`);
           break;
         }
+        case 'no_answer_2plus': where.push(sql`EXISTS (${phone} AND i.outcome = 'no_answer')`); break;
+        case 'wechat_only': where.push(sql`'仅微信' = ANY(${customers.tags})`); break;
       }
 
       const rows = await db.select({
@@ -147,12 +155,34 @@ export function postgresDeskReader(
       const stats = new Map<string, CallStats>();
       if (!ids.length) return stats;
       const { rows } = await db.execute<PhoneStatsRow>(sql`
-        SELECT DISTINCT ON (customer_id) customer_id, occurred_at AS last_call_at,
-          outcome AS last_call_outcome, summary AS last_call_summary, (count(*) OVER calls)::int AS call_count,
-          bool_or(outcome = 'rejected') OVER calls AS ever_rejected, bool_or(outcome = 'invited') OVER calls AS ever_invited
-        FROM interactions WHERE channel = 'phone' AND occurred_at <= ${new Date().toISOString()}::timestamptz + interval '2 minutes' AND customer_id = ANY(${sql.param(ids)}::uuid[])
-        WINDOW calls AS (PARTITION BY customer_id)
-        ORDER BY customer_id, occurred_at DESC, id DESC`);
+        WITH ranked AS (
+          SELECT customer_id, occurred_at, outcome, summary, id,
+            row_number() OVER (PARTITION BY customer_id ORDER BY occurred_at DESC, id DESC) AS rn,
+            count(*) OVER (PARTITION BY customer_id) AS call_count,
+            bool_or(outcome = 'rejected') OVER (PARTITION BY customer_id) AS ever_rejected,
+            bool_or(outcome = 'invited') OVER (PARTITION BY customer_id) AS ever_invited
+          FROM interactions
+          WHERE channel = 'phone'
+            AND occurred_at <= ${new Date().toISOString()}::timestamptz + interval '2 minutes'
+            AND customer_id = ANY(${sql.param(ids)}::uuid[])
+        ),
+        breaks AS (
+          SELECT customer_id, min(rn) AS first_non_miss_rn
+          FROM ranked
+          WHERE outcome <> 'no_answer'
+          GROUP BY customer_id
+        )
+        SELECT r.customer_id,
+          r.occurred_at AS last_call_at,
+          r.outcome AS last_call_outcome,
+          r.summary AS last_call_summary,
+          r.call_count::int AS call_count,
+          r.ever_rejected,
+          r.ever_invited,
+          coalesce(b.first_non_miss_rn - 1, r.call_count)::int AS consecutive_no_answer
+        FROM ranked r
+        LEFT JOIN breaks b ON b.customer_id = r.customer_id
+        WHERE r.rn = 1`);
       for (const {customer_id, ...row} of rows) {
         stats.set(customer_id, { ...row, last_call_at: new Date(row.last_call_at).toISOString() });
       }

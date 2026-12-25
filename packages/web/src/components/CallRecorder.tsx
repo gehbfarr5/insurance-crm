@@ -1,4 +1,5 @@
-import { conflictsWithPreference, wechatTitle } from '@insurance-crm/shared';
+import { allowsWechat, conflictsWithPreference, wechatTitle, ageFromBirthday, aggregateCallStats, EMPTY_CALL_STATS, type WechatTouchScenario } from '@insurance-crm/shared';
+import { PreCallBrief } from './PreCallBrief.js';
 import { taskTitleField, preferredPlan } from '../lib/contact-plan.js';
 import { useCallContact } from '../lib/call-contact.js';
 import { appointmentRequest, saveAppointment } from '../lib/call-appointment.js';
@@ -48,10 +49,11 @@ function Dates(){
   </section>;
 }
 
-export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
+export function CallRecorder({draft:d,onChange,onClose,onSaved,onWechatTouch}:{
   draft:CallDraft;onChange:(d:CallDraft)=>void;
   onClose:(d:CallDraft,next?:boolean,skip?:boolean,silentDiscard?:boolean)=>void;
   onSaved:()=>void;
+  onWechatTouch?:(person:PersonRef, scenario?:WechatTouchScenario)=>void;
 }){
   const hasContent=hasCallDraftContent(d);
   const dismiss=()=>onClose(d,false,false,!hasContent);
@@ -271,6 +273,20 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
           }}>确认是同一客户，保留草稿</button>
         </div>}
         {!d.pending && !contact.changed && <PhoneReview review={review}/>}
+        {!isOpen && !future && !d.pending && contact.detail && (() => {
+          const det = contact.detail;
+          const phoneStats = aggregateCallStats(det.interactions.filter(i => i.channel === 'phone')).get(det.customer.id) ?? EMPTY_CALL_STATS;
+          const wechatRows = det.interactions.filter(i => i.channel === 'wechat' && !i.record_kind);
+          const briefCustomer = {
+            ...det.customer,
+            ...phoneStats,
+            age: ageFromBirthday(det.customer.birthday, det.customer.age_override),
+            id_no: det.customer.id_no ?? null,
+            wechat_count: wechatRows.length,
+            last_wechat_at: wechatRows[0]?.occurred_at ?? null,
+          };
+          return <PreCallBrief mode="compact" customer={briefCustomer} detail={det} />;
+        })()}
         {restriction && !d.pending && <div className="crm-phone-review">
           <strong>{restriction} · 不安排主动回电</strong>
           {!isOpen && !future && <>
@@ -305,7 +321,13 @@ export function CallRecorder({draft:d,onChange,onClose,onSaved}:{
             <option value="">请按实际情况选择</option>
             {Object.entries(callLabels).map(([id,label])=><option key={id} value={id}>{label}</option>)}
           </select>
-        </label>}</>}
+        </label>}
+        {!future && d.outcome === 'no_answer' && d.person && allowsWechat(restriction) && onWechatTouch && (
+          <button type="button" className="crm-link self-start text-[12px]"
+            onClick={() => { if (d.person) onWechatTouch(d.person, 'missed_call'); }}>
+            未接？发一条微信补说明
+          </button>
+        )}</>}
         <label>{isOpen?'补充同一通话':future?'预约备注':'沟通摘要'}
           <textarea className={inputCls} rows={2} placeholder={future?'可选，写下约定事项':'可选，客户原话或沟通结果'} value={isOpen?d.annotation??'':d.summary}
             onChange={e=>patch(isOpen?{annotation:e.target.value}:{summary:e.target.value})}/>

@@ -446,3 +446,61 @@ dialog.v2-call[open]{display:flex;flex-direction:column}
     overflow: visible;
   }
 }
+
+/* L-03 Pre-call 3-second objective brief & lightweight WeChat touch */
+.crm-precall-brief {
+  border: 0.5px solid var(--card-border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  padding: 10px 12px;
+}
+.crm-precall-brief--compact {
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+.crm-precall-anchors {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--card-border);
+}
+.crm-precall-anchor {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  font-size: 12px;
+}
+.crm-precall-anchor dt {
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.crm-precall-anchor dd {
+  min-width: 0;
+  color: var(--foreground);
+}
+.crm-miss-streak {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 0.5px solid var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+span.crm-miss-streak { cursor: default; }
+.crm-wechat-scenarios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.v2-wechat-touch .crm-modal-inner {
+  max-width: 520px;
+}

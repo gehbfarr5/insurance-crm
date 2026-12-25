@@ -16,6 +16,8 @@ const GENDER_OPTIONS = [
 const CALL_OPTIONS: ReadonlyArray<{ value: CallFilter; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'never_called', label: '无电话记录' },
+  { value: 'no_answer_2plus', label: '连续未接 ≥ 2 次' },
+  { value: 'wechat_only', label: '仅微信客户' },
   { value: 'exclude_7d', label: '排除近 7 天有记录' },
   { value: 'exclude_rejected', label: '排除有过拒绝记录' },
   { value: 'invited', label: '已邀约' },
@@ -31,6 +33,8 @@ const SORT_OPTIONS: ReadonlyArray<{ value: DeskSortField; label: string }> = [
 const CALL_LABELS: Record<CallFilter, string> = {
   all: '全部',
   never_called: '无电话记录',
+  no_answer_2plus: '连续未接 ≥ 2 次',
+  wechat_only: '仅微信客户',
   exclude_7d: '排除近 7 天有记录',
   exclude_rejected: '排除有过拒绝记录',
   invited: '已邀约',
