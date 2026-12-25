@@ -1,25 +1,49 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { CampaignListItem } from '@insurance-crm/shared';
-import { WechatOpportunitiesPanel } from '../WechatOpportunitiesPanel.js';
+import { WechatReviewList, WechatSettingsPanel } from '../WechatOpportunitiesPanel.js';
 import { CampaignsPage } from '../CampaignsPage.js';
 import { CampaignLinkageCard } from '../CampaignLinkageCard.js';
+import { ReviewInbox } from '../ReviewInbox.js';
 
-describe('WechatOpportunitiesPanel & CampaignsPage integration (v2.5.1)', () => {
-  it('renders triage/calendar rule notice, whitelist button, and status tabs in WechatOpportunitiesPanel', () => {
+describe('WeChat activity discovery UX refactor (v2.5.2)', () => {
+  it('renders streamlined WechatReviewList without admin clutter', () => {
     const html = renderToStaticMarkup(
-      <WechatOpportunitiesPanel active onToast={vi.fn()} onUnauthorized={vi.fn()} />,
+      <WechatReviewList onToast={vi.fn()} onUnauthorized={vi.fn()} />,
     );
-    expect(html).toContain('管理监听群');
-    expect(html).toContain('立即扫描微信群');
-    expect(html).toContain('不自动加日历');
-    expect(html).toContain('占位报名永不写日历');
     expect(html).toContain('待审核');
     expect(html).toContain('已建场');
     expect(html).toContain('已忽略');
+    expect(html).not.toContain('管理监听群');
+    expect(html).not.toContain('立即扫描微信群');
+    expect(html).not.toContain('扫描时间范围');
   });
 
-  it('renders CampaignsPage tab switcher with 平台会档案 and 微信活动发现', () => {
+  it('renders admin controls inside WechatSettingsPanel', () => {
+    const html = renderToStaticMarkup(
+      <WechatSettingsPanel active onToast={vi.fn()} onUnauthorized={vi.fn()} />,
+    );
+    expect(html).toContain('微信群活动发现');
+    expect(html).toContain('监听群白名单');
+    expect(html).toContain('立即扫描微信群');
+  });
+
+  it('renders 群活动 filter tab inside ReviewInbox', () => {
+    const html = renderToStaticMarkup(
+      <ReviewInbox
+        callDrafts={[]}
+        onResume={vi.fn()}
+        onChanged={vi.fn()}
+        onToast={vi.fn()}
+        onSettings={vi.fn()}
+        onCustomer={vi.fn()}
+      />,
+    );
+    expect(html).toContain('群活动');
+    expect(html).toContain('通话与预约');
+  });
+
+  it('keeps CampaignsPage focused on committed campaigns without full WeChat tab takeover', () => {
     const html = renderToStaticMarkup(
       <CampaignsPage
         selectedId={null}
@@ -27,10 +51,12 @@ describe('WechatOpportunitiesPanel & CampaignsPage integration (v2.5.1)', () => 
         onCustomer={vi.fn()}
         onToast={vi.fn()}
         onUnauthorized={vi.fn()}
+        onOpenWechatInbox={vi.fn()}
       />,
     );
-    expect(html).toContain('平台会档案');
-    expect(html).toContain('微信活动发现');
+    expect(html).toContain('平台会');
+    expect(html).not.toContain('平台会视图切换');
+    expect(html).not.toContain('微信活动发现');
   });
 
   it('renders CampaignLinkageCard client-first calendar prompt when first invited/confirmed client exists', () => {

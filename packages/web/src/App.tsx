@@ -12,6 +12,7 @@ import {
   Globe,
   ListChecks,
   LogOut,
+  MessageSquare,
   Mic,
   PanelLeft,
   RefreshCw,
@@ -124,6 +125,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [deskVisited, setDeskVisited] = useState(page==='desk');
   const inboxPositions = useRef(new Map<string, InboxPosition>());
   const [linkedProposal,setLinkedProposal]=useState<string>();
+  const [linkedWechat,setLinkedWechat]=useState(false);
   // A link identifies a suggestion only. Resolve it in the signed-in advisor's inbox.
   useEffect(()=>{
     if(auth!=='ok' || showCall)return;
@@ -246,7 +248,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const [stats, setStats] = useState<DashboardResponse['stats'] | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [kjgxOpen, setKjgxOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<'all' | 'ai' | 'agents' | 'kjgx' | 'contacts' | 'reminders' | 'google'>('all');
+  const [settingsSection, setSettingsSection] = useState<'all' | 'ai' | 'agents' | 'kjgx' | 'contacts' | 'reminders' | 'google' | 'wechat'>('all');
   const [settingsSearch, setSettingsSearch] = useState('');
   const [appearance,setAppearance]=useState(()=>localStorage.getItem('crm.appearance')??'system');
   useLayoutEffect(()=>{
@@ -502,7 +504,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
   const settingsNavGroups: ReadonlyArray<{
     label: string;
     items: ReadonlyArray<{
-      id: 'all' | 'ai' | 'agents' | 'kjgx' | 'contacts' | 'reminders' | 'google';
+      id: 'all' | 'ai' | 'agents' | 'kjgx' | 'contacts' | 'reminders' | 'google' | 'wechat';
       label: string;
       keywords: string;
       icon: typeof Settings;
@@ -523,9 +525,18 @@ function Workspace({initialMessage}: {initialMessage: string}) {
         { id: 'contacts', label: 'iPhone 通讯录', keywords: 'icloud 通讯录 联系人 contacts', icon: ContactRound },
         { id: 'reminders', label: 'iPhone 提醒事项', keywords: 'icloud 提醒 待办 reminders', icon: BellRing },
         { id: 'google', label: 'Google Workspace', keywords: 'google workspace 备用 日历 联系人 待办', icon: Globe },
+        { id: 'wechat', label: '微信群发现', keywords: 'wechat 微信 群 活动 监听 白名单 扫描', icon: MessageSquare },
       ],
     },
   ];
+  const openWechatInbox = () => {
+    setLinkedWechat(true);
+    navigateTo('inbox');
+  };
+  const openWechatSettings = () => {
+    setSettingsSection('wechat');
+    navigateTo('sync');
+  };
   const hasDrafts = () => Boolean(profileDrafts.current.size || Object.keys(session.drafts).length || callDrafts.length || todayQuery.text.trim() || todayQuery.mentions.length || todayQuery.files.length ||
     ['crm.v1.composer', 'crm.v2.task-drafts', 'crm.classic.pendingCall', 'crm.classic.composer']
       .some(key => sessionStorage.getItem(key)));
@@ -642,7 +653,13 @@ function Workspace({initialMessage}: {initialMessage: string}) {
                   </label>}
                   {settingsSection === 'all' && <ClassicWorkspace hasDrafts={hasDrafts()} />}
                   {settingsSection==='agents'?<AssistantConnectionsPanel/>:<>
-                  <ConnectionDetails active={page === 'sync'} section={settingsSection} onToast={toast} />
+                  <ConnectionDetails
+                    active={page === 'sync'}
+                    section={settingsSection}
+                    onToast={toast}
+                    onUnauthorized={onUnauthorized}
+                    onOpenWechatInbox={openWechatInbox}
+                  />
                   <SyncPage
                     sync={syncStatus}
                     section={settingsSection}
@@ -778,8 +795,8 @@ function Workspace({initialMessage}: {initialMessage: string}) {
             onNewTask={()=>setTaskOpen(true)}
             onPending={()=>navigateTo('inbox')} pendingCount={actionableDrafts.length} onOpenIntake={setIntake} onSaved={changed}/>
         </div>}
-        {currentPage==='inbox'&&<ReviewInbox linkedProposal={linkedProposal} clearLink={setLinkedProposal} entryId={entryId} positions={inboxPositions.current} callDrafts={callDrafts} onResume={resumeCall} onDismissDraft={dismissDraft} onChanged={()=>{changed();void refreshMeta()}}
-          onToast={toast} onSettings={()=>navigateTo('sync')} onCustomer={customer}/>}
+        {currentPage==='inbox'&&<ReviewInbox linkedProposal={linkedProposal} clearLink={setLinkedProposal} linkedWechat={linkedWechat} clearWechatLink={()=>setLinkedWechat(false)} entryId={entryId} positions={inboxPositions.current} callDrafts={callDrafts} onResume={resumeCall} onDismissDraft={dismissDraft} onChanged={()=>{changed();void refreshMeta()}}
+          onToast={toast} onSettings={()=>navigateTo('sync')} onWechatSettings={openWechatSettings} onOpenCampaign={activity} onUnauthorized={onUnauthorized} onCustomer={customer}/>}
         {(todayActive || todayVisited) && <div hidden={!todayActive}>
           <TodayPage
             location={displayedToday}
@@ -796,6 +813,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               if(!todayQuery.prefill(text,person)) toast('已保留助手草稿，请先处理后再添加新内容');
               navigateTo('assistant');
             }}
+            onWechatInbox={openWechatInbox}
             active={todayActive}
             readOnly={cachedOnly}
             onIntake={v => { if (!cachedOnly) setIntake(v); }}
@@ -852,6 +870,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               onCustomer={customer}
               onToast={toast}
               onUnauthorized={onUnauthorized}
+              onOpenWechatInbox={openWechatInbox}
             />
           </div>
         )}

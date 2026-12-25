@@ -4,7 +4,10 @@ import type { ImportStagingItem, KjgxWritebackJob, SyncConflict } from '@insuran
 import { req } from '../../api.js';
 import { channelIssues, ConflictRecord, ImportRecord, pendingImports, pendingJobs, ReviewInbox, submitReview } from '../ReviewInbox.js';
 
-vi.mock('../../api.js',()=>({req:vi.fn()}));
+vi.mock('../../api.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api.js')>()),
+  req: vi.fn(),
+}));
 const fetchJson=vi.mocked(req);
 beforeEach(()=>fetchJson.mockReset());
 

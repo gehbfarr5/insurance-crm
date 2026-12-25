@@ -84,7 +84,7 @@ function CardHead({ id, title, extra, action }: {
 
 export function TodayPage({
   location, onView, onViewChange, onIntake, onCampaign, onScreening, onCustomer, onSource,
-  onQueryScreening, onAgent, revision, readOnly = false, active, onBack, onSaved,
+  onQueryScreening, onAgent, onWechatInbox, revision, readOnly = false, active, onBack, onSaved,
 }: {
   location: TodayLocation;
   onView: (location: TodayLocation) => void;
@@ -96,6 +96,7 @@ export function TodayPage({
   onSource: (source: TodayResult | null) => void;
   onQueryScreening: (filters: TodayScreeningFilters, selectionKey?: string) => void;
   onAgent: (text:string, person:CareRecipient)=>void;
+  onWechatInbox?: () => void;
   revision: number;
   readOnly?: boolean;
   active: boolean;
@@ -142,6 +143,16 @@ export function TodayPage({
   const [insightsError,setInsightsError] = useState(false);
   const [insightsTick,retryInsights] = useState(0);
   const [insights, setInsights] = useState<TodayInsights | null>(null);
+  const [wechatPendingCount, setWechatPendingCount] = useState(0);
+
+  useEffect(() => {
+    if (view !== 'home' || !active || readOnly) return;
+    let alive = true;
+    req<{ pending_opportunity_count?: number }>('api/v1/wechat/status')
+      .then((res) => { if (alive) setWechatPendingCount(res.pending_opportunity_count ?? 0); })
+      .catch(() => { if (alive) setWechatPendingCount(0); });
+    return () => { alive = false; };
+  }, [active, readOnly, revision, view]);
 
   const detailOrigin = useRef<{ detail: Detail; trigger: HTMLElement; pointer: boolean } | null>(null);
   const afterClose = useRef<IntakeStart | null>(null);
@@ -422,6 +433,17 @@ export function TodayPage({
     </div>}
     {errors['设备缓存'] && <p className="today-meta" role="status">设备缓存 · {errors['设备缓存']}</p>}
     {detail?.kind !== 'task' && saveFailure}
+    {view === 'home' && !readOnly && wechatPendingCount > 0 && onWechatInbox && (
+      <div
+        role="status"
+        className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--card-border)] bg-[var(--card)] px-3.5 py-2 text-[13px]"
+      >
+        <span>发现 <strong>{wechatPendingCount}</strong> 条微信群新活动待核对</span>
+        <button type="button" className="today-card-link" onClick={onWechatInbox}>
+          去核对<ChevronRight size={14} aria-hidden="true" />
+        </button>
+      </div>
+    )}
     {view === 'home' && (
       <div className="today-dash-grid">
         <button type="button" className="today-kpi-card" onClick={() => openDay(today)}>

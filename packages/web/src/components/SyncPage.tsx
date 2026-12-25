@@ -529,7 +529,7 @@ export function SyncPage({
   sync: SyncStatusResponse | null;
   onToast: (m: string) => void;
   onChanged: () => void;
-  section?: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google';
+  section?: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google' | 'wechat';
 }) {
   return (
     <>

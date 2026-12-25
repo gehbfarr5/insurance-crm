@@ -5,14 +5,13 @@ import type {
   CreateCampaignInput,
 } from '@insurance-crm/shared';
 import { campaignFactBlock, campaignPhase } from '@insurance-crm/shared';
-import { Plus, RefreshCw, Sparkles } from 'lucide-react';
+import { Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiRequestError, ApiUnauthorizedError, api } from '../api.js';
 import { CampaignCancellation } from './CampaignCancellation.js';
 import { CampaignBinding } from './CampaignBinding.js';
 import { CampaignLinkageCard } from './CampaignLinkageCard.js';
 import { CampaignRoster, type MemberSelection } from './CampaignRoster.js';
-import { WechatOpportunitiesPanel } from './WechatOpportunitiesPanel.js';
 import { beijingTime, dateFromForm, mayNeedNotice, scopeChanged, sameScope, type Member, type MemberEdit } from '../lib/campaign-workflow.js';
 import './campaign-workflow.css';
 
@@ -192,10 +191,11 @@ function CampaignEditor({
 }
 
 export function CampaignsPage({
-  selectedId,onSelect,onCustomer,onToast,onUnauthorized,active=true,revision=0,onChanged,
+  selectedId,onSelect,onCustomer,onToast,onUnauthorized,onOpenWechatInbox,active=true,revision=0,onChanged,
 }:{
   selectedId:string|null;onSelect:(id:string)=>void;onCustomer:(id:string)=>void;
   onToast:(message:string)=>void;onUnauthorized:()=>void;
+  onOpenWechatInbox?:()=>void;
   active?:boolean;revision?:number;onChanged?:()=>void;
 }) {
   const [campaigns,setCampaigns]=useState<CampaignListItem[]>([]);
@@ -209,7 +209,6 @@ export function CampaignsPage({
     return ()=>{window.clearInterval(timer);window.removeEventListener('focus',update)};
   },[active]);
   const [cancelling,setCancelling]=useState(false);
-  const [viewMode,setViewMode]=useState<'campaigns'|'wechat'>('campaigns');
   const [wechatPendingCount,setWechatPendingCount]=useState(0);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [loading,setLoading]=useState(true);
@@ -363,48 +362,21 @@ export function CampaignsPage({
   return <div className="campaigns-page" aria-busy={busy}>
     <header className="campaigns-toolbar">
       <h1>平台会</h1>
-      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="平台会视图切换">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={viewMode==='campaigns'}
-          className={viewMode==='campaigns'?btnPrimary:btn}
-          onClick={()=>setViewMode('campaigns')}
-        >
-          平台会档案
+      {wechatPendingCount>0 && onOpenWechatInbox && (
+        <button type="button" className={btn} onClick={onOpenWechatInbox}>
+          待审群活动 ({wechatPendingCount})
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={viewMode==='wechat'}
-          className={viewMode==='wechat'?btnPrimary:btn}
-          onClick={()=>setViewMode('wechat')}
-        >
-          <Sparkles size={14} aria-hidden/> 微信活动发现{wechatPendingCount>0?` (${wechatPendingCount})`:''}
-        </button>
-      </div>
-      {viewMode==='campaigns' && <>
-        <button type="button" className={btn} disabled={busy} onClick={()=>void load()}>
-          <RefreshCw size={14} aria-hidden/> 刷新
-        </button>
-        {ordered.some(c=>c.status==='active' || c.status==='draft') && <button type="button" className={btn}
-          disabled={busy || !!editor || !!listError} onClick={()=>setCancelling(true)}>取消场次</button>}
-        <button type="button" className={btnPrimary} disabled={busy || !!editor || !!listError}
-          onClick={()=>{setActionError('');setEditor({kind:'create',requestId:crypto.randomUUID()})}}>
-          <Plus size={14} aria-hidden/> 新建平台会
-        </button>
-      </>}
+      )}
+      <button type="button" className={btn} disabled={busy} onClick={()=>void load()}>
+        <RefreshCw size={14} aria-hidden/> 刷新
+      </button>
+      {ordered.some(c=>c.status==='active' || c.status==='draft') && <button type="button" className={btn}
+        disabled={busy || !!editor || !!listError} onClick={()=>setCancelling(true)}>取消场次</button>}
+      <button type="button" className={btnPrimary} disabled={busy || !!editor || !!listError}
+        onClick={()=>{setActionError('');setEditor({kind:'create',requestId:crypto.randomUUID()})}}>
+        <Plus size={14} aria-hidden/> 新建平台会
+      </button>
     </header>
-    {viewMode==='wechat' ? (
-      <WechatOpportunitiesPanel
-        active={active && viewMode==='wechat'}
-        onToast={onToast}
-        onUnauthorized={onUnauthorized}
-        onPendingCountChange={setWechatPendingCount}
-        onPromoted={(campaignId)=>{void reload().then(()=>{setViewMode('campaigns');select(campaignId)})}}
-        onOpenCampaign={(campaignId)=>{setViewMode('campaigns');select(campaignId)}}
-      />
-    ) : <>
     {cancelling && <CampaignCancellation campaigns={ordered} onClose={()=>setCancelling(false)} reload={reload}/>}
     {loading && <p role="status" className="campaigns-loading">正在读取平台会…</p>}
     {listError && <ErrorNotice>{'无法核实最新名单，暂时只读。'+listError}</ErrorNotice>}
@@ -452,6 +424,5 @@ export function CampaignsPage({
         </> : !loading && !listError && <div className="roster-empty">{target?'未找到指定活动，请从列表选择其他场次。':'新建平台会，或从客户名单加入本场。'}</div>}
       </div>
     </div>
-    </>}
   </div>;
 }

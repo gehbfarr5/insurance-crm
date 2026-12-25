@@ -3,6 +3,7 @@ import { api, req } from '../api.js';
 import { googleReading, probeIntervalMs, stateLabel, type GoogleStatus } from '../lib/connection-status.js';
 import { btn, btnPrimary, inputCls } from '../lib/ui.js';
 import { ProviderChoice } from './ProviderChoice.js';
+import { WechatSettingsPanel } from './WechatOpportunitiesPanel.js';
 import './settings.css';
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -334,7 +335,7 @@ function WechatRuntimeSummaryCard({ active }: { active: boolean }) {
                   ? `异常 · ${status.doctor.error ?? '请检查微信进程与密钥'}`
                   : '未配置 WEIXIN_MCP_URL / WEIXIN_MCP_TOKEN'}
         </p>
-        <p className="crm-settings-meta">仅读取已勾选的白名单业务群，可在「平台会 → 微信活动发现」管理监听群与审核建场。</p>
+        <p className="crm-settings-meta">仅读取已勾选的白名单业务群，可在「设置 → 微信群发现」管理监听群与手动扫描，在「待核对 → 群活动」快速建场。</p>
       </div>
     </section>
   );
@@ -344,18 +345,23 @@ export function ConnectionDetails({
   active,
   section = 'all',
   onToast,
+  onUnauthorized,
+  onOpenWechatInbox,
 }: {
   active: boolean;
-  section?: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google';
+  section?: 'all' | 'ai' | 'kjgx' | 'contacts' | 'reminders' | 'google' | 'wechat';
   onToast?: (msg: string) => void;
+  onUnauthorized?: () => void;
+  onOpenWechatInbox?: () => void;
 }) {
   const snapshot = useGoogleConnection(active && (section === 'all' || section === 'google'));
   const google = snapshot.data;
   const reading = googleReading(google, snapshot.lastSuccess, snapshot.failed);
   const showAi = section === 'all' || section === 'ai';
   const showGoogle = section === 'all' || section === 'google';
-  const showWechat = section === 'all';
-  if (!showAi && !showGoogle && !showWechat) return null;
+  const showWechatSummary = section === 'all';
+  const showWechatPanel = section === 'wechat';
+  if (!showAi && !showGoogle && !showWechatSummary && !showWechatPanel) return null;
   return (
     <>
       {showAi && (
@@ -366,7 +372,15 @@ export function ConnectionDetails({
           </div>
         </section>
       )}
-      {showWechat && <WechatRuntimeSummaryCard active={active} />}
+      {showWechatSummary && <WechatRuntimeSummaryCard active={active} />}
+      {showWechatPanel && (
+        <WechatSettingsPanel
+          active={active}
+          onToast={onToast}
+          onUnauthorized={onUnauthorized}
+          onOpenWechatInbox={onOpenWechatInbox}
+        />
+      )}
       {showGoogle && (
         <GoogleWorkspacePanel
           google={google}

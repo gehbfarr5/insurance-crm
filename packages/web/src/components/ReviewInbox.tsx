@@ -1,6 +1,7 @@
-import { Asterisk, ChevronRight, FileInput, GitCompareArrows, Phone, RefreshCw, ScrollText, Settings2, Smartphone } from 'lucide-react';
+import { Asterisk, ChevronRight, FileInput, GitCompareArrows, MessageSquare, Phone, RefreshCw, ScrollText, Settings2, Smartphone } from 'lucide-react';
 import type { AgentProposal } from '@insurance-crm/shared';
 import { AgentProposalReview, isClosed, sourceLabel, statusLabels } from './AgentProposalReview.js';
+import { WechatReviewList } from './WechatOpportunitiesPanel.js';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import type { AppleDeliveryList, ImportStagingItem, KjgxWritebackJob, SyncConflict } from '@insurance-crm/shared';
 import { req, type KjgxWorkerStatusResponse, type SyncStatusResponse } from '../api.js';
@@ -16,6 +17,8 @@ import './inbox.css';
 interface Props {
   linkedProposal?:string;
   clearLink?:(value:undefined)=>void;
+  linkedWechat?:boolean;
+  clearWechatLink?:()=>void;
   entryId?:string;
   positions?:Map<string,InboxPosition>;
   callDrafts: CallDraft[];
@@ -24,13 +27,16 @@ interface Props {
   onChanged: ()=>void;
   onToast: (message:string)=>void;
   onSettings: ()=>void;
+  onWechatSettings?: ()=>void;
+  onOpenCampaign?: (campaignId:string)=>void;
+  onUnauthorized?: ()=>void;
   onCustomer: (id:string)=>void;
 }
 
-const labels = {all:'全部', calls:'通话与预约', proposals:'外部建议', imports:'导入待审', conflicts:'资料冲突', logs:'写入回执', jobs:'科技个险'};
+const labels = {all:'全部', calls:'通话与预约', wechat:'群活动', proposals:'外部建议', imports:'导入待审', conflicts:'资料冲突', logs:'写入回执', jobs:'科技个险'};
 type Group = keyof typeof labels;
 export type InboxPosition = {group:Group; record?:string};
-const icons = {calls:Phone, proposals:Asterisk, imports:FileInput, conflicts:GitCompareArrows, logs:ScrollText, jobs:Smartphone};
+const icons = {calls:Phone, wechat:MessageSquare, proposals:Asterisk, imports:FileInput, conflicts:GitCompareArrows, logs:ScrollText, jobs:Smartphone};
 const fields:Record<string,string> = {name:'姓名',fullName:'姓名',phones:'电话',primary_phone:'主号码',phone:'电话',
   birthday:'生日',address:'地址',company:'单位',company_or_occupation:'单位',gender:'性别',note:'备注',carddav_etag:'原卡版本'};
 const origin = {excel_upload:'名单导入', legacy_812_migration:'旧档迁移', family_card_ocr:'家庭卡', agent_note_extract:'笔记提取'};
@@ -212,7 +218,7 @@ export function ConflictRecord({row,onCustomer,onSettings,sourceRef,...controls}
   </RecordRow>;
 }
 
-export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onDismissDraft,onChanged,onToast,onSettings,onCustomer,entryId,positions}:Props) {
+export function ReviewInbox({linkedProposal,clearLink,linkedWechat,clearWechatLink,callDrafts,onResume,onDismissDraft,onChanged,onToast,onSettings,onWechatSettings,onOpenCampaign,onUnauthorized,onCustomer,entryId,positions}:Props) {
   // Keep a location in the workspace only. Decisions and row data must be reloaded.
   const saved=entryId ? positions?.get(entryId) : undefined;
   const [group,setGroup]=useState<Group>(saved?.group ?? 'all');
@@ -233,13 +239,21 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onDism
   const [epoch,setEpoch]=useState(0);
   const [proposalEpoch,refreshProposals]=useState(0);
   const [review,setReview]=useState<AgentProposal>();
+  const [wechatPendingOverride,setWechatPendingOverride]=useState<number|null>(null);
   const proposals=useSource<{proposals:AgentProposal[]}>('assistant/proposals',[entryId,epoch,proposalEpoch].join('/'));
+  const wechatStatus=useSource<{configured:boolean;doctor:{ok:boolean};pending_opportunity_count:number}>('wechat/status',epoch);
   const suggestions=proposals.data?.proposals??[];
   const [importEpoch,refreshImports]=useState(0);
   const [conflictEpoch,refreshConflicts]=useState(0);
   const [logEpoch,refreshLogs]=useState(0);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState('');
+  useEffect(()=>{
+    if(!linkedWechat)return;
+    setGroup('wechat');
+    remember({group:'wechat'});
+    clearWechatLink?.();
+  },[linkedWechat,clearWechatLink]);
   useEffect(()=>{
     if(!linkedProposal || !proposals.data || review)return;
     const target=proposals.data.proposals.find(row=>row.proposal_id===linkedProposal);
@@ -268,6 +282,7 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onDism
   },[drafts.data,conflicts.data,jobs.data,proposals.data]);
   function reload() {
     setEpoch(v=>v+1);
+    setWechatPendingOverride(null);
     setNotice('');
   }
   useEffect(()=>{
@@ -331,6 +346,9 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onDism
     if (feeds.some(f=>f.error)) return '未读全';
     return feeds.every(f=>f.data!==undefined) ? String(n)+(more?'+':'') : '…';
   }
+  counts.wechat=wechatPendingOverride!==null
+    ? String(wechatPendingOverride)
+    : count([wechatStatus],wechatStatus.data?.pending_opportunity_count ?? 0);
   counts.imports=count([drafts],staging.length);
   counts.proposals=count([proposals],suggestions.filter(row=>!isClosed(row)).length);
   counts.conflicts=count([conflicts],open.length);
@@ -344,7 +362,7 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onDism
     if(left<0 || left+button.offsetWidth>strip.clientWidth){
       strip.scrollLeft+=left+(button.offsetWidth-strip.clientWidth)/2;
     }
-  },[group,counts.calls,counts.proposals,counts.imports,counts.conflicts,counts.logs,counts.jobs]);
+  },[group,counts.calls,counts.wechat,counts.proposals,counts.imports,counts.conflicts,counts.logs,counts.jobs]);
   const show=(id:Group)=>group==='all'||group===id;
   const controls={busy,apply:decide};
   const settings=<button type="button" className="crm-link" onClick={navigation().onSettings}>查看连接与队列</button>;
@@ -378,6 +396,18 @@ export function ReviewInbox({linkedProposal,clearLink,callDrafts,onResume,onDism
           </div>
         </div>
       })}
+    </Section>
+
+    <Section visible={show('wechat')} group="wechat" aside={onWechatSettings ? <button type="button" className="crm-link" onClick={onWechatSettings}>监听群设置</button> : undefined}>
+      <WechatReviewList
+        revision={epoch}
+        onToast={onToast}
+        onUnauthorized={onUnauthorized}
+        onOpenWechatSettings={onWechatSettings}
+        onOpenCampaign={onOpenCampaign}
+        onPromoted={(campaignId)=>{onChanged();onOpenCampaign?.(campaignId);}}
+        onPendingCountChange={setWechatPendingOverride}
+      />
     </Section>
 
     <Section visible={show('proposals')} group="proposals" aside={<span className="inbox-meta">含保顾助手草稿</span>}>
