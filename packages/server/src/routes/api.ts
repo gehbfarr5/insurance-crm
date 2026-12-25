@@ -1,6 +1,8 @@
 import {registerFamilyCardRoutes} from './family-card.js';
 import {registerCallRecordingRoutes} from './call-recording.js';
 import type {CallAsrClient} from '../services/call-recording.js';
+import {registerWechatRoutes} from './wechat.js';
+import type {WechatOpportunityService} from '../services/wechat-opportunities.js';
 import { registerAssistantRoutes, type AssistantDeps } from './assistant.js';
 import { InvalidCallChoice, MissingCallChoice, StaleCallChoice } from '../services/call-workflows.js';
 import type {Pool} from 'pg';
@@ -111,6 +113,7 @@ export function registerApiRoutes(
     kjgxService: KjgxWritebackService;
     planner: PlannerIntake;
     asrClient: CallAsrClient;
+    wechatOpportunities: WechatOpportunityService;
     todayQueryPrompt: (preferred?: ProviderId) => JsonPrompt | undefined;
     deliveries: AppleDeliveryJournal;
     intakeJournal: IntakeJournal;
@@ -150,6 +153,7 @@ export function registerApiRoutes(
     const actorOf = (req: FastifyRequest) => (req as FastifyRequest & { crmActor: ActorContext }).crmActor;
     registerFamilyCardRoutes(v1,store,actorOf,authMode==='bearer');
     registerCallRecordingRoutes(v1,{store,asrClient:deps.asrClient,googleSync,actorOf,handleError:handleRouteError});
+    registerWechatRoutes(v1,{service:deps.wechatOpportunities,actorOf,handleError:handleRouteError});
     registerAssistantRoutes(v1,deps.assistant,actorOf,handleRouteError,deps);
     registerPlannerRoutes(v1,deps.planner,actorOf,handleRouteError,
       input => runTodayQuery(input, store, deps.planner, deps.todayQueryPrompt));

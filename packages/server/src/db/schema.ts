@@ -1,5 +1,6 @@
 import type { EventBinding, InviteReply, MemberReviewInput } from '@insurance-crm/shared';
 import {
+  bigint,
   boolean,
   customType,
   date,
@@ -366,4 +367,44 @@ export const workflowReceipts = pgTable('crm_workflow_receipts', {
   member_ids: uuid('member_ids').array().notNull().default([]),
   followup_id: uuid('followup_id'),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const wechatWatchedGroups = pgTable('crm_wechat_watched_groups', {
+  chat_username: text('chat_username').primaryKey(),
+  chat_name: text('chat_name').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  last_scanned_timestamp: bigint('last_scanned_timestamp', { mode: 'number' }).notNull().default(0),
+  last_scanned_at: timestamp('last_scanned_at', { withTimezone: true }),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const wechatOpportunities = pgTable('crm_wechat_opportunities', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  dedup_key: text('dedup_key').notNull().unique(),
+  chat_username: text('chat_username').notNull(),
+  chat_name: text('chat_name').notNull(),
+  source_msg_ids: jsonb('source_msg_ids').$type<number[]>().notNull().default([]),
+  source_excerpt: text('source_excerpt').notNull().default(''),
+  has_key_image: boolean('has_key_image').notNull().default(false),
+  category: text('category').notNull().default('other'),
+  relevance: text('relevance').notNull().default('medium'),
+  title: text('title').notNull(),
+  summary: text('summary').notNull(),
+  event_date: timestamp('event_date', { withTimezone: true }),
+  event_end_date: timestamp('event_end_date', { withTimezone: true }),
+  registration_deadline: timestamp('registration_deadline', { withTimezone: true }),
+  location: text('location'),
+  audience_criteria: text('audience_criteria'),
+  registration_type: text('registration_type').notNull().default('info_only'),
+  action_steps: jsonb('action_steps').$type<string[]>().notNull().default([]),
+  match_criteria: jsonb('match_criteria').$type<Record<string, unknown>>().notNull().default({}),
+  matched_customer_count: integer('matched_customer_count').notNull().default(0),
+  matched_customer_ids: jsonb('matched_customer_ids').$type<string[]>().notNull().default([]),
+  status: text('status').notNull().default('pending_review'),
+  promoted_campaign_id: uuid('promoted_campaign_id').references(() => campaigns.id, { onDelete: 'set null' }),
+  calendar_sync_status: text('calendar_sync_status'),
+  notes: text('notes'),
+  created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

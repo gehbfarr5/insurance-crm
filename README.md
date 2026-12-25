@@ -1,13 +1,18 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **线上运行版本**　`2.4.0`（华为通话录音复盘 + Google Workspace 生产上线，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
+> **线上运行版本**　`2.5.0`（微信群活动发现 B → A + Google Workspace 生产写入，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.5.0 · 领域 B → A：微信群活动发现与平台会串联（2026-12-25）
+
+- **只读白名单直连 `weixin-runtime`**：服务端通过 `WEIXIN_MCP_URL` / `WEIXIN_MCP_TOKEN` 直连首尔本地只读 WeChat MCP（严格限制 `wx_doctor` / `wx_init` / `wx_sessions` / `wx_history`，禁止任何 `ui_*` 或外发动作），默认零监听群，需顾问在「平台会 → 微信活动发现 → 管理监听群」手动勾选业务群（仅 `@chatroom`）。
+- **活动抽取、配图提示与客观初筛**：将微信文本隔离为不可信外部数据，过滤杂讯、区分本人报名/代客报名/双轨报名、对 ±5 分钟内同发送者配图自动标记 `⚠️ 含关键配图`，并按保费、资产、等级与关键词匹配客观候选客户（不虚构关系评分）；全部结果先落 `pending_review` 预览卡，经顾问确认后才幂等建场、加入 `screened_in` 并可选按 `v1.6.1` 规范创建 Google 工作日历空场日程（`👥 活动名称`）。
 
 ## 2.4.0 · 华为通话录音复盘与私有中文 ASR（2026-12-22）
 

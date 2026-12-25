@@ -2,6 +2,12 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 语义化版本规范，每次正式上线或结构性迭代均更新本文件并打 Git Annotated Tag（`vX.Y.Z`）。
 
+## [2.5.0] - 2026-12-25 · 领域 B → A：微信群活动机会发现与 CRM 平台会串联
+
+- **接入首尔只读 `weixin-runtime` MCP**：新增严格只读白名单客户端 `HttpWeixinMcpClient`（仅允许调用 `wx_doctor`、`wx_init`、`wx_sessions`、`wx_history`，禁止 `ui_*` 或任何微信外发）及 `crm_wechat_watched_groups` / `crm_wechat_opportunities` 数据库迁移 `0013_wechat_opportunities`。默认不启用任何群聊，须由顾问手动勾选业务群白名单。
+- **反提示注入、关键配图提示与客观客户初筛**：将微信群文本视为不可信外部数据，自动过滤喜报/刷屏杂讯、合并同活动通知、识别报名对象（本人/代客/双轨/仅通知），相邻 ±5 分钟出现同发送者图片时自动标记 `⚠️ 含关键配图`（兼容 Linux 微信 4.1 V2 `.dat` 限制），并按保费、资产、客户等级与资料关键词做客观事实匹配（严守 D-012 不虚构关系评分）。
+- **预览确认建场与 MCP 只读扩展**：在「平台会 → 微信活动发现」提供监听群白名单管理、扫描控制台与建场预览卡，确认后幂等新建 CRM 平台会、加入初筛入选名单，并可选按 `v1.6.1` 规范向 Google「工作 💼」日历创建空场日程（`👥 活动名称`）；同步新增 3 项只读/草稿级 `/crm-mcp` 工具（工具总数 26）。
+
 ## [2.4.0] - 2026-12-22 · 华为通话录音复盘与私有语音转写闭环
 
 - **华为通话录音自动解析与私有 ASR 转写**：新增 `parseHuaweiRecordingFilename` 解析华为标准录音文件名（自动提取姓名、手机号与北京时间通话时刻并按号码优先匹配 CRM 客户），配套首尔 100% 私有化部署的 `scripts/call-asr-service.py`（`ffmpeg` + `sherpa-onnx` SenseVoiceSmall int8，转写完立即销毁临时音频，不上传第三方云）。同时兼容直接粘贴华为录音机自带的转写文字。

@@ -16,6 +16,11 @@ import type {
   Policy,
   SyncConflict,
   UpdateCampaignInput,
+  WechatGroupSession,
+  WechatOpportunity,
+  WechatOpportunityStatus,
+  WechatPromoteInput,
+  WechatWatchedGroup,
 } from '@insurance-crm/shared';
 
 import { clearTodayCache, discardForbiddenTodayRead, invalidateTodayAfterWrite, todayCacheSession } from './lib/today-cache.js';
@@ -692,4 +697,65 @@ export const api = {
   getStaging: () => req<ImportStagingItem[]>('api/v1/staging'),
   commitStaging: (id: string) => req(`api/v1/staging/${id}/commit`, { method: 'POST', body: '{}' }),
   rejectStaging: (id: string) => req(`api/v1/staging/${id}/reject`, { method: 'POST', body: '{}' }),
+
+  getWechatStatus: () =>
+    req<{
+      configured: boolean;
+      doctor: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; error?: string };
+      watched_group_count: number;
+      pending_opportunity_count: number;
+      providers: Array<{ id: string; label: string }>;
+      default_provider: string | null;
+      google_calendar_enabled: boolean;
+    }>('api/v1/wechat/status'),
+  getWechatGroups: () => req<{ groups: WechatGroupSession[]; error?: string }>('api/v1/wechat/groups'),
+  setWechatWatchedGroup: (chatUsername: string, body: { chat_name: string; enabled: boolean }) =>
+    req<WechatWatchedGroup>(`api/v1/wechat/groups/${encodeURIComponent(chatUsername)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  getWechatOpportunities: (status?: WechatOpportunityStatus) =>
+    req<{ opportunities: WechatOpportunity[] }>(
+      status ? `api/v1/wechat/opportunities?status=${encodeURIComponent(status)}` : 'api/v1/wechat/opportunities',
+    ),
+  scanWechatGroups: (body: {
+    chat_username?: string;
+    lookback_hours?: number;
+    provider?: string;
+    force_full_lookback?: boolean;
+  } = {}) =>
+    req<{
+      scanned_groups: Array<{
+        chat_username: string;
+        chat_name: string;
+        messages_in_window: number;
+        new_count: number;
+        skipped_duplicates: number;
+      }>;
+      new_opportunities: number;
+      skipped_duplicates: number;
+      warnings: string[];
+      opportunities: WechatOpportunity[];
+    }>('api/v1/wechat/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  promoteWechatOpportunity: (id: string, body: WechatPromoteInput) =>
+    req<{
+      opportunity: WechatOpportunity;
+      campaign_id: string;
+      campaign_name: string;
+      members_added: number;
+      replayed: boolean;
+      calendar_sync_status: string | null;
+      calendar_warning: string | null;
+    }>(`api/v1/wechat/opportunities/${encodeURIComponent(id)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  dismissWechatOpportunity: (id: string) =>
+    req<WechatOpportunity>(`api/v1/wechat/opportunities/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: '{}',
+    }),
 };

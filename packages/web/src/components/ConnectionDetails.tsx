@@ -305,6 +305,41 @@ function GoogleWorkspacePanel({
   );
 }
 
+function WechatRuntimeSummaryCard({ active }: { active: boolean }) {
+  const [status, setStatus] = useState<Awaited<ReturnType<typeof api.getWechatStatus>> | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    api.getWechatStatus()
+      .then((res) => { if (!cancelled) { setStatus(res); setFailed(false); } })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [active]);
+
+  const healthy = Boolean(status?.configured && status.doctor.ok);
+  return (
+    <section className="crm-settings-group" aria-labelledby="settings-wechat">
+      <h2 id="settings-wechat">微信群活动发现（weixin-runtime · 只读）</h2>
+      <div className="crm-settings-row">
+        <p role="status">
+          {failed
+            ? '读取失败'
+            : !status
+              ? '正在读取状态…'
+              : healthy
+                ? `在线 · 已监听 ${status.watched_group_count} 个业务群 · 待审核机会 ${status.pending_opportunity_count} 条`
+                : status.configured
+                  ? `异常 · ${status.doctor.error ?? '请检查微信进程与密钥'}`
+                  : '未配置 WEIXIN_MCP_URL / WEIXIN_MCP_TOKEN'}
+        </p>
+        <p className="crm-settings-meta">仅读取已勾选的白名单业务群，可在「平台会 → 微信活动发现」管理监听群与审核建场。</p>
+      </div>
+    </section>
+  );
+}
+
 export function ConnectionDetails({
   active,
   section = 'all',
@@ -319,7 +354,8 @@ export function ConnectionDetails({
   const reading = googleReading(google, snapshot.lastSuccess, snapshot.failed);
   const showAi = section === 'all' || section === 'ai';
   const showGoogle = section === 'all' || section === 'google';
-  if (!showAi && !showGoogle) return null;
+  const showWechat = section === 'all';
+  if (!showAi && !showGoogle && !showWechat) return null;
   return (
     <>
       {showAi && (
@@ -330,6 +366,7 @@ export function ConnectionDetails({
           </div>
         </section>
       )}
+      {showWechat && <WechatRuntimeSummaryCard active={active} />}
       {showGoogle && (
         <GoogleWorkspacePanel
           google={google}

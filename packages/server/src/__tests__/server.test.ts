@@ -40,7 +40,7 @@ describe('Insurance CRM Server REST + MCP + KJGX + iCloud Sync', () => {
     });
     expect(listRes.statusCode).toBe(200);
     const body = listRes.json() as { result: { tools: Array<{ name: string }> } };
-    expect(body.result.tools).toHaveLength(23);
+    expect(body.result.tools).toHaveLength(26);
 
     const searchRes = await handle.app.inject({
       method: 'POST',

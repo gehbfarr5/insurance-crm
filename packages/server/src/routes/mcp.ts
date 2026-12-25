@@ -24,6 +24,8 @@ import { GoogleWritePilotDeniedError } from '../services/google-write-pilot.js';
 import { IcloudWriteLockedError, type IcloudSyncService } from '../services/icloud-sync.js';
 import type { KjgxWritebackService } from '../services/kjgx-worker-api.js';
 import type { RemindersSyncService } from '../services/reminders-sync.js';
+import type { WechatOpportunityService } from '../services/wechat-opportunities.js';
+import { WechatOpportunityStatusSchema, agentProvider } from '@insurance-crm/shared';
 import { ConflictError, type CrmStore, NotFoundError } from '../services/store.js';
 import { resolveActorFromRequest } from './api.js';
 
@@ -392,6 +394,34 @@ export const CRM_MCP_TOOLS: McpToolDef[] = [
       'Bidirectional sync between CRM followups and Google Tasks v1.0 four lists. Pass followup_id for a single CRM followup. User-deleted tasks are never recreated.',
     inputSchema: { type: 'object', properties: { followup_id: { type: 'string', format: 'uuid' } } },
   },
+  {
+    name: 'crm_wechat_status',
+    description: 'Check read-only WeChat Runtime connection status, watched group count, and pending activity opportunity drafts.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'crm_wechat_list_opportunities',
+    description: 'List WeChat-discovered company activity / client benefit opportunity drafts with objective CRM customer matches. Never auto-promotes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['pending_review', 'promoted', 'dismissed'] },
+      },
+    },
+  },
+  {
+    name: 'crm_wechat_scan_groups',
+    description: 'Scan ONLY whitelisted WeChat work groups to stage pending_review activity opportunity drafts. Never reads DMs and never creates campaigns or calendar events.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chat_username: { type: 'string' },
+        lookback_hours: { type: 'integer', minimum: 1, maximum: 336 },
+        provider: { type: 'string', enum: ['antigravity', 'codex', 'deepseek', 'custom'] },
+        force_full_lookback: { type: 'boolean' },
+      },
+    },
+  },
 ];
 
 const JsonRpcSchema = z.object({
@@ -412,10 +442,11 @@ export function registerMcpRoute(
     authMode: 'bearer' | 'dev';
     keyMap: Map<string, string>;
     planner:PlannerIntake;
+    wechatOpportunities: WechatOpportunityService;
     serverVersion: string;
   },
 ) {
-  const { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap } = deps;
+  const { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap, wechatOpportunities } = deps;
 
   app.get('/crm-mcp', async (req, reply) => {
     const actor = resolveActorFromRequest(req, authMode, keyMap);
@@ -715,6 +746,24 @@ export function registerMcpRoute(
               actor,
               z.string().uuid().optional().parse(args.followup_id),
             );
+            break;
+          case 'crm_wechat_status':
+            data = await wechatOpportunities.getStatus();
+            break;
+          case 'crm_wechat_list_opportunities':
+            data = {
+              opportunities: await wechatOpportunities.listOpportunities(
+                args.status ? WechatOpportunityStatusSchema.parse(args.status) : undefined,
+              ),
+            };
+            break;
+          case 'crm_wechat_scan_groups':
+            data = await wechatOpportunities.scanWatchedGroups({
+              chatUsername: typeof args.chat_username === 'string' ? args.chat_username : undefined,
+              lookbackHours: typeof args.lookback_hours === 'number' ? args.lookback_hours : undefined,
+              provider: args.provider ? agentProvider.parse(args.provider) : undefined,
+              forceFullLookback: args.force_full_lookback === true,
+            });
             break;
           default:
             return {

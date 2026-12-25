@@ -14,3 +14,4 @@ export * from './assistant-connections.js';
 export * from './assistant-route.js';
 export * from './family-card.js';
 export * from './call-recording.js';
+export * from './wechat-opportunities.js';

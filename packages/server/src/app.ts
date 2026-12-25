@@ -21,6 +21,8 @@ import {registerAppleNotesWorker} from './routes/apple-notes-worker.js';
 import {registerIntakeWorkerRoutes} from './routes/intake-worker.js';
 import { registerMcpRoute } from './routes/mcp.js';
 import { CallAsrClient } from './services/call-recording.js';
+import { HttpWeixinMcpClient, type WeixinMcpTransport } from './services/weixin-mcp-client.js';
+import { WechatOpportunityService } from './services/wechat-opportunities.js';
 import { type CardDavTransport, DirectIcloudCardDavClient } from './services/carddav-client.js';
 import { type GoogleSyncOptions, GoogleSyncService } from './services/google-sync.js';
 import { GoogleWriteGuard, PostgresWriteJournal } from './services/google-write-guard.js';
@@ -69,6 +71,8 @@ export interface BuildAppOptions {
   asrBridgeUrl?: string;
   asrBridgeToken?: string;
   asrFetch?: typeof fetch;
+  weixinClient?: WeixinMcpTransport;
+  weixinAutoScanIntervalSec?: number;
   googleSync?: GoogleSyncOptions;
   vault?: IdVault;
   logger?: boolean;
@@ -235,6 +239,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
       opts.notesWorkerToken,opts.notesBridgeToken,opts.remindersBridgeToken,process.env.CRM_INTAKE_WORKER_TOKEN,
       process.env.CRM_NOTES_WORKER_TOKEN,process.env.PYICLOUD_BRIDGE_TOKEN,process.env.ICLOUD_ACCESS_KEY,
       process.env.CRM_MODEL_KEY,process.env.CRM_DEEPSEEK_API_KEY,process.env.CRM_MODEL_WORKER_TOKEN,
+      process.env.WEIXIN_MCP_TOKEN,
     ]);
   } catch(error) {
     remindersSync.stopAutoSync();
@@ -287,13 +292,31 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     token: opts.asrBridgeToken ?? process.env.CRM_ASR_BRIDGE_TOKEN,
     fetchImpl: opts.asrFetch,
   });
+  const weixinClient = opts.weixinClient ?? new HttpWeixinMcpClient({
+    url: process.env.WEIXIN_MCP_URL,
+    token: process.env.WEIXIN_MCP_TOKEN,
+  });
+  const todayQueryPrompt = (preferred?: Parameters<typeof configuredJsonPrompt>[0]) =>
+    opts.todayQueryPrompt ?? configuredJsonPrompt(preferred);
+  const wechatOpportunities = new WechatOpportunityService({
+    client: weixinClient,
+    store,
+    googleSync,
+    pool: poolForWork,
+    jsonPrompt: todayQueryPrompt,
+  });
+  const weixinScanInterval =
+    opts.weixinAutoScanIntervalSec ?? Number(process.env.WEIXIN_AUTO_SCAN_INTERVAL_SEC ?? 0);
+  if (Number.isFinite(weixinScanInterval) && weixinScanInterval >= 300) {
+    wechatOpportunities.startAutoScan(weixinScanInterval);
+  }
   registerApiRoutes(app, { assistant,store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap,planner, asrClient,
-    todayQueryPrompt:preferred=>opts.todayQueryPrompt??configuredJsonPrompt(preferred),deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
+    wechatOpportunities, todayQueryPrompt,deliveries,intakeJournal,contactWorker,campaignWorker,pool:poolForWork });
   const { version: serverVersion } = JSON.parse(
     fs.readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'),
   ) as { version: string };
   registerAssistantMcp(app, connections, assistant.service, serverVersion);
-  registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap, planner, serverVersion });
+  registerMcpRoute(app, { store, icloudSync, remindersSync, googleSync, kjgxService, authMode, keyMap, planner, wechatOpportunities, serverVersion });
 
   // Serve built React PWA when present
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -313,6 +336,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{
     store,
     close: async () => {
       remindersSync.stopAutoSync();
+      wechatOpportunities.stopAutoScan();
       await planner.stopQueue();
       await contactWorker.stop();
       await campaignWorker.stop();

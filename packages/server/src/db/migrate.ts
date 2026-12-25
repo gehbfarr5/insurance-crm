@@ -14,6 +14,7 @@ export const crmMigrations = [
   '0010_call_workflows',
   '0011_screening_phones',
   '0012_agent_proposals',
+  '0013_wechat_opportunities',
 ];
 
 export async function migrateCrmDatabase(pool: Pool): Promise<void> {
