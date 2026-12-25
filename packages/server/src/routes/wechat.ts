@@ -136,5 +136,18 @@ export function registerWechatRoutes(
         return handleError(err, reply);
       }
     });
+
+    app.post('/campaigns/:campaignId/sync-calendar', async (req, reply) => {
+      try {
+        const { campaignId } = z.object({ campaignId: z.string().uuid() }).parse(req.params);
+        const body = z.object({
+          request_id: z.string().uuid(),
+          location: z.string().trim().max(240).nullable().optional(),
+        }).strict().parse(req.body);
+        return await service.syncCampaignToGoogleCalendar(campaignId, body, actorOf(req));
+      } catch (err) {
+        return handleError(err, reply);
+      }
+    });
   }, { prefix: '/wechat' });
 }

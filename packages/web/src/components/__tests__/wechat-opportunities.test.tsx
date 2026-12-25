@@ -98,7 +98,11 @@ describe('WeChat activity discovery UX refactor (v2.5.2)', () => {
         },
       ],
     };
-    const invitedHtml = renderToStaticMarkup(<CampaignLinkageCard campaign={withInvited} onToast={vi.fn()} />);
+    const invitedHtml = renderToStaticMarkup(
+      <CampaignLinkageCard campaign={withInvited} onToast={vi.fn()} onOpenIntake={vi.fn()} />,
+    );
     expect(invitedHtml).toContain('已有 1 位已邀约/已确认客户');
+    expect(invitedHtml).toContain('预览写入 iCloud 日历');
+    expect(invitedHtml).toContain('预览同步 Google 日历');
   });
 });

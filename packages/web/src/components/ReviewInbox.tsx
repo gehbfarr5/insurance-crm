@@ -402,6 +402,7 @@ export function ReviewInbox({linkedProposal,clearLink,linkedWechat,clearWechatLi
       <WechatReviewList
         revision={epoch}
         onToast={onToast}
+        onChanged={onChanged}
         onUnauthorized={onUnauthorized}
         onOpenWechatSettings={onWechatSettings}
         onOpenCampaign={onOpenCampaign}

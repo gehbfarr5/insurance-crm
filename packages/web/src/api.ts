@@ -711,6 +711,8 @@ export const api = {
       providers: Array<{ id: string; label: string }>;
       default_provider: string | null;
       google_calendar_enabled: boolean;
+      last_auto_scan_at?: string | null;
+      last_auto_scan_error?: string | null;
     }>('api/v1/wechat/status'),
   getWechatGroups: () => req<{ groups: WechatGroupSession[]; error?: string }>('api/v1/wechat/groups'),
   getWechatGroupMembers: (chatUsername: string) =>
@@ -783,6 +785,14 @@ export const api = {
       `api/v1/wechat/campaigns/${encodeURIComponent(campaignId)}/linkage`,
       {
         method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    ),
+  syncCampaignWechatCalendar: (campaignId: string, body: { request_id: string; location?: string | null }) =>
+    req<{ linkage: CampaignWechatLinkage; calendar_event_id: string | null; attendee_count: number }>(
+      `api/v1/wechat/campaigns/${encodeURIComponent(campaignId)}/sync-calendar`,
+      {
+        method: 'POST',
         body: JSON.stringify(body),
       },
     ),

@@ -871,6 +871,7 @@ function Workspace({initialMessage}: {initialMessage: string}) {
               onToast={toast}
               onUnauthorized={onUnauthorized}
               onOpenWechatInbox={openWechatInbox}
+              onIntake={(start) => { if (!cachedOnly) setIntake(start); }}
             />
           </div>
         )}

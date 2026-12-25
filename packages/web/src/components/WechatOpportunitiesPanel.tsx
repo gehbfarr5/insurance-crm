@@ -32,6 +32,8 @@ export interface WechatStatus {
   providers: Array<{ id: string; label: string }>;
   default_provider: string | null;
   google_calendar_enabled: boolean;
+  last_auto_scan_at?: string | null;
+  last_auto_scan_error?: string | null;
 }
 
 const cardCls = 'min-w-0 rounded-xl border border-[var(--card-border)] bg-[var(--card)] p-3.5 sm:p-4';
@@ -57,6 +59,7 @@ function MetaFact({ label, value }: { label: string; value: string | null }) {
 export function WechatReviewList({
   revision = 0,
   onToast,
+  onChanged,
   onUnauthorized,
   onPromoted,
   onOpenCampaign,
@@ -65,6 +68,7 @@ export function WechatReviewList({
 }: {
   revision?: number;
   onToast: (message: string) => void;
+  onChanged?: () => void;
   onUnauthorized?: () => void;
   onPromoted?: (campaignId: string) => void;
   onOpenCampaign?: (campaignId: string) => void;
@@ -199,6 +203,7 @@ export function WechatReviewList({
     try {
       await api.restoreWechatOpportunity(opp.id);
       await loadAll(tab);
+      onChanged?.();
       pushToast({ text: `已恢复待审核：${opp.title}`, durationMs: 3200 });
     } catch (err) {
       if (err instanceof ApiUnauthorizedError) {
@@ -218,6 +223,7 @@ export function WechatReviewList({
     try {
       await api.dismissWechatOpportunity(opp.id);
       await loadAll(tab);
+      onChanged?.();
       pushToast({
         id: `wechat-dismiss:${opp.id}`,
         text: `已忽略：${opp.title}`,
@@ -228,6 +234,7 @@ export function WechatReviewList({
           void api.restoreWechatOpportunity(opp.id)
             .then(async () => {
               await loadAll(tab);
+              onChanged?.();
               pushToast({ text: `已恢复待审核：${opp.title}`, durationMs: 3200 });
             })
             .catch((err) => {
@@ -822,6 +829,11 @@ export function WechatSettingsPanel({
             <Sparkles size={14} aria-hidden /> {scanning ? '扫描分析中…' : '立即扫描微信群'}
           </button>
         </div>
+        {status?.last_auto_scan_error && (
+          <p role="alert" className="text-[12.5px] text-[color:var(--error)]">
+            最近一次后台自动扫描异常：{status.last_auto_scan_error}
+          </p>
+        )}
         {scanSummary && <p role="status" className="text-[12.5px] break-words">{scanSummary}</p>}
         {error && (
           <p role="alert" className="text-[12.5px] text-[color:var(--error)]">{error}</p>

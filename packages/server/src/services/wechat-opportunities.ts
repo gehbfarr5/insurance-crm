@@ -22,6 +22,7 @@ import {
   formatEmptyGroupEventTitle,
   formatOpportunityCampaignNotes,
   matchOpportunityCustomers,
+  stripGroupEventTitlePrefix,
 } from '@insurance-crm/shared';
 import { z } from 'zod';
 import type { GoogleSyncService } from './google-sync.js';
@@ -41,6 +42,8 @@ export interface WechatStatusResponse {
   providers: Array<{ id: string; label: string }>;
   default_provider: string | null;
   google_calendar_enabled: boolean;
+  last_auto_scan_at: string | null;
+  last_auto_scan_error: string | null;
 }
 
 export interface WechatScanResult {
@@ -297,6 +300,8 @@ export class WechatOpportunityService {
   private readonly memLinks = new Map<string, CampaignWechatLinkage>();
   private timer?: ReturnType<typeof setInterval>;
   private scanning = false;
+  private lastAutoScanAt: string | null = null;
+  private lastAutoScanError: string | null = null;
 
   constructor(deps: {
     client: WeixinMcpTransport;
@@ -348,6 +353,8 @@ export class WechatOpportunityService {
       providers,
       default_provider: resolvedDefault,
       google_calendar_enabled: this.googleSync.calendarWriteEnabled,
+      last_auto_scan_at: this.lastAutoScanAt,
+      last_auto_scan_error: this.lastAutoScanError,
     };
   }
 
@@ -847,8 +854,8 @@ export class WechatOpportunityService {
 
         // Advance cursor past all seen window messages (including ignored colleague chatter).
         const maxTs = windowMessages.reduce((acc, m) => Math.max(acc, m.timestamp), group.last_scanned_timestamp);
-        const scopedMessages = filterMessagesByAllowedSenders(windowMessages, group.allowed_senders);
-        const substantive = scopedMessages.filter((m) => m.type_id === 'text' || m.type_id === 'appmsg');
+        const scopedNew = filterMessagesByAllowedSenders(windowMessages, group.allowed_senders);
+        const substantive = scopedNew.filter((m) => m.type_id === 'text' || m.type_id === 'appmsg');
 
         if (substantive.length === 0) {
           if (maxTs > group.last_scanned_timestamp) {
@@ -857,16 +864,23 @@ export class WechatOpportunityService {
           scannedGroups.push({
             chat_username: group.chat_username,
             chat_name: group.chat_name,
-            messages_in_window: scopedMessages.length,
+            messages_in_window: scopedNew.length,
             new_count: 0,
             skipped_duplicates: 0,
           });
           continue;
         }
 
+        // Include a 10-minute lookback overlap for image/text correlation across scan boundaries.
+        const contextMinTs = opts.forceFullLookback ? lookbackSec : Math.max(lookbackSec, minTs - 600);
+        const contextMessages = filterMessagesByAllowedSenders(
+          history.messages.filter((m) => m.timestamp > contextMinTs).sort((a, b) => a.timestamp - b.timestamp),
+          group.allowed_senders,
+        );
+
         const formattedLines: string[] = [];
         let charCount = 0;
-        for (const m of scopedMessages) {
+        for (const m of contextMessages) {
           const line = `[local_id=${m.local_id}] ${m.time} | ${m.sender} (${m.type_id}): ${m.content.replace(/\s+/g, ' ').slice(0, 800)}`;
           if (charCount + line.length > 14_000) {
             warnings.push(`${group.chat_name}：消息较多，已截断保留前 ${formattedLines.length} 条`);
@@ -905,7 +919,7 @@ export class WechatOpportunityService {
         };
 
         for (const item of extracted) {
-          const hasKeyImage = detectAdjacentKeyImage(item, scopedMessages);
+          const hasKeyImage = detectAdjacentKeyImage(item, contextMessages);
           const triageTier = deriveTriageTier(item, hasKeyImage);
           if (triageTier === 'D_ignore') continue;
 
@@ -968,7 +982,7 @@ export class WechatOpportunityService {
         scannedGroups.push({
           chat_username: group.chat_username,
           chat_name: group.chat_name,
-          messages_in_window: scopedMessages.length,
+          messages_in_window: scopedNew.length,
           new_count: groupNew,
           skipped_duplicates: groupSkipped,
         });
@@ -1176,6 +1190,57 @@ export class WechatOpportunityService {
     };
   }
 
+  async syncCampaignToGoogleCalendar(
+    campaignId: string,
+    input: { request_id: string; location?: string | null },
+    actor: ActorContext,
+  ): Promise<{ linkage: CampaignWechatLinkage; calendar_event_id: string | null; attendee_count: number }> {
+    const campaigns = await this.store.listCampaigns();
+    const campaign = campaigns.find((c) => c.id === campaignId);
+    if (!campaign) {
+      throw new NotFoundError('未找到该平台会');
+    }
+    if (campaign.status === 'cancelled') {
+      throw new ValidationError('已取消的场次不能同步新建日历');
+    }
+    if (!campaign.event_date) {
+      throw new ValidationError('请先补全活动时间后再同步日历');
+    }
+
+    const attendees = campaign.members
+      .filter((m) => m.invite_reply === 'accepted' || m.invite_reply === 'invited')
+      .map((m) => ({
+        name: m.customer_name,
+        status: (m.invite_reply === 'accepted' ? 'confirmed' : 'invited') as 'confirmed' | 'invited',
+      }));
+    if (attendees.length === 0) {
+      throw new ValidationError('按「客户不去本人不去」原则，请先有至少 1 位已邀约或已确认客户后再写入日历');
+    }
+    if (!this.googleSync.calendarWriteEnabled) {
+      throw new ValidationError('Google 工作日历写入开关未开启');
+    }
+
+    const endIso = new Date(Date.parse(campaign.event_date) + 2 * 3600_000).toISOString();
+    const calRes = await this.googleSync.upsertCalendarEvent(
+      {
+        mode: 'platform_event',
+        requestId: input.request_id,
+        activityName: stripGroupEventTitlePrefix(campaign.name) || campaign.name,
+        startIso: campaign.event_date,
+        endIso,
+        location: input.location?.trim() || undefined,
+        attendees,
+      },
+      actor,
+    );
+    const maybeId = (calRes as { event_id?: string; id?: string } | undefined)?.event_id ??
+      (calRes as { event_id?: string; id?: string } | undefined)?.id ??
+      null;
+    const calendarEventId = typeof maybeId === 'string' ? maybeId : null;
+    const linkage = await this.upsertCampaignLinkage(campaignId, { calendar_event_id: calendarEventId });
+    return { linkage, calendar_event_id: calendarEventId, attendee_count: attendees.length };
+  }
+
   startAutoScan(intervalSec: number): void {
     this.stopAutoScan();
     if (!this.client.configured || !Number.isFinite(intervalSec) || intervalSec < 300) return;
@@ -1183,10 +1248,16 @@ export class WechatOpportunityService {
       void this.listWatchedGroups()
         .then((groups) => {
           if (!groups.some((g) => g.enabled)) return;
-          return this.scanWatchedGroups({ lookbackHours: 48 });
+          this.lastAutoScanAt = new Date(this.now()).toISOString();
+          return this.scanWatchedGroups({ lookbackHours: 48 }).then(() => {
+            this.lastAutoScanError = null;
+          });
         })
-        .catch(() => {
-          // Periodic background scans fail closed without crashing the API process.
+        .catch((err) => {
+          const message = err instanceof Error ? err.message : String(err);
+          this.lastAutoScanAt = new Date(this.now()).toISOString();
+          this.lastAutoScanError = message;
+          console.error('[wechat-auto-scan]', message);
         });
     }, Math.trunc(intervalSec) * 1000);
     if (typeof this.timer.unref === 'function') this.timer.unref();

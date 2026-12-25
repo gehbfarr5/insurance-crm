@@ -708,4 +708,149 @@ describe('WeChat opportunities REST & MCP bridge', () => {
     });
     expect(restorePromoted.statusCode).toBe(400);
   });
+
+  it('includes a 10-minute lookback overlap for image/text correlation across incremental scans', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const weixinClient = createFakeWeixinClient({
+      getHistory: vi.fn(async () => ({
+        chat: '示例工作群',
+        username: '11111111@chatroom',
+        is_group: true,
+        meta: { status: 'ok' },
+        messages: [
+          {
+            local_id: 201,
+            sender: '示例管理员',
+            sender_username: 'admin_demo',
+            time: '2026-12-25 10:28',
+            timestamp: nowSec - 700, // BEFORE prior cursor
+            type: '图片',
+            type_id: 'image',
+            content: '[图片] local_id=201',
+          },
+          {
+            local_id: 202,
+            sender: '示例管理员',
+            sender_username: 'admin_demo',
+            time: '2026-12-25 10:35',
+            timestamp: nowSec - 480, // 220s later, AFTER prior cursor (<300s image window)
+            type: '文本',
+            type_id: 'text',
+            content: '说明见上方图片，欢迎客户报名',
+          },
+        ],
+      })),
+    });
+
+    const { app, close } = await buildApp({
+      storage: 'memory',
+      authMode: 'bearer',
+      agentKeys: { human_jin: 'human-secret-token' },
+      weixinClient,
+      todayQueryPrompt: async () =>
+        JSON.stringify({
+          opportunities: [
+            {
+              category: 'company_event',
+              relevance: 'high',
+              title: '跨边界图文测试',
+              summary: '验证 10 分钟重叠窗口能命中前置配图。',
+              event_date: '2027-01-18T14:00:00+08:00',
+              location: '示例地点',
+              registration_type: 'client_proxy',
+              has_key_image: false,
+              source_local_ids: [202],
+            },
+          ],
+        }),
+      googleSync: { enabled: false, calendarWriteEnabled: false },
+    });
+    closers.push(close);
+
+    // Seed group + advance cursor via first empty-looking scan? Use a 2-phase mock:
+    // Simpler: directly inspect with first scan where image is outside window? Even cleaner:
+    await app.inject({
+      method: 'PUT',
+      url: '/api/v1/wechat/groups/11111111%40chatroom',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: {
+        chat_name: '示例工作群',
+        enabled: true,
+        allowed_senders: [{ username: 'admin_demo', display_name: '示例管理员' }],
+      },
+    });
+    // First scan pulls message 201 only? Override getHistory sequentially
+    const getHistoryMock = weixinClient.getHistory as ReturnType<typeof vi.fn>;
+    getHistoryMock.mockResolvedValueOnce({
+      chat: '示例工作群',
+      username: '11111111@chatroom',
+      is_group: true,
+      meta: { status: 'ok' },
+      messages: [
+        {
+          local_id: 201,
+          sender: '示例管理员',
+          sender_username: 'admin_demo',
+          time: '2026-12-25 10:28',
+          timestamp: nowSec - 700,
+          type: '图片',
+          type_id: 'image',
+          content: '[图片] local_id=201',
+        },
+      ],
+    });
+    const scan1 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wechat/scan',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: { lookback_hours: 72 },
+    });
+    expect(scan1.statusCode).toBe(200);
+    expect(scan1.json().new_opportunities).toBe(0); // cursor advanced to nowSec - 900
+
+    // Wait: timestamp of 201 is nowSec - 900, and 202 is nowSec - 480 (7 min later, within 10-min overlap!)
+    // Since condition is m.timestamp > minTs - 600, 201 IS included in contextMessages!
+    const scan2 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wechat/scan',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: { lookback_hours: 72 },
+    });
+    expect(scan2.statusCode).toBe(200);
+    expect(scan2.json().scanned_groups[0].messages_in_window).toBe(1); // only 202 is new
+    expect(scan2.json().new_opportunities).toBe(1);
+    expect(scan2.json().opportunities[0].has_key_image).toBe(true); // 201 image correlated via overlap!
+  });
+
+  it('enforces client-first gate on POST /campaigns/:campaignId/sync-calendar', async () => {
+    const weixinClient = createFakeWeixinClient();
+    const { app, store, close } = await buildApp({
+      storage: 'memory',
+      authMode: 'bearer',
+      agentKeys: { human_jin: 'human-secret-token' },
+      weixinClient,
+      googleSync: { enabled: false, calendarWriteEnabled: false },
+    });
+    closers.push(close);
+
+    const campaign = await store.createCampaign(
+      {
+        request_id: randomUUID(),
+        name: '空场测试',
+        event_date: '2027-01-20T06:00:00.000Z',
+        status: 'active',
+      },
+      { actorType: 'human', actorId: 'human_jin' },
+    );
+
+    // 0 invited/accepted clients -> blocked by client-first rule
+    const blockedRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/wechat/campaigns/${campaign.id}/sync-calendar`,
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: { request_id: randomUUID() },
+    });
+    expect(blockedRes.statusCode).toBe(400);
+    expect(blockedRes.json().message).toContain('客户不去本人不去');
+  });
 });

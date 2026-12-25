@@ -12,6 +12,7 @@ import { CampaignCancellation } from './CampaignCancellation.js';
 import { CampaignBinding } from './CampaignBinding.js';
 import { CampaignLinkageCard } from './CampaignLinkageCard.js';
 import { CampaignRoster, type MemberSelection } from './CampaignRoster.js';
+import type { IntakeStart } from './IntakePanel.js';
 import { beijingTime, dateFromForm, mayNeedNotice, scopeChanged, sameScope, type Member, type MemberEdit } from '../lib/campaign-workflow.js';
 import './campaign-workflow.css';
 
@@ -191,11 +192,12 @@ function CampaignEditor({
 }
 
 export function CampaignsPage({
-  selectedId,onSelect,onCustomer,onToast,onUnauthorized,onOpenWechatInbox,active=true,revision=0,onChanged,
+  selectedId,onSelect,onCustomer,onToast,onUnauthorized,onOpenWechatInbox,onIntake,active=true,revision=0,onChanged,
 }:{
   selectedId:string|null;onSelect:(id:string)=>void;onCustomer:(id:string)=>void;
   onToast:(message:string)=>void;onUnauthorized:()=>void;
   onOpenWechatInbox?:()=>void;
+  onIntake?:(start:IntakeStart)=>void;
   active?:boolean;revision?:number;onChanged?:()=>void;
 }) {
   const [campaigns,setCampaigns]=useState<CampaignListItem[]>([]);
@@ -414,7 +416,7 @@ export function CampaignsPage({
               本场已取消 · {campaign.cancellation_reason} · {campaign.cancellation_source}
             </p>}
             {!listError && <CampaignBinding key={campaign.id+campaign.updated_at} campaign={campaign} onChanged={reload}/>}
-            <CampaignLinkageCard key={'link-'+campaign.id} campaign={campaign} onToast={onToast}/>
+            <CampaignLinkageCard key={'link-'+campaign.id} campaign={campaign} onToast={onToast} onOpenIntake={onIntake} onChanged={()=>{void reload();}}/>
             <details className="workflow-sub"><summary>{campaignFactBlock(campaign,'review')?'活动备注':'活动备注与整场复盘'}</summary><p className="whitespace-pre-wrap">{campaign.notes || '暂无记录。'}</p></details>
           </section>
           <CampaignRoster key={campaign.id} campaign={campaign} campaigns={ordered} busy={busy} issue={actionError || listError}
