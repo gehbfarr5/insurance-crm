@@ -389,12 +389,21 @@ export const wechatOpportunities = pgTable('crm_wechat_opportunities', {
   has_key_image: boolean('has_key_image').notNull().default(false),
   category: text('category').notNull().default('other'),
   relevance: text('relevance').notNull().default('medium'),
+  triage_tier: text('triage_tier').notNull().default('A_advance'),
+  update_kind: text('update_kind').notNull().default('new_event'),
+  related_campaign_id: uuid('related_campaign_id').references(() => campaigns.id, { onDelete: 'set null' }),
+  source_groups: jsonb('source_groups').$type<Array<{ chat_username: string; chat_name: string }>>().notNull().default([]),
   title: text('title').notNull(),
   summary: text('summary').notNull(),
+  checkin_time: text('checkin_time'),
   event_date: timestamp('event_date', { withTimezone: true }),
   event_end_date: timestamp('event_end_date', { withTimezone: true }),
   registration_deadline: timestamp('registration_deadline', { withTimezone: true }),
   location: text('location'),
+  fee_or_ticket: text('fee_or_ticket'),
+  required_materials: text('required_materials'),
+  quota_note: text('quota_note'),
+  poster_or_form_url: text('poster_or_form_url'),
   audience_criteria: text('audience_criteria'),
   registration_type: text('registration_type').notNull().default('info_only'),
   action_steps: jsonb('action_steps').$type<string[]>().notNull().default([]),
@@ -406,5 +415,19 @@ export const wechatOpportunities = pgTable('crm_wechat_opportunities', {
   calendar_sync_status: text('calendar_sync_status'),
   notes: text('notes'),
   created_at: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const campaignWechatLinks = pgTable('crm_campaign_wechat_links', {
+  campaign_id: uuid('campaign_id')
+    .primaryKey()
+    .references(() => campaigns.id, { onDelete: 'cascade' }),
+  opportunity_id: uuid('opportunity_id').references(() => wechatOpportunities.id, { onDelete: 'set null' }),
+  source_groups: jsonb('source_groups').$type<Array<{ chat_username: string; chat_name: string }>>().notNull().default([]),
+  source_msg_ids: jsonb('source_msg_ids').$type<number[]>().notNull().default([]),
+  poster_or_form_url: text('poster_or_form_url'),
+  registration_status: text('registration_status').notNull().default('not_registered'),
+  registration_note: text('registration_note'),
+  calendar_event_id: text('calendar_event_id'),
   updated_at: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

@@ -2,6 +2,12 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 语义化版本规范，每次正式上线或结构性迭代均更新本文件并打 Git Annotated Tag（`vX.Y.Z`）。
 
+## [2.5.1] - 2026-12-25 · 微信活动四级分流、六项硬指标与「客户优先」日历规则对齐
+
+- **四级分流与六项硬指标审查**：新增 `triage_tier`（`A_advance` 立即推进 / `B_poster_check` 待核海报 / `C_internal_training` 内部培训 / `D_ignore` 自动过滤忽略）、`update_kind`（新活动 / 改期 / 取消 / 地点变更 / 名额更新）及关联原场次 `related_campaign_id`；抽出签到时间、费用/购票、携带材料、名额余量与海报链接字段。
+- **跨群归一化去重与场次连接键（迁移 `0014_wechat_workflow_v251`）**：同一活动发在多个白名单群时合并为单张预览卡并保留全部 `source_groups`（合并时如发现关键配图且缺时间/地点则自动升级为 `B_poster_check`）；新增 `crm_campaign_wechat_links` 表及平台会「编辑连接与回执」卡片，统一追踪来源群、海报/表单链接与报名回执状态（含 `占位中（绝不写日历）`）。
+- **日历时机修正（对齐 `insurance-ops-spec v1.6.3` / `D-034`）**：建场预览中所有客户活动默认**不勾选**写入日历（严格遵守“客户不去本人不去”），仅内部培训/必参会议默认可写日历；平台会详情页在出现首位已邀约（`📨`）或已确认（`✅`）客户时主动提示可经预览同步双日历。
+
 ## [2.5.0] - 2026-12-25 · 领域 B → A：微信群活动机会发现与 CRM 平台会串联
 
 - **接入首尔只读 `weixin-runtime` MCP**：新增严格只读白名单客户端 `HttpWeixinMcpClient`（仅允许调用 `wx_doctor`、`wx_init`、`wx_sessions`、`wx_history`，禁止 `ui_*` 或任何微信外发）及 `crm_wechat_watched_groups` / `crm_wechat_opportunities` 数据库迁移 `0013_wechat_opportunities`。默认不启用任何群聊，须由顾问手动勾选业务群白名单。

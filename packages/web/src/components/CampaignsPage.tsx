@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiRequestError, ApiUnauthorizedError, api } from '../api.js';
 import { CampaignCancellation } from './CampaignCancellation.js';
 import { CampaignBinding } from './CampaignBinding.js';
+import { CampaignLinkageCard } from './CampaignLinkageCard.js';
 import { CampaignRoster, type MemberSelection } from './CampaignRoster.js';
 import { WechatOpportunitiesPanel } from './WechatOpportunitiesPanel.js';
 import { beijingTime, dateFromForm, mayNeedNotice, scopeChanged, sameScope, type Member, type MemberEdit } from '../lib/campaign-workflow.js';
@@ -441,6 +442,7 @@ export function CampaignsPage({
               本场已取消 · {campaign.cancellation_reason} · {campaign.cancellation_source}
             </p>}
             {!listError && <CampaignBinding key={campaign.id+campaign.updated_at} campaign={campaign} onChanged={reload}/>}
+            <CampaignLinkageCard key={'link-'+campaign.id} campaign={campaign} onToast={onToast}/>
             <details className="workflow-sub"><summary>{campaignFactBlock(campaign,'review')?'活动备注':'活动备注与整场复盘'}</summary><p className="whitespace-pre-wrap">{campaign.notes || '暂无记录。'}</p></details>
           </section>
           <CampaignRoster key={campaign.id} campaign={campaign} campaigns={ordered} busy={busy} issue={actionError || listError}

@@ -1,4 +1,5 @@
 import {
+  UpdateCampaignLinkageInputSchema,
   WechatOpportunityStatusSchema,
   WechatPromoteInputSchema,
   agentProvider,
@@ -92,6 +93,25 @@ export function registerWechatRoutes(
       try {
         const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
         return await service.dismissOpportunity(id);
+      } catch (err) {
+        return handleError(err, reply);
+      }
+    });
+
+    app.get('/campaigns/:campaignId/linkage', async (req, reply) => {
+      try {
+        const { campaignId } = z.object({ campaignId: z.string().uuid() }).parse(req.params);
+        return { linkage: await service.getCampaignLinkage(campaignId) };
+      } catch (err) {
+        return handleError(err, reply);
+      }
+    });
+
+    app.put('/campaigns/:campaignId/linkage', async (req, reply) => {
+      try {
+        const { campaignId } = z.object({ campaignId: z.string().uuid() }).parse(req.params);
+        const body = UpdateCampaignLinkageInputSchema.parse(req.body);
+        return { linkage: await service.upsertCampaignLinkage(campaignId, body) };
       } catch (err) {
         return handleError(err, reply);
       }

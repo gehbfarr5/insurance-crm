@@ -1,6 +1,9 @@
 import {
   WECHAT_CATEGORY_LABELS,
   WECHAT_REGISTRATION_TYPE_LABELS,
+  WECHAT_TRIAGE_LABELS,
+  WECHAT_UPDATE_KIND_LABELS,
+  computeSixCriteriaChecklist,
   formatEmptyGroupEventTitle,
   formatOpportunityCampaignNotes,
   type WechatGroupSession,
@@ -185,7 +188,10 @@ export function WechatOpportunitiesPanel({
     setPromoteLocation(opp.location ?? '');
     setPromoteNotes(formatOpportunityCampaignNotes(opp));
     setSelectedCustomerIds((opp.matched_customers ?? []).map((c) => c.id));
-    setSyncCalendar(Boolean(status?.google_calendar_enabled && opp.event_date));
+    // Client-first calendar rule (insurance-ops-spec v1.6.3 / D-034):
+    // Client activities NEVER default to adding an empty calendar event on discovery.
+    // Only mandatory internal trainings default to syncCalendar=true when Google Calendar write is enabled.
+    setSyncCalendar(opp.category === 'training' && Boolean(status?.google_calendar_enabled && opp.event_date));
   };
 
   const toggleCustomer = (id: string) => {
@@ -314,7 +320,7 @@ export function WechatOpportunitiesPanel({
         </div>
 
         <p className={mutedCls}>
-          安全边界：仅以只读方式读取你明确勾选的业务群，绝不读取私聊或自动发送微信消息；扫描结果仅生成待审核草稿，不会自动写入平台会、通讯录或日历。
+          筛选与日历规范：仅只读扫描白名单业务群，自动跨群去重并按六项硬指标审查；客户活动默认仅在 CRM 建场、<strong>不自动加日历</strong>（等首位客户已邀约/确认后再同步），占位报名永不写日历。
         </p>
 
         {showGroups && (
@@ -404,31 +410,53 @@ export function WechatOpportunitiesPanel({
           {opportunities.map((opp) => {
             const isPromoting = promotingId === opp.id;
             const matched = opp.matched_customers ?? [];
+            const checklist = computeSixCriteriaChecklist(opp);
+            const sourceGroupNames =
+              opp.source_groups.length > 0
+                ? [...new Set(opp.source_groups.map((g) => g.chat_name))].join('、')
+                : opp.chat_name;
+            const isChangeAlert = opp.update_kind !== 'new_event';
             return (
               <article key={opp.id} className={`${cardCls} space-y-3`}>
                 <header className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={badgeCls()}>{WECHAT_TRIAGE_LABELS[opp.triage_tier]}</span>
                       <span className={badgeCls()}>{WECHAT_CATEGORY_LABELS[opp.category]}</span>
                       <span className={badgeCls()}>{WECHAT_REGISTRATION_TYPE_LABELS[opp.registration_type]}</span>
                       <span className={badgeCls()}>
                         <UsersRound size={12} aria-hidden /> 匹配 {opp.matched_customer_count} 位客户
                       </span>
+                      {isChangeAlert && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-red-400/50 bg-red-50 px-2 py-0.5 text-[12px] font-medium text-red-800 dark:bg-red-950/40 dark:text-red-200">
+                          <AlertTriangle size={12} aria-hidden /> {WECHAT_UPDATE_KIND_LABELS[opp.update_kind]}
+                        </span>
+                      )}
                       {opp.has_key_image && (
                         <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-50 px-2 py-0.5 text-[12px] font-medium text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                          <AlertTriangle size={12} aria-hidden /> ⚠️ 含关键配图（请在微信查看原海报）
+                          <AlertTriangle size={12} aria-hidden /> ⚠️ 含关键配图（请发原图给 Muse OCR/解码核对）
                         </span>
                       )}
                     </div>
                     <h3 className="text-[15px] font-semibold">{opp.title}</h3>
                     <p className={mutedCls}>
                       <MessageSquare size={12} className="mr-1 inline" aria-hidden />
-                      {opp.chat_name}
+                      {sourceGroupNames}
+                      {opp.checkin_time ? ` · 签到 ${opp.checkin_time}` : ''}
                       {opp.event_date ? ` · 活动时间 ${beijingTime(opp.event_date)}` : ''}
                       {opp.registration_deadline ? ` · 截止 ${beijingTime(opp.registration_deadline)}` : ''}
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {isChangeAlert && opp.related_campaign_id && onOpenCampaign && (
+                      <button
+                        type="button"
+                        className={btn}
+                        onClick={() => onOpenCampaign(opp.related_campaign_id!)}
+                      >
+                        <ExternalLink size={14} aria-hidden /> 打开关联原场次
+                      </button>
+                    )}
                     {opp.status === 'pending_review' && (
                       <>
                         <button
@@ -463,12 +491,38 @@ export function WechatOpportunitiesPanel({
 
                 <p className="text-[13.5px] leading-relaxed">{opp.summary}</p>
 
+                <div className="flex flex-wrap gap-1.5" aria-label="六项硬指标审查">
+                  {checklist.map((item) => (
+                    <span
+                      key={item.key}
+                      className={`rounded-md border px-2 py-0.5 text-[11.5px] ${
+                        item.status === 'ok'
+                          ? 'border-emerald-300/60 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200'
+                          : item.status === 'warn'
+                            ? 'border-amber-300/70 bg-amber-50 text-amber-900 dark:bg-amber-950/30 dark:text-amber-200'
+                            : 'border-[var(--card-border)] bg-[var(--secondary)] text-[color:var(--muted-foreground)]'
+                      }`}
+                    >
+                      {item.label}：{item.detail}
+                    </span>
+                  ))}
+                </div>
+
                 <dl className="grid gap-1.5 text-[12.5px] sm:grid-cols-2">
                   {opp.location && (
                     <div><dt className="inline font-medium">地点：</dt><dd className="inline">{opp.location}</dd></div>
                   )}
                   {opp.audience_criteria && (
                     <div><dt className="inline font-medium">适用客群：</dt><dd className="inline">{opp.audience_criteria}</dd></div>
+                  )}
+                  {opp.fee_or_ticket && (
+                    <div><dt className="inline font-medium">费用/购票：</dt><dd className="inline">{opp.fee_or_ticket}</dd></div>
+                  )}
+                  {opp.quota_note && (
+                    <div><dt className="inline font-medium">名额：</dt><dd className="inline">{opp.quota_note}</dd></div>
+                  )}
+                  {opp.required_materials && (
+                    <div><dt className="inline font-medium">携带材料：</dt><dd className="inline">{opp.required_materials}</dd></div>
                   )}
                 </dl>
 
@@ -560,15 +614,33 @@ export function WechatOpportunitiesPanel({
                       </div>
                     )}
 
-                    {status?.google_calendar_enabled && (
-                      <label className="flex items-center gap-2 text-[12.5px]">
-                        <input
-                          type="checkbox"
-                          checked={syncCalendar}
-                          onChange={(e) => setSyncCalendar(e.target.checked)}
-                        />
-                        同时在 Google「工作 💼」日历创建空场日程：<code>{formatEmptyGroupEventTitle(promoteName || opp.title)}</code>
-                      </label>
+                    {opp.category !== 'training' ? (
+                      <div className="space-y-1 text-[12.5px]">
+                        <p className={mutedCls}>
+                          按「客户不去本人不去」规则，客户活动默认仅在 CRM 建场、<strong>暂不写入日历</strong>；等出现首位已邀约（📨）或已确认（✅）客户后再经预览同步日历。
+                        </p>
+                        {status?.google_calendar_enabled && (
+                          <label className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={syncCalendar}
+                              onChange={(e) => setSyncCalendar(e.target.checked)}
+                            />
+                            例外：本次我主动提前建 Google「工作 💼」空场排期板：<code>{formatEmptyGroupEventTitle(promoteName || opp.title)}</code>
+                          </label>
+                        )}
+                      </div>
+                    ) : (
+                      status?.google_calendar_enabled && (
+                        <label className="flex items-center gap-2 text-[12.5px]">
+                          <input
+                            type="checkbox"
+                            checked={syncCalendar}
+                            onChange={(e) => setSyncCalendar(e.target.checked)}
+                          />
+                          内部培训/必参会议：同时写入 Google「工作 💼」日历（不套客户状态 Emoji）
+                        </label>
+                      )
                     )}
 
                     <div className="flex flex-wrap gap-2">

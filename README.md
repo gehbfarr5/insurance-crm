@@ -1,13 +1,19 @@
 # Insurance Advisor CRM (`insurance-crm`)
 
 > **所属体系**：[保险规划师自主工作系统 (`insurance-autonomous-work-system`)](https://github.com/gehbfarr5/insurance-autonomous-work-system) —— **领域 A（客户经营）** 个人自建客户库与多端外呼中枢。  
-> **线上运行版本**　`2.5.0`（微信群活动发现 B → A + Google Workspace 生产写入，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
+> **线上运行版本**　`2.5.1`（微信活动四级分流/跨群去重/连接键 + 客户优先日历规则对齐，已合入 `main`） · **经典回退入口**　内置 `1.8.2` · [改动记录](./CHANGELOG.md) · [联测记录](docs/assistant-verification.md) · [工作机说明](docs/intake-model-worker.md)
 
 兼容**多端（Mac / Windows / iPhone）**、**多 AI Agent（Streamable HTTP MCP）**、**iPhone 原生通讯录 & 提醒事项双向同步（复用 MUSE 路由规范）**，以及**太保科技个险单账号核验与回写优先流水线**的自建保险客户管理中枢。
 
 > **公开仓库安全边界**：本仓库**绝不包含**任何真实客户姓名、手机号、身份证号、保单明细、Apple ID、Tailscale 真实域名、私钥或本地生产数据库快照。所有内置演示数据与测试用例均采用 100% 虚构样本。
 
 ---
+
+## 2.5.1 · 微信活动四级分流、跨群去重与「客户优先」日历规则（2026-12-25）
+
+- **四级分流与六项硬指标审查**：自动按 `A_advance` / `B_poster_check` / `C_internal_training` / `D_ignore` 分流，拆出签到时间、费用/购票、名额、携带材料与取消/改期变更检测（关联原 CRM 场次）。
+- **跨群合并去重与场次连接键（`0014_wechat_workflow_v251`）**：同活动多群发布合并为一张预览卡并保留全部来源群；平台会详情新增「报名回执状态 / 海报链接 / 首位邀约或确认客户日历提示」。
+- **客户活动默认不加日历**：严格遵守“客户不去本人不去、占位永不写日历”，预览建场时客户活动默认仅进 CRM，内部培训默认可写日历。
 
 ## 2.5.0 · 领域 B → A：微信群活动发现与平台会串联（2026-12-25）
 

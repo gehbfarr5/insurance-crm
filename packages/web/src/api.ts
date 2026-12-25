@@ -5,6 +5,7 @@ import type {
   CampaignAttendanceInput,
   CampaignListItem,
   CampaignMember,
+  CampaignWechatLinkage,
   CreateCampaignInput,
   Customer,
   DeskResponse,
@@ -16,6 +17,7 @@ import type {
   Policy,
   SyncConflict,
   UpdateCampaignInput,
+  UpdateCampaignLinkageInput,
   WechatGroupSession,
   WechatOpportunity,
   WechatOpportunityStatus,
@@ -758,4 +760,16 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+  getCampaignWechatLinkage: (campaignId: string) =>
+    req<{ linkage: CampaignWechatLinkage | null }>(
+      `api/v1/wechat/campaigns/${encodeURIComponent(campaignId)}/linkage`,
+    ),
+  updateCampaignWechatLinkage: (campaignId: string, body: UpdateCampaignLinkageInput) =>
+    req<{ linkage: CampaignWechatLinkage }>(
+      `api/v1/wechat/campaigns/${encodeURIComponent(campaignId)}/linkage`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      },
+    ),
 };

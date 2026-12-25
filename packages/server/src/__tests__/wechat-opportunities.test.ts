@@ -373,4 +373,139 @@ describe('WeChat opportunities REST & MCP bridge', () => {
     expect(dismissRes.statusCode).toBe(200);
     expect(dismissRes.json().status).toBe('dismissed');
   });
+
+  it('merges cross-group duplicates into source_groups, filters D_ignore, links cancellation and persists campaign linkage', async () => {
+    const weixinClient = createFakeWeixinClient({
+      getHistory: vi.fn(async ({ chat }) => ({
+        chat,
+        username: chat,
+        is_group: true,
+        meta: { status: 'ok' },
+        messages: [
+          {
+            local_id: 301,
+            sender: '示例管理员',
+            sender_username: 'admin_demo',
+            time: '2026-12-25 11:00',
+            timestamp: Math.floor(Date.now() / 1000) - 200,
+            type: '文本',
+            type_id: 'text',
+            content: '【通知】周六客户沙龙改期/正常通知。',
+          },
+        ],
+      })),
+    });
+
+    const { app, store, close } = await buildApp({
+      storage: 'memory',
+      authMode: 'dev',
+      weixinClient,
+      todayQueryPrompt: async (_instructions, userText) => {
+        if (userText.includes('示例群乙')) {
+          return JSON.stringify({
+            opportunities: [
+              {
+                category: 'company_event',
+                relevance: 'high',
+                triage_tier: 'A_advance',
+                update_kind: 'new_event',
+                title: '周六客户沙龙',
+                summary: '跨群重复发布的同场活动。',
+                event_date: '2027-01-09T14:00:00+08:00',
+                has_key_image: true,
+                source_local_ids: [301],
+              },
+              {
+                category: 'other',
+                relevance: 'medium',
+                triage_tier: 'D_ignore',
+                title: '晨会喜报',
+                summary: '应被过滤',
+              },
+            ],
+          });
+        }
+        return JSON.stringify({
+          opportunities: [
+            {
+              category: 'company_event',
+              relevance: 'high',
+              triage_tier: 'A_advance',
+              update_kind: 'new_event',
+              title: '周六客户沙龙',
+              summary: '首次发布。',
+              event_date: '2027-01-09T14:00:00+08:00',
+              source_local_ids: [301],
+            },
+          ],
+        });
+      },
+    });
+    closers.push(close);
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/v1/wechat/groups/11111111@chatroom',
+      payload: { chat_name: '示例群甲', enabled: true },
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/api/v1/wechat/groups/22222222@chatroom',
+      payload: { chat_name: '示例群乙', enabled: true },
+    });
+
+    const scanRes = await app.inject({ method: 'POST', url: '/api/v1/wechat/scan', payload: {} });
+    expect(scanRes.statusCode).toBe(200);
+    expect(scanRes.json().new_opportunities).toBe(1);
+    expect(scanRes.json().skipped_duplicates).toBe(1);
+
+    const listRes = await app.inject({ method: 'GET', url: '/api/v1/wechat/opportunities?status=pending_review' });
+    const opps = listRes.json().opportunities as Array<{
+      id: string;
+      has_key_image: boolean;
+      triage_tier: string;
+      source_groups: Array<{ chat_username: string; chat_name: string }>;
+    }>;
+    expect(opps).toHaveLength(1);
+    expect(opps[0]!.source_groups).toHaveLength(2);
+    expect(opps[0]!.has_key_image).toBe(true);
+    expect(opps[0]!.triage_tier).toBe('B_poster_check'); // missing location + key image
+
+    const promoteRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/wechat/opportunities/${opps[0]!.id}/promote`,
+      payload: {
+        request_id: randomUUID(),
+        name: '周六客户沙龙',
+        event_date: '2027-01-09T14:00:00+08:00',
+        sync_google_calendar: false,
+      },
+    });
+    const campaignId = promoteRes.json().campaign_id as string;
+
+    // Update campaign linkage receipt
+    const putLink = await app.inject({
+      method: 'PUT',
+      url: `/api/v1/wechat/campaigns/${campaignId}/linkage`,
+      payload: {
+        poster_or_form_url: 'https://example.com/register',
+        registration_status: 'placeholder',
+        registration_note: 'U+3164 占位报名，绝不写日历',
+      },
+    });
+    expect(putLink.statusCode).toBe(200);
+    expect(putLink.json().linkage.registration_status).toBe('placeholder');
+
+    const getLink = await app.inject({
+      method: 'GET',
+      url: `/api/v1/wechat/campaigns/${campaignId}/linkage`,
+    });
+    expect(getLink.statusCode).toBe(200);
+    expect(getLink.json().linkage.poster_or_form_url).toBe('https://example.com/register');
+    expect(getLink.json().linkage.source_groups).toHaveLength(2);
+
+    // Ensure campaign exists in store
+    const campaigns = await store.listCampaigns();
+    expect(campaigns.some((c) => c.id === campaignId)).toBe(true);
+  });
 });

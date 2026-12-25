@@ -29,6 +29,40 @@ export const WECHAT_OPPORTUNITY_STATUSES = ['pending_review', 'promoted', 'dismi
 export const WechatOpportunityStatusSchema = z.enum(WECHAT_OPPORTUNITY_STATUSES);
 export type WechatOpportunityStatus = z.infer<typeof WechatOpportunityStatusSchema>;
 
+export const WECHAT_TRIAGE_TIERS = [
+  'A_advance',
+  'B_poster_check',
+  'C_internal_training',
+  'D_ignore',
+] as const;
+export const WechatTriageTierSchema = z.enum(WECHAT_TRIAGE_TIERS);
+export type WechatTriageTier = z.infer<typeof WechatTriageTierSchema>;
+
+export const WECHAT_UPDATE_KINDS = [
+  'new_event',
+  'reschedule',
+  'cancellation',
+  'venue_change',
+  'quota_update',
+] as const;
+export const WechatUpdateKindSchema = z.enum(WECHAT_UPDATE_KINDS);
+export type WechatUpdateKind = z.infer<typeof WechatUpdateKindSchema>;
+
+export const CAMPAIGN_REGISTRATION_STATUSES = [
+  'not_registered',
+  'placeholder',
+  'submitted_pending_verify',
+  'verified',
+] as const;
+export const CampaignRegistrationStatusSchema = z.enum(CAMPAIGN_REGISTRATION_STATUSES);
+export type CampaignRegistrationStatus = z.infer<typeof CampaignRegistrationStatusSchema>;
+
+export const WechatSourceGroupRefSchema = z.object({
+  chat_username: z.string().min(1),
+  chat_name: z.string().min(1),
+});
+export type WechatSourceGroupRef = z.infer<typeof WechatSourceGroupRefSchema>;
+
 export const WechatMatchCriteriaSchema = z.object({
   min_premium: z.number().nonnegative().nullable().optional(),
   min_asset_wan: z.number().nonnegative().nullable().optional(),
@@ -74,12 +108,20 @@ export type WechatGroupSession = z.infer<typeof WechatGroupSessionSchema>;
 export const WechatExtractedOpportunitySchema = z.object({
   category: WechatOpportunityCategorySchema.default('other'),
   relevance: WechatOpportunityRelevanceSchema.default('medium'),
+  triage_tier: WechatTriageTierSchema.optional().default('A_advance'),
+  update_kind: WechatUpdateKindSchema.optional().default('new_event'),
+  related_campaign_id: z.string().uuid().nullable().optional(),
   title: z.string().trim().min(1).max(160),
   summary: z.string().trim().min(1).max(1500),
+  checkin_time: z.string().trim().max(120).nullable().optional(),
   event_date: z.string().datetime({ offset: true }).nullable().optional(),
   event_end_date: z.string().datetime({ offset: true }).nullable().optional(),
   registration_deadline: z.string().datetime({ offset: true }).nullable().optional(),
   location: z.string().trim().max(240).nullable().optional(),
+  fee_or_ticket: z.string().trim().max(160).nullable().optional(),
+  required_materials: z.string().trim().max(240).nullable().optional(),
+  quota_note: z.string().trim().max(160).nullable().optional(),
+  poster_or_form_url: z.string().trim().max(600).nullable().optional(),
   audience_criteria: z.string().trim().max(400).nullable().optional(),
   registration_type: WechatRegistrationTypeSchema.default('info_only'),
   action_steps: z.array(z.string().trim().min(1).max(240)).max(12).optional().default([]),
@@ -95,17 +137,26 @@ export const WechatOpportunitySchema = z.object({
   dedup_key: z.string(),
   chat_username: z.string(),
   chat_name: z.string(),
+  source_groups: z.array(WechatSourceGroupRefSchema).default([]),
   source_msg_ids: z.array(z.number().int().nonnegative()),
   source_excerpt: z.string(),
   has_key_image: z.boolean(),
   category: WechatOpportunityCategorySchema,
   relevance: WechatOpportunityRelevanceSchema,
+  triage_tier: WechatTriageTierSchema.default('A_advance'),
+  update_kind: WechatUpdateKindSchema.default('new_event'),
+  related_campaign_id: z.string().uuid().nullable().default(null),
   title: z.string(),
   summary: z.string(),
+  checkin_time: z.string().nullable().default(null),
   event_date: z.string().nullable(),
   event_end_date: z.string().nullable(),
   registration_deadline: z.string().nullable(),
   location: z.string().nullable(),
+  fee_or_ticket: z.string().nullable().default(null),
+  required_materials: z.string().nullable().default(null),
+  quota_note: z.string().nullable().default(null),
+  poster_or_form_url: z.string().nullable().default(null),
   audience_criteria: z.string().nullable(),
   registration_type: WechatRegistrationTypeSchema,
   action_steps: z.array(z.string()),
@@ -134,6 +185,27 @@ export const WechatPromoteInputSchema = z.object({
 });
 export type WechatPromoteInput = z.infer<typeof WechatPromoteInputSchema>;
 
+export const CampaignWechatLinkageSchema = z.object({
+  campaign_id: z.string().uuid(),
+  opportunity_id: z.string().uuid().nullable(),
+  source_groups: z.array(WechatSourceGroupRefSchema).default([]),
+  source_msg_ids: z.array(z.number().int().nonnegative()).default([]),
+  poster_or_form_url: z.string().nullable(),
+  registration_status: CampaignRegistrationStatusSchema,
+  registration_note: z.string().nullable(),
+  calendar_event_id: z.string().nullable(),
+  updated_at: z.string(),
+});
+export type CampaignWechatLinkage = z.infer<typeof CampaignWechatLinkageSchema>;
+
+export const UpdateCampaignLinkageInputSchema = z.object({
+  poster_or_form_url: z.string().trim().max(600).nullable().optional(),
+  registration_status: CampaignRegistrationStatusSchema.optional(),
+  registration_note: z.string().trim().max(1000).nullable().optional(),
+  calendar_event_id: z.string().trim().max(240).nullable().optional(),
+}).strict();
+export type UpdateCampaignLinkageInput = z.infer<typeof UpdateCampaignLinkageInputSchema>;
+
 export const WECHAT_REGISTRATION_TYPE_LABELS: Record<WechatRegistrationType, string> = {
   advisor_self: '本人报名',
   client_proxy: '代客报名',
@@ -149,6 +221,28 @@ export const WECHAT_CATEGORY_LABELS: Record<WechatOpportunityCategory, string> =
   other: '其他',
 };
 
+export const WECHAT_TRIAGE_LABELS: Record<WechatTriageTier, string> = {
+  A_advance: 'A 级 · 立即推进',
+  B_poster_check: 'B 级 · 待核海报',
+  C_internal_training: 'C 级 · 内部培训',
+  D_ignore: 'D 级 · 建议忽略',
+};
+
+export const WECHAT_UPDATE_KIND_LABELS: Record<WechatUpdateKind, string> = {
+  new_event: '新活动',
+  reschedule: '改期提醒',
+  cancellation: '取消通知',
+  venue_change: '地点变更',
+  quota_update: '名额更新',
+};
+
+export const CAMPAIGN_REGISTRATION_STATUS_LABELS: Record<CampaignRegistrationStatus, string> = {
+  not_registered: '未报名',
+  placeholder: '占位中（绝不写日历）',
+  submitted_pending_verify: '已报待核实',
+  verified: '已核实报名',
+};
+
 export function normalizeOpportunityTitle(title: string): string {
   return title
     .normalize('NFKC')
@@ -159,17 +253,103 @@ export function normalizeOpportunityTitle(title: string): string {
 }
 
 /**
- * Browser-safe normalized identity seed used by the server to compute SHA-256 dedup_key.
+ * Browser-safe CROSS-GROUP normalized identity seed used by the server to compute SHA-256 dedup_key.
+ * Intentionally omits chatUsername so identical notices across multiple groups deduplicate into one card.
  */
 export function buildOpportunityDedupSeed(
-  chatUsername: string,
   title: string,
   eventDateIso?: string | null,
   deadlineIso?: string | null,
+  updateKind: WechatUpdateKind = 'new_event',
 ): string {
   const normTitle = normalizeOpportunityTitle(title);
   const anchorDay = (eventDateIso ?? deadlineIso ?? '').slice(0, 10);
-  return `${chatUsername.trim()}|${normTitle}|${anchorDay}`;
+  return `${updateKind}|${normTitle}|${anchorDay}`;
+}
+
+export interface SixCriteriaItem {
+  key: 'audience' | 'time_checkin' | 'deadline' | 'quota' | 'logistics' | 'change_check';
+  label: string;
+  status: 'ok' | 'warn' | 'missing';
+  detail: string;
+}
+
+export function computeSixCriteriaChecklist(
+  opp: Pick<
+    WechatOpportunity,
+    | 'category'
+    | 'audience_criteria'
+    | 'matched_customer_count'
+    | 'event_date'
+    | 'checkin_time'
+    | 'registration_deadline'
+    | 'quota_note'
+    | 'location'
+    | 'fee_or_ticket'
+    | 'required_materials'
+    | 'has_key_image'
+    | 'update_kind'
+    | 'related_campaign_id'
+  >,
+): SixCriteriaItem[] {
+  const isTraining = opp.category === 'training';
+  const audienceItem: SixCriteriaItem = isTraining
+    ? { key: 'audience', label: '客群匹配', status: 'ok', detail: '内部培训，无需客群' }
+    : opp.matched_customer_count > 0
+      ? { key: 'audience', label: '客群匹配', status: 'ok', detail: `匹配 ${opp.matched_customer_count} 位` }
+      : {
+          key: 'audience',
+          label: '客群匹配',
+          status: opp.audience_criteria ? 'warn' : 'missing',
+          detail: opp.audience_criteria ? '未命中现有客户' : '门槛待核实',
+        };
+
+  const timeItem: SixCriteriaItem = opp.event_date
+    ? {
+        key: 'time_checkin',
+        label: '时间与签到',
+        status: opp.has_key_image && !opp.checkin_time ? 'warn' : 'ok',
+        detail: opp.checkin_time ? `含签到：${opp.checkin_time}` : '已有时间（请核对签到）',
+      }
+    : { key: 'time_checkin', label: '时间与签到', status: opp.has_key_image ? 'warn' : 'missing', detail: opp.has_key_image ? '待核原海报' : '未写明时间' };
+
+  const deadlineItem: SixCriteriaItem = opp.registration_deadline
+    ? { key: 'deadline', label: '报名截点', status: 'ok', detail: '已提取截止时间' }
+    : { key: 'deadline', label: '报名截点', status: 'missing', detail: '待核截点' };
+
+  const quotaItem: SixCriteriaItem = opp.quota_note
+    ? { key: 'quota', label: '名额余量', status: 'ok', detail: opp.quota_note }
+    : { key: 'quota', label: '名额余量', status: 'missing', detail: '未说明名额' };
+
+  const feeLooksPaid = Boolean(opp.fee_or_ticket && !/免费|无费用|0元/.test(opp.fee_or_ticket));
+  const logisticsParts = [
+    opp.location ? `地点已备` : '缺地点',
+    opp.fee_or_ticket ? `费用：${opp.fee_or_ticket}` : '费用待核',
+    opp.required_materials ? `材料已注` : null,
+  ].filter(Boolean);
+  const logisticsItem: SixCriteriaItem = {
+    key: 'logistics',
+    label: '地点/费用/材料',
+    status: feeLooksPaid || !opp.location ? 'warn' : 'ok',
+    detail: logisticsParts.join(' · '),
+  };
+
+  const changeItem: SixCriteriaItem =
+    opp.update_kind !== 'new_event'
+      ? {
+          key: 'change_check',
+          label: '变更/取消核查',
+          status: 'warn',
+          detail: `${WECHAT_UPDATE_KIND_LABELS[opp.update_kind]}${opp.related_campaign_id ? '（已关联原场次）' : '（请核对原场次）'}`,
+        }
+      : {
+          key: 'change_check',
+          label: '变更/取消核查',
+          status: 'ok',
+          detail: '新活动，请留意后续改期',
+        };
+
+  return [audienceItem, timeItem, deadlineItem, quotaItem, logisticsItem, changeItem];
 }
 
 /**
@@ -286,12 +466,18 @@ export function formatOpportunityCampaignNotes(
     | 'category'
     | 'event_date'
     | 'event_end_date'
+    | 'checkin_time'
     | 'registration_deadline'
     | 'location'
+    | 'fee_or_ticket'
+    | 'required_materials'
+    | 'quota_note'
+    | 'poster_or_form_url'
     | 'audience_criteria'
     | 'registration_type'
     | 'action_steps'
     | 'chat_name'
+    | 'source_groups'
     | 'has_key_image'
   >,
 ): string {
@@ -299,15 +485,24 @@ export function formatOpportunityCampaignNotes(
   lines.push(`活动性质：${WECHAT_CATEGORY_LABELS[opp.category]} · ${opp.title}`);
   const startText = formatBeijingDateTime(opp.event_date);
   const endText = formatBeijingDateTime(opp.event_end_date);
+  if (opp.checkin_time) lines.push(`签到时间：${opp.checkin_time}`);
   if (startText) {
     lines.push(`活动时间：${startText}${endText ? ` 至 ${endText}` : ''}（北京时间）`);
   }
   if (opp.location) lines.push(`活动地点：${opp.location}`);
+  if (opp.fee_or_ticket) lines.push(`费用/购票：${opp.fee_or_ticket}`);
+  if (opp.quota_note) lines.push(`名额信息：${opp.quota_note}`);
+  if (opp.required_materials) lines.push(`携带材料：${opp.required_materials}`);
   if (opp.audience_criteria) lines.push(`适用客群：${opp.audience_criteria}`);
   lines.push(`报名方式：${WECHAT_REGISTRATION_TYPE_LABELS[opp.registration_type]}`);
   const deadlineText = formatBeijingDateTime(opp.registration_deadline);
   if (deadlineText) lines.push(`报名截止：${deadlineText}（北京时间）`);
-  lines.push(`来源微信群：${opp.chat_name}`);
+  if (opp.poster_or_form_url) lines.push(`海报/表单链接：${opp.poster_or_form_url}`);
+  const groupNames =
+    opp.source_groups.length > 0
+      ? [...new Set(opp.source_groups.map((g) => g.chat_name))].join('、')
+      : opp.chat_name;
+  lines.push(`来源微信群：${groupNames}`);
   if (opp.has_key_image) {
     lines.push('⚠️ 含关键配图，请在微信核对原海报/二维码');
   }

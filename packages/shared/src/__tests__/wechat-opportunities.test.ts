@@ -3,6 +3,7 @@ import type { Customer } from '../schemas.js';
 import {
   WechatExtractedOpportunitySchema,
   buildOpportunityDedupSeed,
+  computeSixCriteriaChecklist,
   formatEmptyGroupEventTitle,
   formatOpportunityCampaignNotes,
   matchOpportunityCustomers,
@@ -61,8 +62,8 @@ function makeCustomer(overrides: Partial<Customer>): Customer {
   };
 }
 
-describe('wechat-opportunities shared helpers', () => {
-  it('validates extracted opportunity schema defaults', () => {
+describe('wechat-opportunities shared helpers (v2.5.1)', () => {
+  it('validates extracted opportunity schema defaults including triage and update fields', () => {
     const parsed = WechatExtractedOpportunitySchema.parse({
       category: 'client_benefit',
       relevance: 'high',
@@ -70,15 +71,42 @@ describe('wechat-opportunities shared helpers', () => {
       summary: '星耀及以上会员需在月底前预约体检。',
       registration_type: 'client_and_advisor',
     });
+    expect(parsed.triage_tier).toBe('A_advance');
+    expect(parsed.update_kind).toBe('new_event');
     expect(parsed.action_steps).toEqual([]);
     expect(parsed.has_key_image).toBe(false);
     expect(parsed.match_criteria.keywords).toEqual([]);
   });
 
-  it('builds deterministic dedup seed normalized on title and day', () => {
-    const a = buildOpportunityDedupSeed('demo@chatroom', '【VIP】 健康体检！', '2026-12-31T09:00:00+08:00');
-    const b = buildOpportunityDedupSeed('demo@chatroom', 'vip健康体检', '2026-12-31T18:00:00+08:00');
+  it('builds cross-group deterministic dedup seed normalized on update_kind, title and day', () => {
+    const a = buildOpportunityDedupSeed('【VIP】 健康体检！', '2026-12-31T09:00:00+08:00');
+    const b = buildOpportunityDedupSeed('vip健康体检', '2026-12-31T18:00:00+08:00');
+    const cancel = buildOpportunityDedupSeed('vip健康体检', '2026-12-31T18:00:00+08:00', null, 'cancellation');
     expect(a).toBe(b);
+    expect(cancel).not.toBe(a);
+  });
+
+  it('computes 6 hard review criteria items accurately', () => {
+    const items = computeSixCriteriaChecklist({
+      category: 'company_event',
+      audience_criteria: '示例星级客户',
+      matched_customer_count: 3,
+      event_date: '2027-01-10T14:00:00+08:00',
+      checkin_time: '13:30 签到',
+      registration_deadline: '2027-01-08T17:00:00+08:00',
+      quota_note: '剩余 5 位',
+      location: '市中心会议室',
+      fee_or_ticket: '需购票 50 元',
+      required_materials: '携带身份证',
+      has_key_image: true,
+      update_kind: 'reschedule',
+      related_campaign_id: null,
+    });
+    expect(items).toHaveLength(6);
+    expect(items.find((x) => x.key === 'audience')?.status).toBe('ok');
+    expect(items.find((x) => x.key === 'time_checkin')?.detail).toContain('13:30');
+    expect(items.find((x) => x.key === 'logistics')?.status).toBe('warn');
+    expect(items.find((x) => x.key === 'change_check')?.status).toBe('warn');
   });
 
   it('matches active customers using only objective CRM facts', () => {
@@ -115,25 +143,37 @@ describe('wechat-opportunities shared helpers', () => {
     expect(result.matches[1]?.name).toBe('示例乙');
   });
 
-  it('formats structured campaign notes and flags key image', () => {
+  it('formats enriched campaign notes with merged source groups and logistics', () => {
     const text = formatOpportunityCampaignNotes({
       title: '演示沙龙',
       summary: '面向家庭保障规划客户。',
       category: 'company_event',
       event_date: '2027-01-10T14:00:00+08:00',
       event_end_date: '2027-01-10T16:00:00+08:00',
+      checkin_time: '13:30',
       registration_deadline: '2027-01-08T17:00:00+08:00',
       location: '市中心会议室',
+      fee_or_ticket: '免费',
+      required_materials: '携带身份证',
+      quota_note: '限 10 席',
+      poster_or_form_url: 'https://example.com/form',
       audience_criteria: '星耀会员及以上',
       registration_type: 'client_proxy',
       action_steps: ['在群内接龙'],
-      chat_name: '演示工作群',
+      chat_name: '演示工作群甲',
+      source_groups: [
+        { chat_username: 'g1@chatroom', chat_name: '演示工作群甲' },
+        { chat_username: 'g2@chatroom', chat_name: '演示工作群乙' },
+      ],
       has_key_image: true,
     });
-    expect(text).toContain('活动信息');
-    expect(text).toContain('报名方式：代客报名');
+    expect(text).toContain('签到时间：13:30');
+    expect(text).toContain('费用/购票：免费');
+    expect(text).toContain('名额信息：限 10 席');
+    expect(text).toContain('携带材料：携带身份证');
+    expect(text).toContain('海报/表单链接：https://example.com/form');
+    expect(text).toContain('演示工作群甲、演示工作群乙');
     expect(text).toContain('⚠️ 含关键配图');
-    expect(text).toContain('- 在群内接龙');
   });
 
   it('formats empty-session group event title without status emoji', () => {
