@@ -2,6 +2,11 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 语义化版本规范，每次正式上线或结构性迭代均更新本文件并打 Git Annotated Tag（`vX.Y.Z`）。
 
+## [2.5.4] - 2026-12-25 · 忽略群活动提示补充「撤销」按钮与恢复接口
+
+- **忽略群活动支持一键撤销（`Undo`）**：在「待核对 → 群活动」点击「忽略」后，底部 Toast 显示 6 秒「撤销」按钮（与删除客户、完成待办等操作保持一致）；同时在「已忽略」标签页卡片提供「恢复」按钮。
+- **幂等恢复接口**：新增 `POST /api/v1/wechat/opportunities/:id/restore`，可将 `dismissed` 状态机会恢复为 `pending_review`（重复调用幂等，已建场机会拒绝恢复返回 400）。无数据库迁移。
+
 ## [2.5.3] - 2026-12-25 · 微信群固定通知来源人（内勤/管理员）白名单前置过滤
 
 - **按群配置固定发送人白名单（迁移 `0015_wechat_allowed_senders`）**：在 `crm_wechat_watched_groups` 新增 `allowed_senders` 字段；`HttpWeixinMcpClient` 只读白名单新增 `wx_members`（仍严格禁止 `ui_*` 与任何外发动作），新增 `GET /api/v1/wechat/groups/:chatUsername/members` 供顾问在「设置 → 微信群发现」勾选固定内勤/管理员。

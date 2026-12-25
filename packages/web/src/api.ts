@@ -769,6 +769,11 @@ export const api = {
       method: 'POST',
       body: '{}',
     }),
+  restoreWechatOpportunity: (id: string) =>
+    req<WechatOpportunity>(`api/v1/wechat/opportunities/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: '{}',
+    }),
   getCampaignWechatLinkage: (campaignId: string) =>
     req<{ linkage: CampaignWechatLinkage | null }>(
       `api/v1/wechat/campaigns/${encodeURIComponent(campaignId)}/linkage`,

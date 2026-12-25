@@ -14,12 +14,14 @@ import {
   ExternalLink,
   MessageSquare,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiUnauthorizedError, api } from '../api.js';
 import { beijingTime, dateFromForm } from '../lib/campaign-workflow.js';
+import { pushToast } from '../lib/toast-bus.js';
 import { btn, btnGhost, btnPrimary, inputCls, selectCls } from '../lib/ui.js';
 
 export interface WechatStatus {
@@ -190,14 +192,57 @@ export function WechatReviewList({
     }
   };
 
+  const handleRestore = async (opp: WechatOpportunity) => {
+    if (submittingId) return;
+    setSubmittingId(opp.id);
+    setError('');
+    try {
+      await api.restoreWechatOpportunity(opp.id);
+      await loadAll(tab);
+      pushToast({ text: `已恢复待审核：${opp.title}`, durationMs: 3200 });
+    } catch (err) {
+      if (err instanceof ApiUnauthorizedError) {
+        onUnauthorized?.();
+        return;
+      }
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
   const handleDismiss = async (opp: WechatOpportunity) => {
     if (submittingId) return;
     setSubmittingId(opp.id);
     setError('');
     try {
       await api.dismissWechatOpportunity(opp.id);
-      onToast(`已忽略：${opp.title}`);
       await loadAll(tab);
+      pushToast({
+        id: `wechat-dismiss:${opp.id}`,
+        text: `已忽略：${opp.title}`,
+        durationMs: 6000,
+        undoLabel: '撤销',
+        undoDescription: `撤销忽略 ${opp.title}`,
+        onUndo: () => {
+          void api.restoreWechatOpportunity(opp.id)
+            .then(async () => {
+              await loadAll(tab);
+              pushToast({ text: `已恢复待审核：${opp.title}`, durationMs: 3200 });
+            })
+            .catch((err) => {
+              if (err instanceof ApiUnauthorizedError) {
+                onUnauthorized?.();
+                return;
+              }
+              pushToast({
+                text: `撤销失败：${opp.title}`,
+                note: err instanceof Error ? err.message : String(err),
+                durationMs: 6000,
+              });
+            });
+        },
+      });
     } catch (err) {
       if (err instanceof ApiUnauthorizedError) {
         onUnauthorized?.();
@@ -330,6 +375,16 @@ export function WechatReviewList({
                     {opp.status === 'promoted' && opp.promoted_campaign_id && onOpenCampaign && (
                       <button type="button" className={btn} onClick={() => onOpenCampaign(opp.promoted_campaign_id!)}>
                         <ExternalLink size={13} aria-hidden /> 打开平台会
+                      </button>
+                    )}
+                    {opp.status === 'dismissed' && (
+                      <button
+                        type="button"
+                        className={btn}
+                        disabled={Boolean(submittingId)}
+                        onClick={() => void handleRestore(opp)}
+                      >
+                        <RotateCcw size={13} aria-hidden /> 恢复
                       </button>
                     )}
                   </div>

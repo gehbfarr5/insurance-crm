@@ -619,4 +619,93 @@ describe('WeChat opportunities REST & MCP bridge', () => {
     expect(scanRes.json().new_opportunities).toBe(1);
     expect(scanRes.json().opportunities[0].has_key_image).toBe(true);
   });
+
+  it('supports dismissing and idempotently restoring an opportunity, rejecting promoted items', async () => {
+    const weixinClient = createFakeWeixinClient();
+    const { app, close } = await buildApp({
+      storage: 'memory',
+      authMode: 'bearer',
+      agentKeys: { human_jin: 'human-secret-token' },
+      weixinClient,
+      todayQueryPrompt: async () =>
+        JSON.stringify({
+          opportunities: [
+            {
+              category: 'company_event',
+              relevance: 'high',
+              title: '可恢复示例场次',
+              summary: '用于验证忽略后可撤销恢复。',
+              event_date: '2027-01-15T14:00:00+08:00',
+              location: '示例地点',
+              registration_type: 'client_proxy',
+              source_local_ids: [101],
+            },
+          ],
+        }),
+      googleSync: { enabled: false, calendarWriteEnabled: false },
+    });
+    closers.push(close);
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/v1/wechat/groups/11111111%40chatroom',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: { chat_name: '示例群', enabled: true },
+    });
+    const scanRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/wechat/scan',
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: { lookback_hours: 72 },
+    });
+    const oppId = scanRes.json().opportunities[0].id as string;
+
+    const dismissRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/wechat/opportunities/${oppId}/dismiss`,
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: {},
+    });
+    expect(dismissRes.statusCode).toBe(200);
+    expect(dismissRes.json().status).toBe('dismissed');
+
+    const restore1 = await app.inject({
+      method: 'POST',
+      url: `/api/v1/wechat/opportunities/${oppId}/restore`,
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: {},
+    });
+    expect(restore1.statusCode).toBe(200);
+    expect(restore1.json().status).toBe('pending_review');
+
+    // Idempotent second restore
+    const restore2 = await app.inject({
+      method: 'POST',
+      url: `/api/v1/wechat/opportunities/${oppId}/restore`,
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: {},
+    });
+    expect(restore2.statusCode).toBe(200);
+    expect(restore2.json().status).toBe('pending_review');
+
+    // Promote then verify restore returns 400
+    await app.inject({
+      method: 'POST',
+      url: `/api/v1/wechat/opportunities/${oppId}/promote`,
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: {
+        request_id: randomUUID(),
+        name: '可恢复示例场次',
+        event_date: '2027-01-15T14:00:00+08:00',
+        sync_google_calendar: false,
+      },
+    });
+    const restorePromoted = await app.inject({
+      method: 'POST',
+      url: `/api/v1/wechat/opportunities/${oppId}/restore`,
+      headers: { authorization: 'Bearer human-secret-token' },
+      payload: {},
+    });
+    expect(restorePromoted.statusCode).toBe(400);
+  });
 });

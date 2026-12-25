@@ -1010,6 +1010,33 @@ export class WechatOpportunityService {
     return rowToOpportunity(rows[0] as Record<string, unknown>);
   }
 
+  async restoreOpportunity(id: string): Promise<WechatOpportunity> {
+    const existing = await this.getRawOpportunity(id);
+    if (existing.status === 'promoted') {
+      throw new ValidationError('该活动机会已建场，无需恢复');
+    }
+    if (existing.status === 'pending_review') {
+      return existing;
+    }
+    if (!this.pool) {
+      const updated: WechatOpportunity = {
+        ...existing,
+        status: 'pending_review',
+        updated_at: new Date(this.now()).toISOString(),
+      };
+      this.memOpps.set(id, updated);
+      return updated;
+    }
+    const { rows } = await this.pool.query(
+      `UPDATE crm_wechat_opportunities
+       SET status = 'pending_review', updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [id],
+    );
+    return rowToOpportunity(rows[0] as Record<string, unknown>);
+  }
+
   async promoteOpportunity(
     id: string,
     input: WechatPromoteInput,

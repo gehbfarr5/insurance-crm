@@ -109,6 +109,15 @@ export function registerWechatRoutes(
       }
     });
 
+    app.post('/opportunities/:id/restore', async (req, reply) => {
+      try {
+        const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+        return await service.restoreOpportunity(id);
+      } catch (err) {
+        return handleError(err, reply);
+      }
+    });
+
     app.get('/campaigns/:campaignId/linkage', async (req, reply) => {
       try {
         const { campaignId } = z.object({ campaignId: z.string().uuid() }).parse(req.params);
