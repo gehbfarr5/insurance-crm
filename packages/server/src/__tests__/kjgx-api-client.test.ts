@@ -550,4 +550,141 @@ describe('KjgxDirectApiClient & KjgxWritebackService', () => {
     expect(chRes.needs_captcha).toBe(false);
     expect(chRes.message).toContain('发送短信码');
   });
+
+  it('prevents pixel_heartbeat from overwriting server_login or resurrecting expired tokens', async () => {
+    const vault = IdVault.fromEnv();
+    const store = new InMemoryDemoStore(vault);
+    const actor = { actorType: 'human' as const, actorId: 'human_web' };
+
+    const serverKeys = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    });
+    const encryptStr = '1234567890abcdef';
+    const validTokens = new Set(['server-tok-fresh', 'hb-tok-new']);
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/display/api/apprsa/getrsa')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { key?: string; value?: string };
+        if (body.key === 'KJGX_REQ' && body.value) {
+          const clientPubDer = crypto
+            .privateDecrypt(
+              { key: serverKeys.privateKey, padding: crypto.constants.RSA_PKCS1_PADDING },
+              Buffer.from(body.value, 'base64'),
+            )
+            .toString('utf8');
+          const clientPubPem = `-----BEGIN PUBLIC KEY-----\n${clientPubDer.match(/.{1,64}/g)?.join('\n')}\n-----END PUBLIC KEY-----`;
+          const encKey = crypto
+            .publicEncrypt({ key: clientPubPem, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(encryptStr, 'utf8'))
+            .toString('base64');
+          return new Response(JSON.stringify({ code: '200', content: encKey }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ code: '200', content: serverKeys.publicKey.toString('base64') }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith('/emp/api/login/login')) {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        const reqX = crypto
+          .privateDecrypt(
+            { key: serverKeys.privateKey, padding: crypto.constants.RSA_PKCS1_PADDING },
+            Buffer.from(hdrs.Skey!, 'base64'),
+          )
+          .toString('utf8');
+        const respPlain = JSON.stringify({
+          msgcode: '00',
+          errorMsg: '',
+          loginEmp: {
+            empNo: 'EMP00001',
+            empName: '测试顾问',
+            empNoAES: 'SERVER_EMP_AES_FRESH',
+            token: 'server-tok-fresh',
+          },
+        });
+        return new Response(JSON.stringify({ data: aesEcbEncrypt(respPlain, reqX) }), {
+          status: 200,
+          headers: { 'response-encrypt-login': 'true' },
+        });
+      }
+      if (url.endsWith('/emp/api/login/accessEmpInfo')) {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>;
+        if (!validTokens.has(hdrs.accesstoken ?? '')) {
+          return new Response(JSON.stringify({ msgcode: '99999999', message: 'token expired' }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            data: aesEcbEncrypt(
+              JSON.stringify({ code: '00', content: { empNo: 'EMP00001', empName: '测试顾问' } }),
+              encryptStr,
+            ),
+          }),
+          { status: 200, headers: { 'response-encrypt': 'true' } },
+        );
+      }
+      return new Response(JSON.stringify({ code: '99', message: 'unexpected' }), { status: 404 });
+    };
+
+    const apiClient = new KjgxDirectApiClient({ fetchImpl: mockFetch });
+    const service = new KjgxWritebackService(store, '', apiClient, '', {
+      empNo: 'emp00001',
+      password: 'SamplePass!123',
+    });
+
+    // 1. server_login succeeds; stale pixel_heartbeat must NOT clobber it in memory or persisted store
+    const loginRes = await service.loginDirect({ verifyId: 'cap-1', verifyCode: 'ABCD' }, actor);
+    expect(loginRes.ok).toBe(true);
+    expect(service.getWorkerStatus().session_source).toBe('server_login');
+
+    await service.recordHeartbeat({
+      deviceId: 'pixel3a-kjgx',
+      appVersion: '18.8',
+      bundleHash: 'hash-1',
+      sessionToken: 'hb-tok-stale',
+      empNoAes: 'hb-aes-stale',
+    });
+    expect(service.getWorkerStatus().session_source).toBe('server_login');
+    expect((await service.probeSession()).ok).toBe(true);
+
+    const savedAfterHb = await store.loadKjgxSession();
+    expect(savedAfterHb?.source).toBe('server_login');
+    expect(savedAfterHb?.accesstoken).toBe('server-tok-fresh');
+
+    // 2. After logout, an expired pixel_heartbeat token is rejected on probe and NOT re-adopted
+    await service.logoutSession(actor);
+    await service.recordHeartbeat({
+      deviceId: 'pixel3a-kjgx',
+      appVersion: '18.8',
+      bundleHash: 'hash-1',
+      sessionToken: 'hb-tok-stale',
+      empNoAes: 'hb-aes-stale',
+    });
+    expect(service.getWorkerStatus().session_present).toBe(true);
+    const expiredProbe = await service.probeSession();
+    expect(expiredProbe.session_expired).toBe(true);
+    expect(service.getWorkerStatus().session_present).toBe(false);
+
+    // Repeating the same expired token must stay ignored
+    await service.recordHeartbeat({
+      deviceId: 'pixel3a-kjgx',
+      appVersion: '18.8',
+      bundleHash: 'hash-1',
+      sessionToken: 'hb-tok-stale',
+      empNoAes: 'hb-aes-stale',
+    });
+    expect(service.getWorkerStatus().session_present).toBe(false);
+
+    // A genuinely new pixel_heartbeat token IS accepted and probes cleanly
+    await service.recordHeartbeat({
+      deviceId: 'pixel3a-kjgx',
+      appVersion: '18.8',
+      bundleHash: 'hash-1',
+      sessionToken: 'hb-tok-new',
+      empNoAes: 'hb-aes-new',
+    });
+    expect(service.getWorkerStatus().session_present).toBe(true);
+    expect(service.getWorkerStatus().session_source).toBe('pixel_heartbeat');
+    expect((await service.probeSession()).ok).toBe(true);
+  });
 });

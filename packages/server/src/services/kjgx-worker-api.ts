@@ -35,6 +35,7 @@ export class KjgxWritebackService {
   private liveSession: KjgxSession | null = null;
   private sessionSource: 'server_login' | 'pixel_heartbeat' | null = null;
   private sessionUpdatedAt: string | null = null;
+  private readonly rejectedHeartbeatTokens = new Set<string>();
   private empName: string | null = null;
   private empNoPrefix: string | null = null;
   private readonly configuredDevicesn: string;
@@ -71,6 +72,18 @@ export class KjgxWritebackService {
     return Boolean(h) && h !== 'replace-with-current-sha256';
   }
 
+  private markHeartbeatTokenRejected(token: string): void {
+    const trimmed = token.trim();
+    if (!trimmed) return;
+    if (this.rejectedHeartbeatTokens.size >= 20 && !this.rejectedHeartbeatTokens.has(trimmed)) {
+      const oldest = this.rejectedHeartbeatTokens.values().next().value;
+      if (oldest !== undefined) {
+        this.rejectedHeartbeatTokens.delete(oldest);
+      }
+    }
+    this.rejectedHeartbeatTokens.add(trimmed);
+  }
+
   async hydrateFromStore(): Promise<boolean> {
     const saved = await this.store.loadKjgxSession();
     if (!saved) return false;
@@ -101,10 +114,24 @@ export class KjgxWritebackService {
     const expected = this.expectedBundleHash.trim();
     const matched = !gateArmed || params.bundleHash === expected;
 
-    if (params.sessionToken && params.empNoAes) {
+    const incomingToken = params.sessionToken?.trim() ?? '';
+    const incomingEmpNoAes = params.empNoAes?.trim() ?? '';
+    const hasActiveServerLogin = this.sessionSource === 'server_login' && Boolean(this.liveSession?.accesstoken);
+    const heartbeatTokenChanged =
+      this.liveSession?.accesstoken !== incomingToken ||
+      this.liveSession?.empNoAES !== incomingEmpNoAes ||
+      this.sessionSource !== 'pixel_heartbeat';
+
+    if (
+      incomingToken &&
+      incomingEmpNoAes &&
+      !hasActiveServerLogin &&
+      !this.rejectedHeartbeatTokens.has(incomingToken) &&
+      heartbeatTokenChanged
+    ) {
       this.liveSession = {
-        accesstoken: params.sessionToken.trim(),
-        empNoAES: params.empNoAes.trim(),
+        accesstoken: incomingToken,
+        empNoAES: incomingEmpNoAes,
       };
       this.sessionSource = 'pixel_heartbeat';
       this.sessionUpdatedAt = new Date().toISOString();
@@ -192,6 +219,9 @@ export class KjgxWritebackService {
     }
     const res = await this.apiClient.probeSession(this.liveSession);
     if (res.session_expired) {
+      if (this.sessionSource === 'pixel_heartbeat' && this.liveSession?.accesstoken) {
+        this.markHeartbeatTokenRejected(this.liveSession.accesstoken);
+      }
       this.liveSession = null;
       this.sessionSource = null;
       this.sessionUpdatedAt = null;
@@ -505,6 +535,9 @@ export class KjgxWritebackService {
       });
     } catch (err) {
       if (err instanceof KjgxSessionExpiredError) {
+        if (this.sessionSource === 'pixel_heartbeat' && this.liveSession?.accesstoken) {
+          this.markHeartbeatTokenRejected(this.liveSession.accesstoken);
+        }
         this.liveSession = null;
         this.sessionSource = null;
         this.sessionUpdatedAt = null;
